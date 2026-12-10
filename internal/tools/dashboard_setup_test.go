@@ -712,6 +712,29 @@ func TestDashboardSetupState_PRLabelsModeNotText(t *testing.T) {
 	}
 }
 
+// The pr card counts the rules of [pr]. The key releaseIntent belongs to the
+// pr-release form section, and the table labels to the pr-labels row, so the
+// pr card counts neither.
+func TestDashboardSetupState_PRCardSkipsReleaseIntent(t *testing.T) {
+	root, _ := dashSetupRoot(t)
+	dashSetupConfig(t, root, "[pr]\ntitlePattern = \"^(feat|fix): .+\"\nreleaseIntent = \"off\"\n")
+	out := dashSetupState(t, root)
+	if d := dashSetupDelegated(t, out, "pr"); !d.Set || d.Count == nil || *d.Count != 1 {
+		t.Errorf("pr = %+v, want set with count 1", d)
+	}
+	if got := out.Values["pr-release"]["releaseIntent"]; got.Value != "off" || got.Source != "config" {
+		t.Errorf("pr-release.releaseIntent = %+v, want off from config", got)
+	}
+
+	t.Run("only releaseIntent", func(t *testing.T) {
+		root, _ := dashSetupRoot(t)
+		dashSetupConfig(t, root, "[pr]\nreleaseIntent = \"off\"\n")
+		if d := dashSetupDelegated(t, dashSetupState(t, root), "pr"); d.Set || d.Count == nil || *d.Count != 0 {
+			t.Errorf("pr = %+v, want count 0 and not set", d)
+		}
+	})
+}
+
 // Edge cases of the delegated rows that give no note.
 func TestDashboardSetupState_DelegatedEdgeCases(t *testing.T) {
 	t.Run("pr holds only labels", func(t *testing.T) {

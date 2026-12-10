@@ -82,7 +82,7 @@ No menu. The skill configures the three sections, then shows the diff and the su
 /sdlc:setup --force
 ```
 
-No menu. The skill selects all 19 sections, including the sections that are already set.
+No menu. The skill selects all 20 sections, including the sections that are already set.
 
 ## Config templates
 
@@ -93,7 +93,7 @@ The menu does not ask about some options. One of them is `[harden.instructions]`
 
 ## Reference
 
-- [Flags and sections](./setup/flags-and-sections.md): each flag, the menu replies, the 19 section IDs, and how to ask what an option means.
+- [Flags and sections](./setup/flags-and-sections.md): each flag, the menu replies, the 20 section IDs, and how to ask what an option means.
 - [Config files](./setup/config-files.md): where each setting is saved, the options that setup does not ask about, migration, and the CI script check.
 
 ## Related skills

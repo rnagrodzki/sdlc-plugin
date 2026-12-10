@@ -381,8 +381,10 @@ func dashboardDelegated(root, configFile string, configDoc map[string]any, addNo
 		case "pr":
 			pr := table("pr")
 			n := len(pr)
-			if _, hasLabels := pr["labels"]; hasLabels {
-				n--
+			for _, k := range []string{"labels", "releaseIntent"} {
+				if _, ok := pr[k]; ok {
+					n--
+				}
 			}
 			count(n)
 		case "pr-labels":

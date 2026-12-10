@@ -225,6 +225,7 @@ in Step 1b"):
 | `existingRCs` | Map of level → existing RC tag list |
 | `versionConfig` | `{ preRelease?, preReleasePolicy, method, tag, versionFile, changelog }` — resolved version config section |
 | `defaultBranch` / `onDefaultBranch` | Branch info used to decide whether a release is even eligible |
+| `releaseIntentMode` | `"ask"` or `"off"`, from `[pr] releaseIntent` in `.sdlc-v2/config.toml`. `"off"` skips Step 1b and removes every release field in Step 6. |
 
 **Release intent (invocation input, not part of `PR_CONTEXT`):** when this skill is dispatched
 with `releaseLevel` / `releaseNotes` / `releasePreRelease` / `releaseSource` (e.g. by `/ship`
@@ -243,11 +244,19 @@ in Step 6 regardless of `pr_prepare`'s `Next` guidance. The `Next` field is a hi
 Exception: when `PR_CONTEXT.idempotency.alreadyBumped` is true, the idempotency guard takes
 precedence — omit release fields and pass `skipReleaseCheck: true` as `pr_prepare`'s Next
 instructs, even when release fields were supplied at invocation.
+Second exception: when `PR_CONTEXT.releaseIntentMode` is `"off"`, omit every release field and
+`skipReleaseCheck`, even when release fields were supplied at invocation. `pr_apply` ignores them
+in that mode.
 
 **Without a `releaseLevel` at invocation** (this skill invoked standalone, not via `/ship`), do
 not silently proceed with no release intent — run the Release Intent Gate below before Step 2.
+When `PR_CONTEXT.releaseIntentMode` is `"off"`, Step 1b skips itself.
 
 ### Step 1b (GATE): Release Intent
+
+**Release intent off:** when `PR_CONTEXT.releaseIntentMode` is `"off"`, skip this gate in
+interactive and `--auto` mode. Ask no release question and hold no release fields. Step 6 sends no
+release fields and no `skipReleaseCheck`.
 
 Skip this gate entirely if `releaseLevel` was already supplied at invocation (the `/ship` case
 above) — nothing to ask, the source has already been decided upstream. This gate only fires on a
@@ -432,7 +441,8 @@ Release: patch (pre-release: rc) — publishing will apply label "release:patch-
 ```
 
 Or, with no pre-release: `Release: minor — publishing will apply label "release:minor"`. Omit
-this line entirely when no `releaseLevel` was passed — do not imply a release will happen when
+this line entirely when no `releaseLevel` was passed, or when `PR_CONTEXT.releaseIntentMode` is
+`"off"` — do not imply a release will happen when
 one won't.
 
 **Auto mode:** if `--auto` was passed to this skill invocation, skip the AskUserQuestion
@@ -496,7 +506,8 @@ edit URLs without user input. Do not bypass.
 On zero violations, publish. Include `releaseLevel`/`releaseNotes`/`releasePreRelease`/
 `releaseSource` only when a `releaseLevel` was resolved (Step 1 / Step 1b); omit them entirely
 for a no-release PR — instead pass `skipReleaseCheck: true` when Step 1b's option 2 was chosen
-(no release intent, explicitly acknowledged). `autoMode` mirrors whether `--auto` was passed to
+(no release intent, explicitly acknowledged). With `PR_CONTEXT.releaseIntentMode` `"off"`, omit all
+of them and `skipReleaseCheck`. `autoMode` mirrors whether `--auto` was passed to
 this skill invocation:
 
 ```

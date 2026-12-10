@@ -280,6 +280,99 @@ func TestDashboardSetupSave_DottedField(t *testing.T) {
 	}
 }
 
+// TestDashboardSetupSave_PRReleaseIntent checks the save of pr.releaseIntent.
+// The pr-release section shares the [pr] table with the pr section, so each
+// write must keep titlePattern, [pr.labels] and the comments.
+func TestDashboardSetupSave_PRReleaseIntent(t *testing.T) {
+	const prConfig = "# keep this comment\n[pr]\ntitlePattern = \"^(feat|fix): .+\"\n\n[pr.labels]\nmode = \"off\"\n"
+	// wantValue returns the pr-release.releaseIntent value of the state.
+	// The value is "" when the key is absent, and the form then shows the
+	// default "ask".
+	wantValue := func(t *testing.T, root, want string) {
+		t.Helper()
+		got, _ := dashSetupState(t, root).Values["pr-release"]["releaseIntent"].Value.(string)
+		if got != want {
+			t.Errorf("state pr-release.releaseIntent = %q, want %q", got, want)
+		}
+	}
+	// wantKept checks the keys and comments that a write must keep.
+	wantKept := func(t *testing.T, root string) {
+		t.Helper()
+		if v, _ := saveValue(t, saveConfigPath(root), "pr.titlePattern"); v != "^(feat|fix): .+" {
+			t.Errorf("pr.titlePattern = %v, want it kept", v)
+		}
+		if v, _ := saveValue(t, saveConfigPath(root), "pr.labels.mode"); v != "off" {
+			t.Errorf("pr.labels.mode = %v, want it kept", v)
+		}
+		if got := saveSnapshot(saveConfigPath(root))[saveConfigPath(root)]; !strings.Contains(got, "# keep this comment") {
+			t.Errorf("config.toml lost its comment:\n%s", got)
+		}
+	}
+
+	t.Run("set", func(t *testing.T) {
+		root, _ := saveRepo(t, prConfig, "", "")
+		out := saveOK(t, root, DashboardSetupSaveIn{Changes: []DashboardSetupChange{saveSet("pr-release", "releaseIntent", "off")}})
+		want := []DashboardSetupWrite{{Section: "pr-release", File: saveConfigPath(root)}}
+		if !slices.Equal(out.Written, want) {
+			t.Errorf("written = %+v, want %+v", out.Written, want)
+		}
+		if v, _ := saveValue(t, saveConfigPath(root), "pr.releaseIntent"); v != "off" {
+			t.Errorf("pr.releaseIntent = %v, want off", v)
+		}
+		wantKept(t, root)
+		wantValue(t, root, "off")
+	})
+
+	t.Run("set with no pr table", func(t *testing.T) {
+		root, _ := saveRepo(t, "[jira]\ndefaultProject = \"A\"\n", "", "")
+		saveOK(t, root, DashboardSetupSaveIn{Changes: []DashboardSetupChange{saveSet("pr-release", "releaseIntent", "off")}})
+		pr, _ := saveDoc(t, saveConfigPath(root))["pr"].(map[string]any)
+		if len(pr) != 1 || pr["releaseIntent"] != "off" {
+			t.Errorf("[pr] = %v, want releaseIntent = off only", pr)
+		}
+		wantValue(t, root, "off")
+	})
+
+	t.Run("reset removes the key", func(t *testing.T) {
+		root, _ := saveRepo(t, prConfig+"\n", "", "")
+		saveOK(t, root, DashboardSetupSaveIn{Changes: []DashboardSetupChange{saveSet("pr-release", "releaseIntent", "off")}})
+		saveOK(t, root, DashboardSetupSaveIn{Changes: []DashboardSetupChange{saveReset("pr-release", "releaseIntent")}})
+		pr, _ := saveDoc(t, saveConfigPath(root))["pr"].(map[string]any)
+		if _, ok := pr["releaseIntent"]; ok {
+			t.Errorf("pr.releaseIntent still set after reset: %v", pr)
+		}
+		wantKept(t, root)
+		wantValue(t, root, "")
+	})
+
+	t.Run("reset with no key changes no value", func(t *testing.T) {
+		root, _ := saveRepo(t, prConfig, "", "")
+		before := saveDoc(t, saveConfigPath(root))
+		saveOK(t, root, DashboardSetupSaveIn{Changes: []DashboardSetupChange{saveReset("pr-release", "releaseIntent")}})
+		if got := saveDoc(t, saveConfigPath(root)); !reflect.DeepEqual(got, before) {
+			t.Errorf("config.toml values changed: %v, want %v", got, before)
+		}
+		wantKept(t, root)
+		wantValue(t, root, "")
+	})
+
+	t.Run("refused value", func(t *testing.T) {
+		root, _ := saveRepo(t, prConfig, "", "")
+		before := saveSnapshot(saveConfigPath(root), saveLocalPath(root))
+		_, err := DashboardSetupSave(root, DashboardSetupSaveIn{Changes: []DashboardSetupChange{saveSet("pr-release", "releaseIntent", "huge")}})
+		var invalid *DashboardSetupInvalid
+		if !errors.As(err, &invalid) {
+			t.Fatalf("err = %v, want *DashboardSetupInvalid", err)
+		}
+		if len(invalid.Fields) != 1 || invalid.Fields[0].Path != "pr.releaseIntent" {
+			t.Errorf("refused fields = %+v, want one entry for pr.releaseIntent", invalid.Fields)
+		}
+		if got := saveSnapshot(saveConfigPath(root), saveLocalPath(root)); fmt.Sprint(got) != fmt.Sprint(before) {
+			t.Error("a refused save changed a file")
+		}
+	})
+}
+
 // saveLineDiff returns the lines of old that are not in new, and the lines of
 // new that are not in old, by a greedy in-order match.
 func saveLineDiff(oldText, newText string) (removed, added []string) {

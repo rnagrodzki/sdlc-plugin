@@ -19,7 +19,7 @@ Skips the menu and configures the `jira` section and the `commit` section.
 | Flag | What it does | Default |
 |------|--------------|---------|
 | `--migrate` | Runs the migration step even when setup detects no legacy config. | off |
-| `--force` | Skips the menu and selects all 19 sections, including the sections that are already set. Ignored when `--only` or a direct-entry flag is also given. | off |
+| `--force` | Skips the menu and selects all 20 sections, including the sections that are already set. Ignored when `--only` or a direct-entry flag is also given. | off |
 | `--only <ids>` | Skips the menu and configures the sections in the comma-separated list. Use the IDs from [Section IDs](#section-ids). | none |
 | `--dimensions` | Goes directly to the review dimensions. Same as `--only review-dimensions`. | off |
 | `--pr-template` | Goes directly to the PR template. Same as `--only pr-template`. | off |
@@ -59,6 +59,7 @@ Setup configures the selected sections in the order of this table.
 | `received-review` | How review feedback is processed | `local.toml` |
 | `commit` | Commit message style | `config.toml` |
 | `pr` | PR description settings | `config.toml` |
+| `pr-release` | Release intent of `/sdlc:pr` and `/sdlc:ship`: "ask" or "off" | `config.toml` |
 | `github` | Your GitHub login for the `/sdlc:pr` account check | `local.toml` |
 | `pr-labels` | Auto-labeling rules | `config.toml` |
 | `review-dimensions` | Review dimensions | `.sdlc-v2/review-dimensions/` |

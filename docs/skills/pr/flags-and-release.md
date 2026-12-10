@@ -90,6 +90,7 @@ does not publish before the release decision is clear.
 | You run `/sdlc:pr` with no release level | Asks you to choose **Set release level** or **Skip release (acknowledged)**. |
 | You run `/sdlc:pr --auto` with no release level | Stops with an error. No flag of `/sdlc:pr` gives a release level. Run `/sdlc:ship`. |
 | The current commit already has a release tag | Records no release level, also when a caller gave one. This prevents a second bump. |
+| `[pr] releaseIntent = "off"` in `.sdlc-v2/config.toml` | Asks no release question, also with `--auto`. The PR gets no release label. |
 
 **Set release level.** What you see depends on your project:
 
