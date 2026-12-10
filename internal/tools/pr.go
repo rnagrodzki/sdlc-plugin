@@ -140,6 +140,10 @@ type PRPrepareOut struct {
 	// only whatever commit it happens to see last.
 	CommitsSinceBase []string `json:"commitsSinceBase,omitempty"`
 
+	// ReleaseIntentMode is the [pr] releaseIntent setting. It sits outside the
+	// version block: repos with no release pipeline usually have no [version].
+	ReleaseIntentMode string `json:"releaseIntentMode,omitempty" jsonschema_description:"Release intent setting from [pr] releaseIntent in .sdlc-v2/config.toml. \"ask\": the default, also when the key, the [pr] section or the file is absent; decide a release level. \"off\": the repo has no release pipeline; send no release fields to pr_apply. Empty when the call stopped before the config read or the read failed (see errors)."`
+
 	// Version diagnostics — populated only when the project has a version
 	// config section (cfg.Version != nil). All pointer/slice fields use
 	// omitempty so they vanish from the wire when no version config exists.
@@ -167,6 +171,9 @@ type PRPrepareOut struct {
 	Next string `json:"next"`
 }
 
+// prReleaseFieldNames lists the pr_apply release fields, in input order.
+var prReleaseFieldNames = []string{"releaseLevel", "releasePreRelease", "releaseSource", "releaseNotes", "skipReleaseCheck", "skipReleaseReason"}
+
 // prPrepareNext derives the next-step guidance for a PRPrepareOut, keyed off
 // its outcome: AccountMismatch (switch account), any other error (fix and
 // retry), or success (proceed to pr_apply, with version context folded in
@@ -179,6 +186,10 @@ func prPrepareNext(out PRPrepareOut) string {
 	}
 	if len(out.Errors) > 0 {
 		return "Fix the errors above, then call pr_prepare again."
+	}
+	if out.ReleaseIntentMode == config.ReleaseIntentOff {
+		return fmt.Sprintf("Call pr_apply with title and body. [pr] releaseIntent is %q: send no release fields (%s).",
+			config.ReleaseIntentOff, strings.Join(prReleaseFieldNames, ", "))
 	}
 	base := "Call pr_apply with title, body, and release fields."
 	if out.Idempotency != nil && out.Idempotency.AlreadyBumped {
@@ -821,6 +832,23 @@ func prPrepareCoreWith(mainRoot, workDir string, in PRPrepareIn, rt prRuntime) (
 			Legacy:   tmpl.Legacy,
 			Headings: tmpl.Headings,
 			Content:  tmpl.Content,
+		}
+	}
+
+	// [pr] releaseIntent. An absent file or [pr] section means "ask". Any other
+	// read failure, or a value other than "ask"/"off", is an error: the repo
+	// may have turned the release pipeline off, so guessing "ask" would be wrong.
+	prSection, prErr := rt.configReadSection(mainRoot, "pr")
+	switch {
+	case prErr != nil && !errors.Is(prErr, config.ErrNotFound):
+		errs = append(errs, fmt.Sprintf("[pr] section of .sdlc-v2/config.toml is unreadable: %s. Fix the file, then call pr_prepare again.", prErr.Error()))
+	default:
+		mode, modeErr := config.PRReleaseIntent(prSection)
+		if modeErr != nil {
+			errs = append(errs, fmt.Sprintf("%s. Set it to %q or %q, or delete the key, then call pr_prepare again.",
+				modeErr.Error(), config.ReleaseIntentAsk, config.ReleaseIntentOff))
+		} else {
+			out.ReleaseIntentMode = mode
 		}
 	}
 
@@ -1761,7 +1789,7 @@ func prReleaseApplyLabelWith(rt prRuntime, workDir, label string, stale []string
 // responsibility.
 func RegisterPRTools(s *mcpserver.Server) {
 	mcpserver.Register(s, "pr_prepare",
-		"Preflight checks for pr: config-version gate (also moves personal keys such as pr.expectedAccount from config.toml to local.toml, with a warning; fails with manual steps when the move is not safe), gh-auth + active-account probe (expected account from local.toml [github] expectedAccount; recovery-shaped diagnostics on failure), branch-guard hard gate, protected-branch rejection, JIRA ticket detection from the branch name, PR template resolution, upstream/push status (needsPush), and version diagnostics (bump options, tags, commits since tag, conventional commit summary, existing RCs) when a version config exists. A config.toml that fails to read skips those diagnostics with a warning naming the error. Also returns style: the plugin-wide communication style; follow style.guide in chat and questions.",
+		"Preflight checks for pr: config-version gate (also moves personal keys such as pr.expectedAccount from config.toml to local.toml, with a warning; fails with manual steps when the move is not safe), gh-auth + active-account probe (expected account from local.toml [github] expectedAccount; recovery-shaped diagnostics on failure), branch-guard hard gate, protected-branch rejection, JIRA ticket detection from the branch name, PR template resolution, upstream/push status (needsPush), and version diagnostics (bump options, tags, commits since tag, conventional commit summary, existing RCs) when a version config exists. A config.toml that fails to read skips those diagnostics with a warning naming the error. Also reads [pr] releaseIntent and returns releaseIntentMode: \"ask\" (default, also when the key, the section or the file is absent) or \"off\" (send no release fields to pr_apply). A [pr] read error or a value other than \"ask\"/\"off\" adds one errors entry. Also returns style: the plugin-wide communication style; follow style.guide in chat and questions.",
 		mcpserver.Annotations{
 			Title:       "Prepare pull request context",
 			ReadOnly:    false,

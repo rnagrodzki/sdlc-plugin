@@ -571,6 +571,97 @@ func TestPrPrepare_GithubSectionNotFound_NoUnreadableWarning(t *testing.T) {
 	}
 }
 
+// prSectionRuntime serves the [pr] section from the given result and reports
+// every other section as not found.
+func prSectionRuntime(prSection map[string]any, prErr error) prRuntime {
+	return expectedAccountRuntime(func(root, section string) (map[string]any, error) {
+		if section == "pr" {
+			return prSection, prErr
+		}
+		return notFoundSection(root, section)
+	}, "")
+}
+
+const prOffNext = `Call pr_apply with title and body. [pr] releaseIntent is "off": send no release fields (releaseLevel, releasePreRelease, releaseSource, releaseNotes, skipReleaseCheck, skipReleaseReason).`
+
+func TestPRPrepare_ReleaseIntentMode(t *testing.T) {
+	cases := []struct {
+		name       string
+		section    map[string]any
+		readErr    error
+		wantMode   string
+		wantErrors []string
+		wantNext   string
+	}{
+		{
+			name:     "no [pr] section is ask",
+			readErr:  fmt.Errorf("config: section %q: %w", "pr", config.ErrNotFound),
+			wantMode: "ask",
+			wantNext: "Call pr_apply with title, body, and release fields.",
+		},
+		{
+			name:     "ask",
+			section:  map[string]any{"releaseIntent": "ask"},
+			wantMode: "ask",
+			wantNext: "Call pr_apply with title, body, and release fields.",
+		},
+		{
+			name:     "off",
+			section:  map[string]any{"releaseIntent": "off"},
+			wantMode: "off",
+			wantNext: prOffNext,
+		},
+		{
+			name:    "read error adds one error",
+			readErr: errors.New("config: toml: expected newline"),
+			wantErrors: []string{
+				"[pr] section of .sdlc-v2/config.toml is unreadable: config: toml: expected newline. Fix the file, then call pr_prepare again.",
+			},
+			wantNext: "Fix the errors above, then call pr_prepare again.",
+		},
+		{
+			name:    "bad value adds one error",
+			section: map[string]any{"releaseIntent": "maybe"},
+			wantErrors: []string{
+				`[pr] releaseIntent in .sdlc-v2/config.toml is "maybe"; allowed values are "ask" and "off". Set it to "ask" or "off", or delete the key, then call pr_prepare again.`,
+			},
+			wantNext: "Fix the errors above, then call pr_prepare again.",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rt := prSectionRuntime(tc.section, tc.readErr)
+			out, err := prPrepareCoreWith("/mock/root", "/mock/work", PRPrepareIn{SkipConfigCheck: true}, rt)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if out.ReleaseIntentMode != tc.wantMode {
+				t.Errorf("ReleaseIntentMode: got %q, want %q", out.ReleaseIntentMode, tc.wantMode)
+			}
+			if !slices.Equal(out.Errors, tc.wantErrors) {
+				t.Errorf("Errors: got %q, want %q", out.Errors, tc.wantErrors)
+			}
+			if out.OK != (len(tc.wantErrors) == 0) {
+				t.Errorf("OK: got %v with errors %q", out.OK, out.Errors)
+			}
+			if out.Next != tc.wantNext {
+				t.Errorf("Next: got %q, want %q", out.Next, tc.wantNext)
+			}
+		})
+	}
+
+	t.Run("off wins over alreadyBumped", func(t *testing.T) {
+		out := PRPrepareOut{
+			ReleaseIntentMode: "off",
+			VersionConfig:     &VersionConfigInfo{},
+			Idempotency:       &VersionIdempotency{AlreadyBumped: true, TagAtHead: "v1.2.3"},
+		}
+		if got := prPrepareNext(out); got != prOffNext {
+			t.Errorf("prPrepareNext = %q, want %q", got, prOffNext)
+		}
+	})
+}
+
 func TestPrPrepare_BrokenAuth_EmbedsLoginDiagnostics(t *testing.T) {
 	// gh api user (the AuthProbe command) fails — simulates "not logged in".
 	rt := prRuntime{

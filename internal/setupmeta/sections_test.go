@@ -138,11 +138,11 @@ func TestShipFields_StepsOptionsMatchCanonicalSteps(t *testing.T) {
 	}
 }
 
-// TestSections_Count pins the total number of setup sections (19, after the
-// "communication-style" section was added).
+// TestSections_Count pins the total number of setup sections (20, after the
+// "pr-release" section was added).
 func TestSections_Count(t *testing.T) {
-	if got := len(Sections()); got != 19 {
-		t.Errorf("Sections() returned %d sections, want 19", got)
+	if got := len(Sections()); got != 20 {
+		t.Errorf("Sections() returned %d sections, want 20", got)
 	}
 }
 
@@ -153,7 +153,7 @@ func TestSections_Count(t *testing.T) {
 func TestSections_CanonicalOrder(t *testing.T) {
 	want := []string{
 		"version", "ship", "jira", "review", "received-review", "commit",
-		"pr", "github", "pr-labels", "review-dimensions", "pr-template",
+		"pr", "pr-release", "github", "pr-labels", "review-dimensions", "pr-template",
 		"plan-template", "communication-style", "plan-style", "plan-tasks",
 		"plan-guardrails", "execution-guardrails", "openspec-block", "automation",
 	}
@@ -163,6 +163,56 @@ func TestSections_CanonicalOrder(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("Sections() order = %v, want %v", got, want)
+	}
+}
+
+// TestPRReleaseSection verifies the "pr-release" section: it sits right after
+// "pr", shares the [pr] table, and holds one ask/off enum field with effects.
+func TestPRReleaseSection(t *testing.T) {
+	sections := Sections()
+	idx := -1
+	for i := range sections {
+		if sections[i].ID == "pr-release" {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		t.Fatal(`Sections() has no "pr-release" section`)
+	}
+	if idx == 0 || sections[idx-1].ID != "pr" {
+		t.Errorf("pr-release is not right after pr (index %d)", idx)
+	}
+	s := sections[idx]
+	if s.ConfigFile != ".sdlc-v2/config.toml" {
+		t.Errorf("ConfigFile = %q, want .sdlc-v2/config.toml", s.ConfigFile)
+	}
+	if s.ConfigPath != "pr" {
+		t.Errorf("ConfigPath = %q, want pr", s.ConfigPath)
+	}
+	if s.DelegatedTo != "" {
+		t.Errorf("DelegatedTo = %q, want empty", s.DelegatedTo)
+	}
+	if want := []string{"pr", "ship"}; !reflect.DeepEqual(s.ConsumedBy, want) {
+		t.Errorf("ConsumedBy = %v, want %v", s.ConsumedBy, want)
+	}
+	if !s.Optional {
+		t.Error("Optional = false, want true")
+	}
+	if len(s.Fields) != 1 {
+		t.Fatalf("Fields has %d entries, want 1", len(s.Fields))
+	}
+	f := s.Fields[0]
+	if f.Name != "releaseIntent" || f.Type != "enum" || f.Default != "ask" {
+		t.Errorf("field = %+v, want releaseIntent enum default ask", f)
+	}
+	if want := []string{"ask", "off"}; !slices.Equal(f.Options, want) {
+		t.Errorf("Options = %v, want %v", f.Options, want)
+	}
+	for _, opt := range f.Options {
+		if fieldEffects["pr-release/releaseIntent"][opt] == "" {
+			t.Errorf("no effect text for option %q", opt)
+		}
 	}
 }
 
