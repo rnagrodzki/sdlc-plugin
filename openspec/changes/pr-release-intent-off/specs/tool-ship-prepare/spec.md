@@ -18,20 +18,29 @@ The tool SHALL read `[pr] releaseIntent` of `.sdlc-v2/config.toml` in the main w
 #### Scenario: Config that does not parse
 - **WHEN** the `[pr]` read fails because `.sdlc-v2/config.toml` is not valid TOML
 - **AND** the call passes `skipConfigCheck: true`
-- **THEN** `errors` has an entry `[pr] section of .sdlc-v2/config.toml is unreadable: <error>. Fix the file, then call ship_prepare again.`
+- **THEN** `errors` has an entry `[pr] of .sdlc-v2/config.toml is not valid TOML: <error>. Fix .sdlc-v2/config.toml so that it parses, then call ship_prepare again.`
 - **AND** `releaseIntentMode` is `""`
 - **AND** no state file is written
 
+#### Scenario: Same advice as pr_apply
+- **WHEN** a `[pr]` read fails or the value is bad
+- **THEN** the `errors` entry is the message, then the suggestion, of the error that `pr_apply` returns for the same state, with `ship_prepare` in place of `pr_apply`
+
+#### Scenario: Empty mode with no config read
+- **WHEN** the call runs the `--gc` path, or the config-version gate fails
+- **THEN** `releaseIntentMode` is `""`
+
 #### Scenario: Bad value
 - **WHEN** `[pr]` holds `releaseIntent = "maybe"`
-- **THEN** `errors` has the entry `[pr] releaseIntent in .sdlc-v2/config.toml is "maybe"; allowed values are "ask" and "off". Set it to "ask" or "off", or delete the key, then call ship_prepare again.`
+- **THEN** `errors` has the entry `[pr] releaseIntent in .sdlc-v2/config.toml is "maybe"; allowed values are "ask" and "off". Set [pr] releaseIntent to "ask" or "off", or delete the key, then call ship_prepare again.`
 - **AND** `releaseIntentMode` is `""`
 - **AND** `next` is `Fix the errors above, then call ship_prepare again.`
 
 #### Scenario: Config path is a folder
 - **WHEN** `.sdlc-v2/config.toml` is a folder
 - **AND** the call passes `skipConfigCheck: true`
-- **THEN** `errors` has an entry that starts with `[pr] section of .sdlc-v2/config.toml is unreadable:`
+- **THEN** `errors` has an entry that starts with `read [pr] of .sdlc-v2/config.toml:`
+- **AND** the entry ends with `Check that .sdlc-v2/config.toml is a readable file, then call ship_prepare again.`
 
 ### Requirement: Bump inputs with release intent off
 With `releaseIntentMode` `"off"`, the tool SHALL resolve no bump: `flags.bump` and `sources.bump` are absent. A non-empty `bump` input with `pr` in the step list SHALL add an `errors` entry. The check reads the raw `bump` input, not `sources.bump`. A local `ship.bump` with no `bump` input SHALL add one warning. A default bump or a `version.preRelease` or `version.preReleasePolicy` rule SHALL be ignored with no message. With `"ask"`, `flags.bump` is never empty.
@@ -60,6 +69,17 @@ With `releaseIntentMode` `"off"`, the tool SHALL resolve no bump: `flags.bump` a
 - **AND** `.sdlc-v2/local.toml` `[ship]` sets `bump = "minor"` and the input has no `bump`
 - **THEN** `warnings` has the line `ship.bump "minor" is ignored: [pr] releaseIntent is "off".`
 - **AND** `flags.bump` is absent
+
+#### Scenario: CLI bump without the pr step
+- **WHEN** `releaseIntentMode` is `"off"`
+- **AND** the call passes `bump:"minor"` and `pr` is not in the step list
+- **THEN** `errors` has only the existing entry `--bump "minor" specified but pr step is skipped — resolve by removing --bump or adding "pr" to ship.steps.`
+
+#### Scenario: CLI bump refused with a local bump
+- **WHEN** `releaseIntentMode` is `"off"`
+- **AND** the call passes `bump:"minor"` with `pr` in the step list, and `.sdlc-v2/local.toml` `[ship]` sets `bump = "major"`
+- **THEN** `errors` has the `--bump "minor" specified but [pr] releaseIntent is "off"` entry
+- **AND** `warnings` holds no bump entry
 
 #### Scenario: Pre-release label ignored
 - **WHEN** `releaseIntentMode` is `"off"`

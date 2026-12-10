@@ -74,7 +74,7 @@ type ShipPrepareIn struct {
 	Steps              []string `json:"steps" sdlcconfig:"ship.steps" jsonschema_description:"Plain JSON array of pipeline step names to run, for example [\"execute\",\"review\",\"pr\"]. The order does not matter: ship_prepare sorts the names into the fixed pipeline order. A duplicate name is an error. Supplying a non-empty steps together with quick is an error. Optional. Defaults to config ship.steps. Pass only to override."`
 	Quick              bool     `json:"quick" jsonschema_description:"Run the steps set to true in the [ship.quick] table instead of the full pipeline, when steps is not supplied. A step not in the table is off."`
 	Quality            string   `json:"quality" jsonschema:"enum=full,enum=balanced,enum=minimal" jsonschema_description:"Quality gate level to merge into the resolved pipeline config."`
-	Bump               string   `json:"bump" sdlcconfig:"ship.bump" jsonschema_description:"Version bump level (e.g. \"patch\"/\"minor\"/\"major\") to merge into the resolved pipeline config. Optional. Defaults to config ship.bump. Pass only to override."`
+	Bump               string   `json:"bump" sdlcconfig:"ship.bump" jsonschema_description:"Version bump level (e.g. \"patch\"/\"minor\"/\"major\") to merge into the resolved pipeline config. Under [pr] releaseIntent \"off\" the run has no release level: a bump with the pr step in steps is an error; a local ship.bump is ignored with a warning; flags.bump is dropped. Optional. Defaults to config ship.bump. Pass only to override."`
 	Draft              bool     `json:"draft" sdlcconfig:"ship.draft" jsonschema_description:"Create the PR as a draft. Optional. Defaults to config ship.draft. Pass only to override."`
 	DryRun             bool     `json:"dryRun" jsonschema_description:"Validate and initialize state without performing any side-effecting pipeline actions."`
 	Resume             bool     `json:"resume" jsonschema_description:"Resume a previously initialized ship run from its persisted state instead of starting a new one."`
@@ -146,8 +146,8 @@ const (
 
 // ShipPrepareOut is the output for the ship_prepare tool.
 type ShipPrepareOut struct {
-	Errors   []string `json:"errors"`
-	Warnings []string `json:"warnings"`
+	Errors   []string `json:"errors" jsonschema_description:"Problems that stop the run; no state file is written when any is present. Includes a [pr] releaseIntent read error or bad value, and a --bump with the pr step under releaseIntent \"off\"."`
+	Warnings []string `json:"warnings" jsonschema_description:"Problems that do not stop the run. Includes a local ship.bump that releaseIntent \"off\" ignored."`
 
 	// Action and Report are populated only on the --gc short-circuit path
 	// (Action == "gc"), mirroring ship.js's {action:"gc", report, errors,
@@ -158,7 +158,7 @@ type ShipPrepareOut struct {
 
 	// Flags is the fully merged (cli > config > default) flag set, matching
 	// the shape written into the initialized state's `flags` field.
-	Flags map[string]any `json:"flags"`
+	Flags map[string]any `json:"flags" jsonschema_description:"The merged flag set (cli > config > default), as stored in the state file. Has no bump key when releaseIntentMode is \"off\"."`
 	// Sources records, per flag key, which precedence tier won ("cli",
 	// "local" (a [ship] value from .sdlc-v2/local.toml or ~/.sdlc/local.toml),
 	// "config (version.preRelease)",
@@ -167,9 +167,9 @@ type ShipPrepareOut struct {
 	// "quick", "plan" (openspecChange from the plan's **Source:** header),
 	// or "default").
 	Sources map[string]string `json:"sources"`
-	// ReleaseIntentMode is [pr] releaseIntent. The ship skill routes on it:
-	// "off" skips step 6b and sends no release fields to the pr step.
-	ReleaseIntentMode string `json:"releaseIntentMode,omitempty" jsonschema_description:"Release intent setting from [pr] releaseIntent in .sdlc-v2/config.toml: \"ask\" (default, also when absent) or \"off\" (skip step 6b; dispatch pr with no release fields; flags.bump is dropped). Also stored as releaseIntentMode in the ship state file for --resume. Empty when the read failed (see errors)."`
+	// ReleaseIntentMode comes from readReleaseIntent, the reader that
+	// pr_prepare and pr_apply share.
+	ReleaseIntentMode string `json:"releaseIntentMode,omitempty" jsonschema_description:"Release intent setting from [pr] releaseIntent in .sdlc-v2/config.toml: \"ask\" (default, also when absent) or \"off\" (skip step 6b; dispatch pr with no release fields; flags.bump is dropped). Also stored as releaseIntentMode in the ship state file for --resume. Empty when the read failed (see errors), on the --gc path, and when the config-version gate failed."`
 	// VersionCfg is the raw [version] config section as read at resolve
 	// time (config.ReadSection), snapshotted for diagnosability (R6).
 	VersionCfg map[string]any `json:"versionCfg"`
@@ -368,13 +368,6 @@ func shipPrepare(cfgRoot, activeRoot string, in ShipPrepareIn) (ShipPrepareOut, 
 	if versionCfg == nil {
 		versionCfg = map[string]any{}
 	}
-	prCfg, prCfgErr := config.ReadSection(cfgRoot, "pr")
-	releaseIntentMode, releaseIntentErr := "", error(nil)
-	if prCfgErr != nil && !stderrors.Is(prCfgErr, config.ErrNotFound) {
-		releaseIntentErr = fmt.Errorf("[pr] section of .sdlc-v2/config.toml is unreadable: %v. Fix the file, then call ship_prepare again.", prCfgErr)
-	} else if releaseIntentMode, releaseIntentErr = config.PRReleaseIntent(prCfg); releaseIntentErr != nil {
-		releaseIntentErr = fmt.Errorf("%v. Set it to \"ask\" or \"off\", or delete the key, then call ship_prepare again.", releaseIntentErr)
-	}
 
 	merged, sources, stepProblems := mergeShipFlags(in, shipCfg, versionCfg)
 
@@ -412,9 +405,6 @@ func shipPrepare(cfgRoot, activeRoot string, in ShipPrepareIn) (ShipPrepareOut, 
 	// A missing section is expected and already handled by the nil default above.
 	if versionCfgErr != nil && !stderrors.Is(versionCfgErr, config.ErrNotFound) {
 		errors = append(errors, fmt.Sprintf("version config: %v", versionCfgErr))
-	}
-	if releaseIntentErr != nil {
-		errors = append(errors, releaseIntentErr.Error())
 	}
 
 	// Warn when always-rc enforcement overrode an explicit CLI --bump.
@@ -505,16 +495,11 @@ func shipPrepare(cfgRoot, activeRoot string, in ShipPrepareIn) (ShipPrepareOut, 
 			"--bump %q specified but pr step is skipped — resolve by removing --bump or adding \"pr\" to ship.steps.", bumpVal))
 	}
 
-	// [pr] releaseIntent "off": no release level for this run.
-	if releaseIntentMode == config.ReleaseIntentOff {
-		if in.Bump != "" && sliceContainsStr(stepsList, "pr") {
-			errors = append(errors, fmt.Sprintf(`--bump %q specified but [pr] releaseIntent is "off" — remove --bump, or set [pr] releaseIntent to "ask".`, in.Bump))
-		} else if v, _ := shipCfg["bump"].(string); in.Bump == "" && v != "" {
-			warnings = append(warnings, fmt.Sprintf(`ship.bump %q is ignored: [pr] releaseIntent is "off".`, v))
-		}
-		delete(merged, "bump")
-		delete(sources, "bump")
-	}
+	// [pr] releaseIntent, through the reader that pr_prepare and pr_apply
+	// share. "off": no release level for this run.
+	releaseIntentMode, errors := releaseIntentForList(config.ReadSection, cfgRoot, "ship_prepare", errors)
+	localBump, _ := shipCfg["bump"].(string)
+	errors, warnings = shipApplyReleaseIntent(releaseIntentMode, in.Bump, localBump, stepsList, merged, sources, errors, warnings)
 
 	// --quick + --steps conflict.
 	if in.Quick && sources["steps"] == sourceCLI {
@@ -1185,6 +1170,34 @@ func cfgInt(cfg map[string]any, key string) (int, bool) {
 	default:
 		return 0, false
 	}
+}
+
+// shipApplyReleaseIntent applies [pr] releaseIntent mode to the resolved
+// flags and returns errs and warns with its entries added. Only "off" changes
+// anything: the run has no release level, so it removes flags.bump and
+// sources.bump. cliBump is the --bump value of the call; localBump is the
+// local ship.bump string ("" when unset or not a string). A CLI --bump with
+// the pr step in steps is an error. A local ship.bump with no CLI --bump gets
+// a warning, also when a version rule replaced it: it is a user value that
+// would else go unseen. The built-in default and a version.preRelease or
+// version.preReleasePolicy rule are dropped with no message: they are repo
+// release settings, and pr_apply ignores them too under "off". A CLI --bump
+// with no pr step gets no entry here: the --bump-without-pr check already
+// reports it.
+func shipApplyReleaseIntent(mode, cliBump, localBump string, steps []string, merged map[string]any, sources map[string]string, errs, warns []string) ([]string, []string) {
+	if mode != config.ReleaseIntentOff {
+		return errs, warns
+	}
+	switch {
+	case cliBump != "" && slices.Contains(steps, "pr"):
+		errs = append(errs, fmt.Sprintf("--bump %q specified but [pr] releaseIntent is %q — remove --bump, or set [pr] releaseIntent to %q.",
+			cliBump, config.ReleaseIntentOff, config.ReleaseIntentAsk))
+	case cliBump == "" && localBump != "":
+		warns = append(warns, fmt.Sprintf("ship.bump %q is ignored: [pr] releaseIntent is %q.", localBump, config.ReleaseIntentOff))
+	}
+	delete(merged, "bump")
+	delete(sources, "bump")
+	return errs, warns
 }
 
 // sliceContainsStr reports whether ss contains s.

@@ -120,7 +120,8 @@ the step.
 
 The `pr` step runs [/sdlc:pr](../pr.md) with the release level that ship
 resolved before the first step. When `[pr] releaseIntent` is `"off"`, ship
-resolves no level and the PR gets no release label. Before it creates or updates the pull
+resolves no level, and the step adds no release label. A `release:*` label
+that the PR already has stays. Before it creates or updates the pull
 request, the step pushes the branch when the branch has no upstream or has
 commits that the upstream does not have:
 

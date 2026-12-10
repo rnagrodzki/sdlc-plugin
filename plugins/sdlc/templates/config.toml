@@ -97,7 +97,10 @@ allowedScopes = []
 # allowedTypes = ["feat", "fix", "chore", "docs", "refactor", "test", "ci", "perf"]
 # Allowed PR title scopes.
 # allowedScopes = []
-# releaseIntent = "ask"   # "ask" (default) | "off" — "off": no release pipeline reads release:<level> labels; /pr asks no release question and adds no release label
+# Release intent: "ask" (default) | "off". "off": the repo has no release pipeline that reads
+# release:<level> labels. /sdlc:pr and /sdlc:openspec-save ask no release question, pr_apply adds
+# no release label and no release markers, and /sdlc:ship skips its release-level confirmation.
+# releaseIntent = "ask"
 
 # Label assignment mode for PRs created by /ship.
 # Valid: "off" (default, no automatic labels) | "rules" | "llm"

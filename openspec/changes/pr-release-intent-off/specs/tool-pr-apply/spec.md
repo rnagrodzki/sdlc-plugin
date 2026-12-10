@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: Release intent setting read
-After the title check and before any other check, push or `gh` call, the tool SHALL read `[pr] releaseIntent` of `.sdlc-v2/config.toml` in the main worktree root. No file, no `[pr]` section or no key gives `"ask"`. A config that does not parse or a bad value SHALL return a `DataError`. Any other read error SHALL return an `InfraError`. Each error has a Suggestion. Values are case-sensitive. The tool description names this read and both error classes.
+After the title check and before any other check, push or `gh` call, the tool SHALL read `[pr] releaseIntent` of `.sdlc-v2/config.toml` in the main worktree root. No file, no `[pr]` section or no key gives `"ask"`. A config that does not parse, a legacy config layout or a bad value SHALL return a `DataError`. Any other read error SHALL return an `InfraError`. Each error has a Suggestion and keeps the read error as its Cause. The tool description names this read and both error classes.
 
 #### Scenario: No pr section
 - **WHEN** `.sdlc-v2/config.toml` has no `[pr]` section
@@ -13,6 +13,12 @@ After the title check and before any other check, push or `gh` call, the tool SH
 - **WHEN** `.sdlc-v2/config.toml` is not valid TOML
 - **THEN** the tool returns a `DataError` whose message starts with `[pr] of .sdlc-v2/config.toml is not valid TOML:`
 - **AND** the suggestion is `Fix .sdlc-v2/config.toml so that it parses, then call pr_apply again.`
+- **AND** no push and no `gh` command runs
+
+#### Scenario: Legacy config layout
+- **WHEN** `.sdlc-v2/config.toml` has a `schemaVersion` field, or a legacy config file exists and `.sdlc-v2/config.toml` does not
+- **THEN** the tool returns a `DataError` whose message starts with `read [pr] of .sdlc-v2/config.toml:`
+- **AND** the suggestion is `Run the sdlc migrate tool to bring the project config up to date, or /setup if no config exists yet, then call pr_apply again.`
 - **AND** no push and no `gh` command runs
 
 #### Scenario: Config path is a folder
@@ -40,7 +46,7 @@ After the title check and before any other check, push or `gh` call, the tool SH
 - **THEN** the tool returns the `title is required` `DomainError` before the config read
 
 ### Requirement: Release fields ignored when release intent is off
-With `[pr] releaseIntent = "off"`, the tool SHALL skip every release check, add no release label or markers, return no `releaseIntent`, and remove no stale `release:*` label. It SHALL ignore the sent release fields and add one `warnings` line `[pr] releaseIntent is "off": ignored <fields>` on the create and the update path. Field order: `releaseLevel`, `releasePreRelease`, `releaseSource`, `releaseNotes`, `skipReleaseCheck`, `skipReleaseReason`.
+With `[pr] releaseIntent = "off"`, the tool SHALL skip every release check, add no release label or markers, return no `releaseIntent`, and remove no stale `release:*` label. It SHALL ignore the sent release fields and add one `warnings` line `[pr] releaseIntent is "off": ignored <fields>. Send no release fields while it is "off", or set [pr] releaseIntent to "ask" in .sdlc-v2/config.toml to use them.` on the create and the update path.
 
 #### Scenario: Unattended run with feat commits
 - **WHEN** `[pr] releaseIntent` is `"off"`
@@ -55,20 +61,31 @@ With `[pr] releaseIntent = "off"`, the tool SHALL skip every release check, add 
 - **WHEN** `[pr] releaseIntent` is `"off"`
 - **AND** the call sends `releaseLevel: "minor"` and `releaseSource: "config"`
 - **THEN** the PR is created with no release label
-- **AND** `warnings` has the line `[pr] releaseIntent is "off": ignored releaseLevel, releaseSource`
+- **AND** `warnings` has the line `[pr] releaseIntent is "off": ignored releaseLevel, releaseSource. Send no release fields while it is "off", or set [pr] releaseIntent to "ask" in .sdlc-v2/config.toml to use them.`
 
 #### Scenario: Sent pre-release ignored
 - **WHEN** `[pr] releaseIntent` is `"off"` and the call sends only `releasePreRelease: "rc"`
-- **THEN** `warnings` has the line `[pr] releaseIntent is "off": ignored releasePreRelease`
+- **THEN** `warnings` has the line `[pr] releaseIntent is "off": ignored releasePreRelease. Send no release fields while it is "off", or set [pr] releaseIntent to "ask" in .sdlc-v2/config.toml to use them.`
 
 #### Scenario: Sent notes ignored
 - **WHEN** `[pr] releaseIntent` is `"off"` and the call sends only `releaseNotes`
-- **THEN** `warnings` has the line `[pr] releaseIntent is "off": ignored releaseNotes`
+- **THEN** `warnings` has the line `[pr] releaseIntent is "off": ignored releaseNotes. Send no release fields while it is "off", or set [pr] releaseIntent to "ask" in .sdlc-v2/config.toml to use them.`
 
 #### Scenario: Sent skip fields ignored
 - **WHEN** `[pr] releaseIntent` is `"off"`
 - **AND** the call sends `skipReleaseCheck: true` and `skipReleaseReason: "x"`
-- **THEN** `warnings` has the line `[pr] releaseIntent is "off": ignored skipReleaseCheck, skipReleaseReason`
+- **THEN** `warnings` has the line `[pr] releaseIntent is "off": ignored skipReleaseCheck, skipReleaseReason. Send no release fields while it is "off", or set [pr] releaseIntent to "ask" in .sdlc-v2/config.toml to use them.`
+
+#### Scenario: Values that ask rejects are ignored
+- **WHEN** `[pr] releaseIntent` is `"off"`
+- **AND** the call sends `releaseLevel: "huge"` and `releaseSource: "robot"`, or `autoMode: true` with `releaseSource: "user"`
+- **THEN** the PR is created with no error
+- **AND** `warnings` names the sent fields as ignored
+
+#### Scenario: Draft and base warnings follow the release warning
+- **WHEN** `[pr] releaseIntent` is `"off"` and an open PR exists for the branch
+- **AND** the call sends `releaseLevel`, `draft: true` and `base`
+- **THEN** `warnings` holds the release line first, then the `draft` line, then the `base` line
 
 #### Scenario: Skip flag false is not sent
 - **WHEN** `[pr] releaseIntent` is `"off"`
@@ -78,7 +95,7 @@ With `[pr] releaseIntent = "off"`, the tool SHALL skip every release check, add 
 
 #### Scenario: All six fields sent
 - **WHEN** `[pr] releaseIntent` is `"off"` and the call sends all six release fields
-- **THEN** `warnings` has the line `[pr] releaseIntent is "off": ignored releaseLevel, releasePreRelease, releaseSource, releaseNotes, skipReleaseCheck, skipReleaseReason`
+- **THEN** `warnings` has the line `[pr] releaseIntent is "off": ignored releaseLevel, releasePreRelease, releaseSource, releaseNotes, skipReleaseCheck, skipReleaseReason. Send no release fields while it is "off", or set [pr] releaseIntent to "ask" in .sdlc-v2/config.toml to use them.`
 
 #### Scenario: Update with no release fields
 - **WHEN** `[pr] releaseIntent` is `"off"` and an open PR exists for the branch
@@ -90,7 +107,7 @@ With `[pr] releaseIntent = "off"`, the tool SHALL skip every release check, add 
 - **WHEN** `[pr] releaseIntent` is `"off"` and an open PR exists for the branch
 - **AND** the call sends `releaseLevel: "minor"` and `releaseNotes`
 - **THEN** the PR is updated with `gh pr edit`
-- **AND** `warnings` has the line `[pr] releaseIntent is "off": ignored releaseLevel, releaseNotes`
+- **AND** `warnings` has the line `[pr] releaseIntent is "off": ignored releaseLevel, releaseNotes. Send no release fields while it is "off", or set [pr] releaseIntent to "ask" in .sdlc-v2/config.toml to use them.`
 
 #### Scenario: Minimal call with release intent off
 - **WHEN** `[pr] releaseIntent` is `"off"`

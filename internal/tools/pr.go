@@ -172,8 +172,30 @@ type PRPrepareOut struct {
 	Next string `json:"next"`
 }
 
-// prReleaseFieldNames lists the pr_apply release fields, in input order.
-var prReleaseFieldNames = []string{"releaseLevel", "releasePreRelease", "releaseSource", "releaseNotes", "skipReleaseCheck", "skipReleaseReason"}
+// prReleaseFields lists the pr_apply release fields, in input order, with a
+// test for whether a call sets each one. skipReleaseCheck counts only when
+// true. It is the one list of these names: prReleaseFieldNames, the pr_apply
+// warning and the pr_apply tool description all come from it.
+var prReleaseFields = []struct {
+	name  string
+	isSet func(PRApplyIn) bool
+}{
+	{"releaseLevel", func(in PRApplyIn) bool { return in.ReleaseLevel != "" }},
+	{"releasePreRelease", func(in PRApplyIn) bool { return in.ReleasePreRelease != "" }},
+	{"releaseSource", func(in PRApplyIn) bool { return in.ReleaseSource != "" }},
+	{"releaseNotes", func(in PRApplyIn) bool { return in.ReleaseNotes != "" }},
+	{"skipReleaseCheck", func(in PRApplyIn) bool { return in.SkipReleaseCheck }},
+	{"skipReleaseReason", func(in PRApplyIn) bool { return in.SkipReleaseReason != "" }},
+}
+
+// prReleaseFieldNames lists the names of prReleaseFields, in input order.
+var prReleaseFieldNames = func() []string {
+	names := make([]string, len(prReleaseFields))
+	for i, f := range prReleaseFields {
+		names[i] = f.name
+	}
+	return names
+}()
 
 // prPrepareNext derives the next-step guidance for a PRPrepareOut, keyed off
 // its outcome: AccountMismatch (switch account), any other error (fix and
@@ -836,22 +858,8 @@ func prPrepareCoreWith(mainRoot, workDir string, in PRPrepareIn, rt prRuntime) (
 		}
 	}
 
-	// [pr] releaseIntent. An absent file or [pr] section means "ask". Any other
-	// read failure, or a value other than "ask"/"off", is an error: the repo
-	// may have turned the release pipeline off, so guessing "ask" would be wrong.
-	prSection, prErr := rt.configReadSection(mainRoot, "pr")
-	switch {
-	case prErr != nil && !errors.Is(prErr, config.ErrNotFound):
-		errs = append(errs, fmt.Sprintf("[pr] section of .sdlc-v2/config.toml is unreadable: %s. Fix the file, then call pr_prepare again.", prErr.Error()))
-	default:
-		mode, modeErr := config.PRReleaseIntent(prSection)
-		if modeErr != nil {
-			errs = append(errs, fmt.Sprintf("%s. Set it to %q or %q, or delete the key, then call pr_prepare again.",
-				modeErr.Error(), config.ReleaseIntentAsk, config.ReleaseIntentOff))
-		} else {
-			out.ReleaseIntentMode = mode
-		}
-	}
+	// [pr] releaseIntent: a read failure or a bad value is an error, never a guessed "ask".
+	out.ReleaseIntentMode, errs = releaseIntentForList(rt.configReadSection, mainRoot, "pr_prepare", errs)
 
 	// Version diagnostics — gated on version config presence. Failures
 	// degrade to warnings, never errors, so they don't block the PR flow.
@@ -931,14 +939,14 @@ func prValidateBodyCore(root string, in PRValidateBodyIn) (PRValidateBodyOut, er
 type PRApplyIn struct {
 	Title             string `json:"title" jsonschema_description:"PR title, used for gh pr create/edit."`
 	Body              string `json:"body" jsonschema_description:"PR body text, used for gh pr create/edit."`
-	ReleaseLevel      string `json:"releaseLevel,omitempty" jsonschema:"enum=major,enum=minor,enum=patch" jsonschema_description:"Release bump level for this PR (e.g. \"patch\"/\"minor\"/\"major\"). Required unless skipReleaseCheck is true. An empty value without skipReleaseCheck is rejected so release intent is never skipped by omission; pass skipReleaseCheck: true to explicitly acknowledge no release. Whether that skip is allowed depends on the commits since the last tag — see skipReleaseCheck: release-worthy (feat/fix/breaking) commits make the skip fail in autoMode and require skipReleaseReason interactively."`
-	ReleasePreRelease string `json:"releasePreRelease,omitempty" jsonschema:"enum=rc" jsonschema_description:"Pre-release identifier to attach to the release, when releaseLevel is set and this is a pre-release."`
-	ReleaseNotes      string `json:"releaseNotes,omitempty" jsonschema_description:"Release notes text associated with releaseLevel. When releaseLevel is set and this is left empty, notes are auto-generated from commits since the last release tag — no longer rejected as missing."`
+	ReleaseLevel      string `json:"releaseLevel,omitempty" jsonschema:"enum=major,enum=minor,enum=patch" jsonschema_description:"Release bump level for this PR (e.g. \"patch\"/\"minor\"/\"major\"). With [pr] releaseIntent \"ask\" (the default): required unless skipReleaseCheck is true. An empty value without skipReleaseCheck is rejected so release intent is never skipped by omission; pass skipReleaseCheck: true to explicitly acknowledge no release. Whether that skip is allowed depends on the commits since the last tag — see skipReleaseCheck: release-worthy (feat/fix/breaking) commits make the skip fail in autoMode and require skipReleaseReason interactively. Under [pr] releaseIntent \"off\" this field is ignored: the call drops it and names it in warnings. No field is required then."`
+	ReleasePreRelease string `json:"releasePreRelease,omitempty" jsonschema:"enum=rc" jsonschema_description:"Pre-release identifier to attach to the release, when releaseLevel is set and this is a pre-release. Under [pr] releaseIntent \"off\" this field is ignored: the call drops it and names it in warnings."`
+	ReleaseNotes      string `json:"releaseNotes,omitempty" jsonschema_description:"Release notes text associated with releaseLevel. When releaseLevel is set and this is left empty, notes are auto-generated from commits since the last release tag — no longer rejected as missing. Under [pr] releaseIntent \"off\" this field is ignored: the call drops it and names it in warnings."`
 	// ReleaseSource records who decided ReleaseLevel: "user" (explicit
 	// interactive choice) or "config" (a project/ship-config default).
 	// Required whenever ReleaseLevel is set — see the releaseSource
 	// validation block in prApplyCoreWith.
-	ReleaseSource string `json:"releaseSource,omitempty" jsonschema:"enum=user,enum=config" jsonschema_description:"Who decided releaseLevel: \"user\" (explicit interactive choice) or \"config\" (a project/ship-config default). Required whenever releaseLevel is set. In autoMode, \"user\" is always rejected — resolve to \"config\" instead of inventing a release level and labeling it \"user\" to bypass the gate."`
+	ReleaseSource string `json:"releaseSource,omitempty" jsonschema:"enum=user,enum=config" jsonschema_description:"Who decided releaseLevel: \"user\" (explicit interactive choice) or \"config\" (a project/ship-config default). Required whenever releaseLevel is set. In autoMode, \"user\" is always rejected — resolve to \"config\" instead of inventing a release level and labeling it \"user\" to bypass the gate. Under [pr] releaseIntent \"off\" this field is ignored: the call drops it and names it in warnings."`
 	// AutoMode signals an unattended call (no human available to confirm
 	// anything right now — e.g. /ship or /pr run with --auto). Disclosed
 	// addition beyond the fact sheet's literal contract example: task 8
@@ -961,13 +969,13 @@ type PRApplyIn struct {
 	// cannot authorize it — AutoMode rejects the skip outright, and
 	// interactive mode additionally requires SkipReleaseReason. Only a
 	// commit history classified purely as "other" passes silently.
-	SkipReleaseCheck bool `json:"skipReleaseCheck,omitempty" jsonschema_description:"Explicitly acknowledges that this PR is being created/updated with no release intent (releaseLevel empty). Ignored when releaseLevel is set. Verified against commits since the last tag: if any are feat/fix/breaking, the skip is release-worthy and is hard-rejected in autoMode, or requires a non-empty skipReleaseReason interactively. Only a commit history classified purely as \"other\" passes silently."`
+	SkipReleaseCheck bool `json:"skipReleaseCheck,omitempty" jsonschema_description:"Explicitly acknowledges that this PR is being created/updated with no release intent (releaseLevel empty). Ignored when releaseLevel is set. Verified against commits since the last tag: if any are feat/fix/breaking, the skip is release-worthy and is hard-rejected in autoMode, or requires a non-empty skipReleaseReason interactively. Only a commit history classified purely as \"other\" passes silently. Under [pr] releaseIntent \"off\" this field is ignored: the call drops it and names it in warnings."`
 	// SkipReleaseReason explains why this PR intentionally skips the
 	// release check despite release-worthy (feat/fix/breaking) commits
 	// since the last tag. Required (non-empty) only in that situation, and
 	// only in interactive mode — AutoMode never allows the skip regardless
 	// of any reason given. Ignored otherwise.
-	SkipReleaseReason string `json:"skipReleaseReason,omitempty" jsonschema_description:"Explains why this PR intentionally skips the release check despite release-worthy (feat/fix/breaking) commits since the last tag. Required (non-empty) when skipReleaseCheck is true, releaseLevel is empty, autoMode is false, and such commits are present. Ignored otherwise."`
+	SkipReleaseReason string `json:"skipReleaseReason,omitempty" jsonschema_description:"Explains why this PR intentionally skips the release check despite release-worthy (feat/fix/breaking) commits since the last tag. Required (non-empty) when skipReleaseCheck is true, releaseLevel is empty, autoMode is false, and such commits are present. Ignored otherwise. Under [pr] releaseIntent \"off\" this field is ignored: the call drops it and names it in warnings."`
 	// Draft and Base apply only when pr_apply creates a new PR. gh pr edit
 	// cannot change either one, so on the update path they are ignored and
 	// named in Warnings instead.
@@ -979,11 +987,9 @@ type PRApplyIn struct {
 type PRApplyOut struct {
 	URL           string             `json:"url"`
 	Created       bool               `json:"created"`
-	ReleaseIntent *ReleaseIntentInfo `json:"releaseIntent,omitempty"`
-	// Warnings names inputs the call ignored, e.g. draft/base on the update
-	// path. Absent when nothing was ignored.
-	Warnings []string `json:"warnings,omitempty"`
-	Next     string   `json:"next"`
+	ReleaseIntent *ReleaseIntentInfo `json:"releaseIntent,omitempty" jsonschema_description:"The release intent that the call applied: level, pre-release, the label it added and the stale release labels it removed. Absent when [pr] releaseIntent is \"off\" (no release check ran and no release label was added) and when no release level was set."`
+	Warnings      []string           `json:"warnings,omitempty" jsonschema_description:"Inputs that the call ignored, one line each: release fields sent while [pr] releaseIntent is \"off\" (one line that names them), and draft or base when an open PR was updated, not created. Absent when nothing was ignored."`
+	Next          string             `json:"next"`
 }
 
 // prCreateOpts carries the gh pr create flags beyond title and body.
@@ -1095,25 +1101,39 @@ func prApplyCore(mainRoot, workDir string, in PRApplyIn) (PRApplyOut, error) {
 	return prApplyCoreWith(mainRoot, workDir, in, defaultPRRuntime)
 }
 
-// prApplyReleaseIntentMode reads [pr] releaseIntent through rt. An absent
-// file or [pr] section gives "ask". A config that does not parse, or a value
-// other than "ask"/"off", returns DataError; any other read error returns
-// InfraError. pr_apply calls it before any push or gh call.
-func prApplyReleaseIntentMode(rt prRuntime, mainRoot string) (string, error) {
-	prSection, err := rt.configReadSection(mainRoot, "pr")
+// readReleaseIntent reads [pr] releaseIntent through read, for the tool
+// named tool. pr_prepare, pr_apply and ship_prepare all read the setting
+// here, so the three tools sort every failure the same way. An absent file or
+// [pr] section gives "ask". Each failure is a tool error whose Suggestion
+// ends with "then call <tool> again":
+//   - TOML that does not parse, a legacy config layout, or a value other than
+//     "ask"/"off": *mcpserver.DataError;
+//   - any other read error: *mcpserver.InfraError.
+//
+// pr_apply returns the error as is. pr_prepare and ship_prepare report it
+// through releaseIntentForList.
+func readReleaseIntent(read func(root, section string) (map[string]any, error), root, tool string) (string, error) {
+	prSection, err := read(root, "pr")
+	again := ", then call " + tool + " again."
 	switch {
-	case errors.Is(err, config.ErrNotFound):
-		return config.ReleaseIntentAsk, nil
+	case err == nil, errors.Is(err, config.ErrNotFound):
+		// An absent file or section reads as a nil table: "ask".
 	case errors.Is(err, fsx.ErrParse):
 		return "", &mcpserver.DataError{
-			Msg:        "[pr] of .sdlc-v2/config.toml is not valid TOML: " + err.Error(),
-			Suggestion: "Fix .sdlc-v2/config.toml so that it parses, then call pr_apply again.",
+			Msg:        "[pr] of " + config.ConfigFileLabel + " is not valid TOML: " + err.Error(),
+			Suggestion: "Fix " + config.ConfigFileLabel + " so that it parses" + again,
 			Cause:      err,
 		}
-	case err != nil:
+	case errors.Is(err, config.ErrLegacyLayout):
+		return "", &mcpserver.DataError{
+			Msg:        "read [pr] of " + config.ConfigFileLabel + ": " + err.Error(),
+			Suggestion: "Run the sdlc migrate tool to bring the project config up to date, or /setup if no config exists yet" + again,
+			Cause:      err,
+		}
+	default:
 		return "", &mcpserver.InfraError{
-			Msg:        "read [pr] of .sdlc-v2/config.toml: " + err.Error(),
-			Suggestion: "Check that .sdlc-v2/config.toml is a readable file, then call pr_apply again.",
+			Msg:        "read [pr] of " + config.ConfigFileLabel + ": " + err.Error(),
+			Suggestion: "Check that " + config.ConfigFileLabel + " is a readable file" + again,
 			Cause:      err,
 		}
 	}
@@ -1121,31 +1141,66 @@ func prApplyReleaseIntentMode(rt prRuntime, mainRoot string) (string, error) {
 	if modeErr != nil {
 		return "", &mcpserver.DataError{
 			Msg:        modeErr.Error(),
-			Suggestion: `Set [pr] releaseIntent to "ask" or "off", or delete the key, then call pr_apply again.`,
+			Suggestion: fmt.Sprintf("Set [pr] releaseIntent to %q or %q, or delete the key", config.ReleaseIntentAsk, config.ReleaseIntentOff) + again,
 			Cause:      modeErr,
 		}
 	}
 	return mode, nil
 }
 
-// prIgnoredReleaseFields names each release field that in sets, in
-// prReleaseFieldNames order. skipReleaseCheck counts only when true.
-func prIgnoredReleaseFields(in PRApplyIn) []string {
-	set := map[string]bool{
-		"releaseLevel":      in.ReleaseLevel != "",
-		"releasePreRelease": in.ReleasePreRelease != "",
-		"releaseSource":     in.ReleaseSource != "",
-		"releaseNotes":      in.ReleaseNotes != "",
-		"skipReleaseCheck":  in.SkipReleaseCheck,
-		"skipReleaseReason": in.SkipReleaseReason != "",
+// releaseIntentForList is readReleaseIntent for a tool that reports problems
+// in an errors list (pr_prepare, ship_prepare). On a failure it returns an
+// empty mode and errs with one entry added: the message of the tool error,
+// then its suggestion, so the entry carries the same advice as pr_apply.
+func releaseIntentForList(read func(root, section string) (map[string]any, error), root, tool string, errs []string) (string, []string) {
+	mode, err := readReleaseIntent(read, root, tool)
+	var dataErr *mcpserver.DataError
+	var infraErr *mcpserver.InfraError
+	switch {
+	case err == nil:
+		return mode, errs
+	case errors.As(err, &dataErr):
+		return "", append(errs, dataErr.Msg+". "+dataErr.Suggestion)
+	case errors.As(err, &infraErr):
+		return "", append(errs, infraErr.Msg+". "+infraErr.Suggestion)
 	}
+	return "", append(errs, err.Error())
+}
+
+// prApplyReleaseIntent reads [pr] releaseIntent for pr_apply. Under "off" it
+// clears every release field of in and returns one warning that names the
+// fields the call sent. A read error is returned as is (see
+// readReleaseIntent).
+func prApplyReleaseIntent(rt prRuntime, mainRoot string, in *PRApplyIn) (mode string, warnings []string, err error) {
+	mode, err = readReleaseIntent(rt.configReadSection, mainRoot, "pr_apply")
+	if err != nil || mode != config.ReleaseIntentOff {
+		return mode, nil, err
+	}
+	if ignored := prIgnoredReleaseFields(*in); len(ignored) > 0 {
+		warnings = append(warnings, prIgnoredReleaseWarning(ignored))
+	}
+	in.ReleaseLevel, in.ReleasePreRelease, in.ReleaseSource, in.ReleaseNotes = "", "", "", ""
+	in.SkipReleaseCheck, in.SkipReleaseReason = false, ""
+	return mode, warnings, nil
+}
+
+// prIgnoredReleaseFields names each release field that in sets, in
+// prReleaseFields order.
+func prIgnoredReleaseFields(in PRApplyIn) []string {
 	var ignored []string
-	for _, name := range prReleaseFieldNames {
-		if set[name] {
-			ignored = append(ignored, name)
+	for _, f := range prReleaseFields {
+		if f.isSet(in) {
+			ignored = append(ignored, f.name)
 		}
 	}
 	return ignored
+}
+
+// prIgnoredReleaseWarning is the pr_apply warning under releaseIntent "off"
+// for the release fields that the call sent.
+func prIgnoredReleaseWarning(ignored []string) string {
+	return fmt.Sprintf("[pr] releaseIntent is %q: ignored %s. Send no release fields while it is %q, or set [pr] releaseIntent to %q in %s to use them.",
+		config.ReleaseIntentOff, strings.Join(ignored, ", "), config.ReleaseIntentOff, config.ReleaseIntentAsk, config.ConfigFileLabel)
 }
 
 // prApplyCoreWith is the parameterized form of prApplyCore. All external
@@ -1159,17 +1214,9 @@ func prApplyCoreWith(mainRoot, workDir string, in PRApplyIn, rt prRuntime) (PRAp
 	}
 
 	// [pr] releaseIntent: "off" means the repo has no release pipeline.
-	mode, modeErr := prApplyReleaseIntentMode(rt, mainRoot)
+	mode, releaseWarnings, modeErr := prApplyReleaseIntent(rt, mainRoot, &in)
 	if modeErr != nil {
 		return PRApplyOut{}, modeErr
-	}
-	var releaseWarnings []string
-	if mode == config.ReleaseIntentOff {
-		if ignored := prIgnoredReleaseFields(in); len(ignored) > 0 {
-			releaseWarnings = append(releaseWarnings, `[pr] releaseIntent is "off": ignored `+strings.Join(ignored, ", "))
-		}
-		in.ReleaseLevel, in.ReleasePreRelease, in.ReleaseSource, in.ReleaseNotes = "", "", "", ""
-		in.SkipReleaseCheck, in.SkipReleaseReason = false, ""
 	}
 
 	// Release-intent gate (task 2): a PR must not be created/updated with
@@ -1330,7 +1377,7 @@ func prApplyCoreWith(mainRoot, workDir string, in PRApplyIn, rt prRuntime) (PRAp
 	if meta.Exists && meta.State == "OPEN" {
 		// gh pr edit cannot turn a PR into a draft or change its base, so
 		// draft/base are create-only. Say so rather than drop them silently.
-		warnings := append([]string(nil), releaseWarnings...)
+		warnings := slices.Clone(releaseWarnings)
 		if in.Draft {
 			warnings = append(warnings, fmt.Sprintf("draft ignored: PR #%d already exists and was updated, not created; gh pr edit cannot make it a draft (run gh pr ready --undo %d to do that by hand).", meta.Number, meta.Number))
 		}
@@ -1365,7 +1412,7 @@ func prApplyCoreWith(mainRoot, workDir string, in PRApplyIn, rt prRuntime) (PRAp
 	// falls back to the repo's default branch when nothing is configured).
 	// This always passes --base explicitly to gh pr create, rather than
 	// omitting it and letting GitHub choose.
-	createWarnings := append([]string(nil), releaseWarnings...)
+	createWarnings := slices.Clone(releaseWarnings)
 	if base == "" {
 		resolvedBase, baseErr := rt.gitBaseBranch(workDir, config.GitBaseBranch(mainRoot))
 		if baseErr != nil {
@@ -1893,9 +1940,9 @@ func RegisterPRTools(s *mcpserver.Server) {
 			"draft and base apply only when a new PR is created (gh pr create --draft / --base <branch>); when an open PR is "+
 			"updated instead, gh pr edit cannot change either one, so they are ignored and named in warnings. "+
 			"Reads [pr] releaseIntent of .sdlc-v2/config.toml first. With \"off\" the call skips every release check, adds no release label "+
-			"or markers, and names each sent release field (releaseLevel, releasePreRelease, releaseSource, releaseNotes, skipReleaseCheck, "+
-			"skipReleaseReason) in warnings as ignored. A config that does not parse returns DataError, another read error returns InfraError, "+
-			"and a value other than \"ask\"/\"off\" returns DataError, each before any push or gh call. With \"ask\" (default): "+
+			"or markers (an existing release:* label stays), returns no releaseIntent, and names each sent release field ("+strings.Join(prReleaseFieldNames, ", ")+
+			") in warnings as ignored. A config that does not parse, a legacy config layout, or a value other than \"ask\"/\"off\" returns DataError; "+
+			"another read error returns InfraError; each before any push or gh call. With \"ask\" (default): "+
 			"releaseLevel is required unless skipReleaseCheck is true — an empty releaseLevel without skipReleaseCheck is rejected so release "+
 			"intent is never skipped by omission; pass skipReleaseCheck: true to explicitly acknowledge no release. skipReleaseCheck is verified "+
 			"against commits since the last tag: if any are feat/fix/breaking, the skip is release-worthy and is hard-rejected in autoMode, or "+

@@ -7,10 +7,73 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/pelletier/go-toml/v2"
+
+	"github.com/rnagrodzki/sdlc-plugin/internal/setupmeta"
 )
+
+// TestPRReleaseFieldMatchesConfig pins the setup form field of the
+// pr-release section to this package: setupmeta cannot import config, so it
+// restates the accepted values and the default.
+func TestPRReleaseFieldMatchesConfig(t *testing.T) {
+	for _, sec := range setupmeta.Sections() {
+		if sec.ID != "pr-release" {
+			continue
+		}
+		if len(sec.Fields) != 1 || sec.Fields[0].Name != "releaseIntent" {
+			t.Fatalf("pr-release fields = %+v, want one releaseIntent field", sec.Fields)
+		}
+		f := sec.Fields[0]
+		if !reflect.DeepEqual(f.Options, ReleaseIntentModes) {
+			t.Errorf("pr-release Options = %v, want ReleaseIntentModes %v", f.Options, ReleaseIntentModes)
+		}
+		if f.Default != ReleaseIntentAsk {
+			t.Errorf("pr-release Default = %v, want ReleaseIntentAsk %q", f.Default, ReleaseIntentAsk)
+		}
+		return
+	}
+	t.Fatal(`setupmeta.Sections() has no "pr-release" section`)
+}
+
+// TestReadSection_LegacyLayoutIsErrLegacyLayout checks that both legacy
+// refusals of a project read match ErrLegacyLayout and keep their /setup
+// advice.
+func TestReadSection_LegacyLayoutIsErrLegacyLayout(t *testing.T) {
+	t.Run("schemaVersion field", func(t *testing.T) {
+		root := t.TempDir()
+		dir := filepath.Join(root, ".sdlc-v2")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte("schemaVersion = 4\n[pr]\nreleaseIntent = \"off\"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, err := ReadSection(root, "pr")
+		if !errors.Is(err, ErrLegacyLayout) {
+			t.Fatalf("err = %v, want ErrLegacyLayout", err)
+		}
+		if !strings.Contains(err.Error(), "run /setup") {
+			t.Errorf("err = %q, want the /setup advice", err)
+		}
+	})
+	t.Run("legacy marker", func(t *testing.T) {
+		root := t.TempDir()
+		marker := filepath.Join(root, legacyMarkers[0])
+		if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(marker, []byte("{}"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, err := ReadSection(root, "pr")
+		if !errors.Is(err, ErrLegacyLayout) {
+			t.Fatalf("err = %v, want ErrLegacyLayout", err)
+		}
+	})
+}
 
 func TestPRReleaseIntent(t *testing.T) {
 	okCases := []struct {

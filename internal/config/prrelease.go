@@ -3,12 +3,25 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"path"
+	"slices"
+
+	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
 )
 
-const (
-	ReleaseIntentAsk = "ask" // default: the pr step decides a release level for each PR
-	ReleaseIntentOff = "off" // no release pipeline: no release question, no release label
-)
+// ConfigFileLabel is the project config path as messages show it, relative to
+// the repo root, with forward slashes on every OS.
+var ConfigFileLabel = path.Join(paths.DataDir, paths.ConfigFile)
+
+// ReleaseIntentAsk is the default mode of [pr] releaseIntent: the pr step
+// asks for a release level for each PR, or for an acknowledged skip, which
+// leaves the PR with no release label.
+const ReleaseIntentAsk = "ask"
+
+// ReleaseIntentOff is the mode of [pr] releaseIntent for a repo with no
+// release pipeline: no release question, no release checks, and no new
+// release label.
+const ReleaseIntentOff = "off"
 
 // ReleaseIntentModes lists the accepted values, in schema enum order.
 var ReleaseIntentModes = []string{ReleaseIntentAsk, ReleaseIntentOff}
@@ -22,12 +35,8 @@ func PRReleaseIntent(pr map[string]any) (string, error) {
 	if !ok {
 		return ReleaseIntentAsk, nil
 	}
-	if s, isString := raw.(string); isString {
-		for _, mode := range ReleaseIntentModes {
-			if s == mode {
-				return s, nil
-			}
-		}
+	if s, isString := raw.(string); isString && slices.Contains(ReleaseIntentModes, s) {
+		return s, nil
 	}
 	return "", &ReleaseIntentValueError{Value: raw}
 }
@@ -44,6 +53,6 @@ func (e *ReleaseIntentValueError) Error() string {
 	} else {
 		shown = fmt.Sprint(e.Value)
 	}
-	return fmt.Sprintf("[pr] releaseIntent in .sdlc-v2/config.toml is %s; allowed values are %q and %q",
-		shown, ReleaseIntentAsk, ReleaseIntentOff)
+	return fmt.Sprintf("[pr] releaseIntent in %s is %s; allowed values are %q and %q",
+		ConfigFileLabel, shown, ReleaseIntentAsk, ReleaseIntentOff)
 }

@@ -3,11 +3,11 @@
 ## ADDED Requirements
 
 ### Requirement: Failed pre-write Read stops the pr write
-When `pr` or `pr-release` was configured in the run, the skill SHALL Read `.sdlc-v2/config.toml` right before the write. When the Read fails, or the text is not valid TOML, or `pr` is not a table, the skill SHALL stop with no write and no file change. It SHALL NOT merge onto an empty table after a failed Read, because that write erases each stored `[pr]` key. A file with no `[pr]` table is not a failure.
+When `pr` or `pr-release` was configured in the run, the skill SHALL Read `.sdlc-v2/config.toml` right before the write. When the Read fails for a reason other than a missing file, or the text is not valid TOML, or `pr` is not a table, the skill SHALL stop with no write and no file change. It SHALL NOT merge onto an empty table after a failed Read, because that write erases each stored `[pr]` key. A missing file, or a file with no `[pr]` table, is not a failure.
 
 #### Scenario: Read error
-- **WHEN** `pr-release` was configured and the Read of `.sdlc-v2/config.toml` returns an error
-- **THEN** the skill prints the error and `Nothing was written. Fix the file access, then run /sdlc:setup again.`
+- **WHEN** `pr-release` was configured and the Read of `.sdlc-v2/config.toml` returns an error other than "file does not exist"
+- **THEN** the skill prints the label `Tool error text (Read):` and the error in a `text` fence, then `Nothing was written. Fix the file access, then run /sdlc:setup again.`
 - **AND** `setup_write_sections` is not called
 
 #### Scenario: Config that does not parse
@@ -29,7 +29,7 @@ When `pr` or `pr-release` was configured in the run, the skill SHALL Read `.sdlc
 - **THEN** no file changes
 
 ### Requirement: Row state of pr and pr-release
-The `pr` and `pr-release` sections share `configPath` `pr`. For them the skill SHALL use these rules in place of the `configPath` rule: `pr-release` is `set` when `pr.releaseIntent` exists; `pr` is `set` when `[pr]` has a key other than `releaseIntent`. The row summary of `pr-release` is `release intent: <pr.releaseIntent>`, or empty when the key is absent.
+The `pr` and `pr-release` sections share `configPath` `pr`. For them the skill SHALL use these rules in place of the `configPath` rule: `pr-release` is `set` when `pr.releaseIntent` exists; `pr` is `set` when `[pr]` has a key other than `labels` and `releaseIntent`. The row summary of `pr-release` is `release intent: <pr.releaseIntent>`, or empty when the key is absent.
 
 #### Scenario: Only release intent set
 - **WHEN** `[pr]` holds only `releaseIntent = "off"`

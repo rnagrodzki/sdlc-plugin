@@ -32,7 +32,7 @@ The tool SHALL add one `errors` entry, and so set `ok` to `false`, when the `[pr
 
 #### Scenario: Bad value
 - **WHEN** `[pr]` holds `releaseIntent = "maybe"`
-- **THEN** `errors` has the entry `[pr] releaseIntent in .sdlc-v2/config.toml is "maybe"; allowed values are "ask" and "off". Set it to "ask" or "off", or delete the key, then call pr_prepare again.`
+- **THEN** `errors` has the entry `[pr] releaseIntent in .sdlc-v2/config.toml is "maybe"; allowed values are "ask" and "off". Set [pr] releaseIntent to "ask" or "off", or delete the key, then call pr_prepare again.`
 - **AND** `ok` is `false`
 
 #### Scenario: Upper-case value
@@ -46,14 +46,21 @@ The tool SHALL add one `errors` entry, and so set `ok` to `false`, when the `[pr
 #### Scenario: Config that does not parse
 - **WHEN** `.sdlc-v2/config.toml` is not valid TOML
 - **AND** the call passes `skipConfigCheck: true`
-- **THEN** `errors` has one entry that starts with `[pr] section of .sdlc-v2/config.toml is unreadable:`
-- **AND** the entry ends with `Fix the file, then call pr_prepare again.`
+- **THEN** `errors` has one entry that starts with `[pr] of .sdlc-v2/config.toml is not valid TOML:`
+- **AND** the entry ends with `Fix .sdlc-v2/config.toml so that it parses, then call pr_prepare again.`
 - **AND** `releaseIntentMode` is `""`
+
+#### Scenario: Legacy config layout
+- **WHEN** `.sdlc-v2/config.toml` has a `schemaVersion` field
+- **AND** the call passes `skipConfigCheck: true`
+- **THEN** `errors` has one entry that starts with `read [pr] of .sdlc-v2/config.toml:`
+- **AND** the entry ends with `Run the sdlc migrate tool to bring the project config up to date, or /setup if no config exists yet, then call pr_prepare again.`
 
 #### Scenario: Config path is a folder
 - **WHEN** `.sdlc-v2/config.toml` is a folder
 - **AND** the call passes `skipConfigCheck: true`
-- **THEN** `errors` has one entry that starts with `[pr] section of .sdlc-v2/config.toml is unreadable:`
+- **THEN** `errors` has one entry that starts with `read [pr] of .sdlc-v2/config.toml:`
+- **AND** the entry ends with `Check that .sdlc-v2/config.toml is a readable file, then call pr_prepare again.`
 - **AND** `releaseIntentMode` is `""`
 
 ### Requirement: Next line with release intent off

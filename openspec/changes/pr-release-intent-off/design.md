@@ -186,7 +186,7 @@ ReleaseIntentMode string `json:"releaseIntentMode,omitempty" jsonschema_descript
 | `pr_prepare` `releaseIntentMode` | string | plain text | `"off"` |
 | `ship_prepare` `releaseIntentMode` | string | plain text | `"ask"` |
 | ship state `releaseIntentMode` | string | JSON string | `"off"` |
-| `pr_apply` `warnings` line | string | plain text | `[pr] releaseIntent is "off": ignored releaseLevel, releaseNotes` |
+| `pr_apply` `warnings` line | string | plain text | `[pr] releaseIntent is "off": ignored releaseLevel, releaseNotes. Send no release fields while it is "off", or set [pr] releaseIntent to "ask" in .sdlc-v2/config.toml to use them.` |
 
 Error policy, one rule for three readers:
 

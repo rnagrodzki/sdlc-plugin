@@ -85,13 +85,13 @@ The commit skill stops with an error when nothing is staged: `commit_prepare` re
 
 ## Step 3 — PR
 
-Print one line before the call: "The pr skill asks for release intent next, unless [pr] releaseIntent is "off". This PR holds only the OpenSpec change. If it asks, choose **Skip release (acknowledged)**." The user answers the question. Never answer it for the user.
+Print one line before the call: `The pr skill asks for release intent next, unless [pr] releaseIntent is "off". This PR holds only the OpenSpec change. If it asks, choose **Skip release (acknowledged)**.` The user answers the question. Never answer it for the user.
 
 ```
 Skill("sdlc:pr", "")
 ```
 
-Never pass `--auto` to the pr skill, also when `--auto` was passed to this skill. The pr skill in auto mode stops with an error when no release level is given. Without `--auto` it asks for release intent and asks the user to approve the PR text.
+Never pass `--auto` to the pr skill, also when `--auto` was passed to this skill. With `[pr] releaseIntent` = "ask", the pr skill in auto mode stops with an error when no release level is given. Without `--auto` it asks for release intent (none with "off") and asks the user to approve the PR text.
 
 When an open PR exists for the branch, the pr skill updates it. It does not open a second PR.
 

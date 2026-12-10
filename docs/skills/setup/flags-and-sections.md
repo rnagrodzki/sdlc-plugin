@@ -59,7 +59,7 @@ Setup configures the selected sections in the order of this table.
 | `received-review` | How review feedback is processed | `local.toml` |
 | `commit` | Commit message style | `config.toml` |
 | `pr` | PR description settings | `config.toml` |
-| `pr-release` | Release intent of `/sdlc:pr` and `/sdlc:ship`: "ask" or "off" | `config.toml` |
+| `pr-release` | Release intent of `/sdlc:pr` and `/sdlc:ship`: "ask" or "off". Shares `[pr]` with `pr`: see the note below the table | `config.toml` |
 | `github` | Your GitHub login for the `/sdlc:pr` account check | `local.toml` |
 | `pr-labels` | Auto-labeling rules | `config.toml` |
 | `review-dimensions` | Review dimensions | `.sdlc-v2/review-dimensions/` |
@@ -72,6 +72,13 @@ Setup configures the selected sections in the order of this table.
 | `execution-guardrails` | Execution guardrail rules | `config.toml` |
 | `openspec-block` | OpenSpec configuration | `openspec/config.yaml` |
 | `automation` | Unattended-run behavior for `/sdlc:ship` and `/sdlc:execute` | `local.toml` |
+
+`pr` and `pr-release` both write the `[pr]` table (`configPath` `pr`).
+
+- `pr-release` shows as set when `[pr] releaseIntent` exists.
+- `pr` shows as set when `[pr]` has a key other than `labels` and `releaseIntent`.
+- Each write keeps the other stored `[pr]` keys. Setup reads `.sdlc-v2/config.toml` before the write.
+- Setup stops and writes nothing when that read fails, the file is not valid TOML, or `[pr]` is not a table. Fix the file, then run `/sdlc:setup` again.
 
 A section that is saved in `local.toml` is a personal setting. See [Where personal settings are saved](./config-files.md#where-personal-settings-are-saved).
 

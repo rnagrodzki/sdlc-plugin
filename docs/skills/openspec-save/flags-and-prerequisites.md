@@ -29,9 +29,10 @@ conversation, not from the newest plan file, and not from the branch name.
 | `--auto` | Skips the approval question of the commit skill. The pr skill still asks you for release intent, so the run is not unattended. With [pr] releaseIntent = "off", it asks only for approval. | off |
 
 `--auto` does not skip the release question. The pr skill in auto mode stops
-with an error when no release level is given. With [pr] releaseIntent = "off",
-the pr skill asks no release question. So this skill never passes
-`--auto` to the pr skill. You answer the question.
+with an error when no release level is given. So this skill never passes
+`--auto` to the pr skill. You answer the release question. With
+[pr] releaseIntent = "off", the pr skill asks no release question, and you
+only approve the PR text.
 
 ## Rules for the plan path
 

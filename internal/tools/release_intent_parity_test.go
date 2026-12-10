@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -76,6 +77,12 @@ func TestReleaseIntentReaders_Parity(t *testing.T) {
 			setup:   writeReleaseIntentConfig("[pr\nreleaseIntent = \n"),
 			prepare: riListError, apply: riDataError, ship: riListError,
 			errText: "[pr]",
+		},
+		{
+			state:   "legacy config layout (schemaVersion field)",
+			setup:   writeReleaseIntentConfig("schemaVersion = 4\n[pr]\nreleaseIntent = \"off\"\n"),
+			prepare: riListError, apply: riDataError, ship: riListError,
+			errText: "has schemaVersion field (pre-v5 format)",
 		},
 		{
 			state: ".sdlc-v2/config.toml is a folder",
@@ -236,4 +243,49 @@ func releaseIntentModeClass(t *testing.T, tool, mode string) releaseIntentClass 
 	}
 	t.Fatalf("%s: ReleaseIntentMode = %q, want %q or %q", tool, mode, config.ReleaseIntentAsk, config.ReleaseIntentOff)
 	return ""
+}
+
+// TestRegisteredPRTools_ReleaseIntentOff calls the registered pr_prepare and
+// pr_apply tools with releaseIntent = "off" and asserts the rendered text:
+// the releaseIntentMode line of pr_prepare and the ignored-fields warning of
+// pr_apply. defaultPRRuntime is swapped for the stubbed runtime of the
+// parity test, so no gh or git push runs.
+func TestRegisteredPRTools_ReleaseIntentOff(t *testing.T) {
+	rt := releaseIntentPRRuntime()
+	rt.gitHasUpstream = func(dir string) (bool, error) { return true, nil }
+	rt.gitCommitsAhead = func(dir string) (int, error) { return 0, nil }
+	rt.ghPRForBranch = func(dir string) ghx.PRMetadata {
+		return ghx.PRMetadata{Exists: true, State: "OPEN", Number: 1, URL: "https://example.test/pr/1"}
+	}
+	rt.ghPREdit = func(dir string, num int, title, body string) (string, error) {
+		return "https://example.test/pr/1", nil
+	}
+	orig := defaultPRRuntime
+	defaultPRRuntime = rt
+	t.Cleanup(func() { defaultPRRuntime = orig })
+
+	dir := t.TempDir()
+	initGitFixture(t, dir)
+	gitCommit(t, dir, "initial")
+	checkoutBranch(t, dir, "feat/reg-release-intent-off")
+	writeReleaseIntentConfig("[pr]\nreleaseIntent = \"off\"\n")(t, dir)
+	t.Chdir(dir)
+
+	res, text := callRegisteredTool(t, RegisterPRTools, "pr_prepare", map[string]any{"skipConfigCheck": true})
+	if res.IsError {
+		t.Fatalf("pr_prepare returned a tool error:\n%s", text)
+	}
+	if !slices.Contains(strings.Split(text, "\n"), "- releaseIntentMode: off") {
+		t.Errorf("pr_prepare: no line %q in:\n%s", "- releaseIntentMode: off", text)
+	}
+
+	res, text = callRegisteredTool(t, RegisterPRTools, "pr_apply",
+		map[string]any{"title": "T", "body": "B", "releaseLevel": "minor", "releaseSource": "user"})
+	if res.IsError {
+		t.Fatalf("pr_apply returned a tool error:\n%s", text)
+	}
+	want := `[pr] releaseIntent is "off": ignored releaseLevel, releaseSource. Send no release fields while it is "off", or set [pr] releaseIntent to "ask" in .sdlc-v2/config.toml to use them.`
+	if !strings.Contains(text, want) {
+		t.Errorf("pr_apply: no warning %q in:\n%s", want, text)
+	}
 }

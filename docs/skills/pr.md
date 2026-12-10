@@ -19,7 +19,7 @@ Commit your work on a feature branch, then run:
 
 You see these items in order:
 
-- A release question: set a release level (`patch`, `minor` or `major`), or skip the release.
+- A release question, unless `[pr] releaseIntent` is `"off"`: set a release level (`patch`, `minor` or `major`), or skip the release.
 - The line `Release: minor — publishing will apply label "release:minor"`, when you set a level.
 - `PR Title:` and `PR Description:` with the full text.
 - The question `Publish this PR as shown?` with `yes`, `edit` or `cancel`.
@@ -30,7 +30,7 @@ You see these items in order:
 - **A description of the full branch.** The skill writes each section from every commit of the branch, not from the last commit only.
 - **No invented content.** A section with no evidence gets `N/A` or `Not detected`, or the skill asks you a question.
 - **One command for a new PR and an open PR.** The skill creates the PR, or updates the open PR of the branch.
-- **A release decision on the PR.** The skill records the release level as a `release:<level>` label, with the release notes in the PR body.
+- **A release decision on the PR.** The skill records the release level as a `release:<level>` label, with the release notes in the PR body. With `[pr] releaseIntent = "off"`, it adds no release label.
 - **Control of each publish.** The skill publishes nothing before your `yes`, and a link that fails the check stops the publish.
 
 ## Steps
@@ -46,7 +46,7 @@ You see these items in order:
 | Step 2 (PLAN): Draft PR Description | skill | Drafts the title and every section of the PR template from the commits of the branch. | The draft title and description | yes | no valid approved draft block in the invocation prompt |
 | Step 3 (CRITIQUE): Self-review the Draft | skill | Checks the draft against the quality gates. | A list of failing gates | yes | no valid approved draft block in the invocation prompt |
 | Step 4 (IMPROVE): Revise Based on Critique | skill | Fixes each failing gate, with at most 2 rounds for each gate. Asks the user a question when a business section stays unclear. | The revised draft | yes | no valid approved draft block in the invocation prompt |
-| Step 5 (DO): Present for Review | skill | Shows the release intent, the title and the description. Asks `yes`, `edit` or `cancel`. | The approved title and description | no | always. `--auto` and `--skip-approval` skip the question |
+| Step 5 (DO): Present for Review | skill | Shows the release intent (none when `[pr] releaseIntent` is `"off"`), the title and the description. Asks `yes`, `edit` or `cancel`. | The approved title and description | no | always. `--auto` and `--skip-approval` skip the question |
 | Step 6: Create or Update PR | tool | Checks the links in the body with `links_validate`, then calls `pr_apply` to create the PR or update the open PR. Pushes with a lease when the branch is already on the remote. When the remote branch changed since the last push, the run stops. | The PR URL | no | always, after `yes` or after a skipped question |
 | Step 7 — Run instructions | skill | Runs each instruction of the list, then prints `Instructions (pr): …`. | The summary line | yes | the list is not empty |
 
@@ -95,7 +95,7 @@ body:
 /sdlc:ship --auto
 ```
 
-`/sdlc:pr --auto` skips the publish question, but it cannot answer the release question. Typed directly, with no release level from a caller, it stops with an error. `/sdlc:ship` decides the release level first, then runs this skill.
+`/sdlc:pr --auto` skips the publish question, but it cannot answer the release question. Typed directly, with no release level from a caller, it stops with an error. With `[pr] releaseIntent = "off"`, it asks no release question and does not stop. `/sdlc:ship` decides the release level first, then runs this skill.
 
 ## Reference
 

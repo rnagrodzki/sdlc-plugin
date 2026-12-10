@@ -615,3 +615,15 @@ func TestReceivedReviewFieldOptions(t *testing.T) {
 		t.Error("alwaysFixSeverities.Options is a copy, want dimensions.ValidSeverities itself")
 	}
 }
+
+// TestKeysOwnedElsewhere checks the [pr] keys that the delegated pr section
+// does not own: releaseIntent (pr-release, same config path) and labels
+// (pr-labels, nested path). The dashboard pr card leaves these out of its count.
+func TestKeysOwnedElsewhere(t *testing.T) {
+	if got, want := KeysOwnedElsewhere("pr", "pr"), []string{"releaseIntent", "labels"}; !slices.Equal(got, want) {
+		t.Errorf(`KeysOwnedElsewhere("pr", "pr") = %v, want %v`, got, want)
+	}
+	if got := KeysOwnedElsewhere("pr-release", "pr"); len(got) != 1 || got[0] != "labels" {
+		t.Errorf(`KeysOwnedElsewhere("pr-release", "pr") = %v, want [labels]`, got)
+	}
+}

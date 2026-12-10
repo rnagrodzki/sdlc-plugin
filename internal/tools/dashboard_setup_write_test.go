@@ -365,7 +365,10 @@ func TestDashboardSetupSave_PRReleaseIntent(t *testing.T) {
 			t.Fatalf("err = %v, want *DashboardSetupInvalid", err)
 		}
 		if len(invalid.Fields) != 1 || invalid.Fields[0].Path != "pr.releaseIntent" {
-			t.Errorf("refused fields = %+v, want one entry for pr.releaseIntent", invalid.Fields)
+			t.Fatalf("refused fields = %+v, want one entry for pr.releaseIntent", invalid.Fields)
+		}
+		if msg := invalid.Fields[0].Message; !strings.Contains(msg, `"huge"`) || !strings.Contains(msg, "ask") || !strings.Contains(msg, "off") {
+			t.Errorf("refusal message = %q, want it to name the value \"huge\" and the accepted values ask and off", msg)
 		}
 		if got := saveSnapshot(saveConfigPath(root), saveLocalPath(root)); fmt.Sprint(got) != fmt.Sprint(before) {
 			t.Error("a refused save changed a file")

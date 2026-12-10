@@ -381,7 +381,7 @@ func dashboardDelegated(root, configFile string, configDoc map[string]any, addNo
 		case "pr":
 			pr := table("pr")
 			n := len(pr)
-			for _, k := range []string{"labels", "releaseIntent"} {
+			for _, k := range setupmeta.KeysOwnedElsewhere(sec.ID, sec.ConfigPath) {
 				if _, ok := pr[k]; ok {
 					n--
 				}

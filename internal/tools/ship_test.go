@@ -3769,41 +3769,68 @@ func shipPrepareReleaseIntent(t *testing.T, cfgToml, localToml string, in ShipPr
 // flags.bump value and the next text, one sub-test for each row.
 func TestShipPrepare_ReleaseIntent(t *testing.T) {
 	const (
-		offCfg      = "[pr]\nreleaseIntent = \"off\"\n"
-		offRCCfg    = offCfg + "[version]\npreRelease = \"rc\"\n"
-		bumpOffErr  = `--bump "minor" specified but [pr] releaseIntent is "off" — remove --bump, or set [pr] releaseIntent to "ask".`
-		offNext     = `Release intent is off ([pr] releaseIntent): skip step 6b and send no release fields to pr. Call ship_state with action:"begin-step" for the first step in flags.steps.`
-		askNext     = `Confirm release level, then call ship_state with action:"begin-step" for the first step in flags.steps.`
-		errorsNext  = "Fix the errors above, then call ship_prepare again."
-		unreadable  = "[pr] section of .sdlc-v2/config.toml is unreadable: "
-		unreadableS = ". Fix the file, then call ship_prepare again."
+		offCfg     = "[pr]\nreleaseIntent = \"off\"\n"
+		offRCCfg   = offCfg + "[version]\npreRelease = \"rc\"\n"
+		offPolCfg  = offCfg + "[version]\npreReleasePolicy = \"always-rc\"\n"
+		bumpOffErr = `--bump "minor" specified but [pr] releaseIntent is "off" — remove --bump, or set [pr] releaseIntent to "ask".`
+		bumpNoPR   = `--bump "minor" specified but pr step is skipped — resolve by removing --bump or adding "pr" to ship.steps.`
+		offNext    = `Release intent is off ([pr] releaseIntent): skip step 6b and send no release fields to pr. Call ship_state with action:"begin-step" for the first step in flags.steps.`
+		askNext    = `Confirm release level, then call ship_state with action:"begin-step" for the first step in flags.steps.`
+		errorsNext = "Fix the errors above, then call ship_prepare again."
+		badValue   = `[pr] releaseIntent in .sdlc-v2/config.toml is %s; allowed values are "ask" and "off". Set [pr] releaseIntent to "ask" or "off", or delete the key, then call ship_prepare again.`
 	)
 
 	tests := []struct {
-		name        string
-		cfg, local  string
-		in          ShipPrepareIn
-		wantMode    string
-		wantErrs    []string // each entry must be contained by one errors entry
-		wantNoErrs  bool
-		wantWarning string
-		wantBump    string // "" means flags.bump is absent
-		wantNext    string
+		name       string
+		cfg, local string
+		in         ShipPrepareIn
+		wantMode   string
+		// wantErrs is the whole errors list, entry by entry. nil means none.
+		wantErrs []string
+		// wantErrPrefix and wantErrSuffix, when set, must both hold for one
+		// errors entry (for an entry that holds a temp path); other entries
+		// are not checked.
+		wantErrPrefix, wantErrSuffix string
+		wantWarning                  string
+		wantBump                     string // "" means flags.bump is absent
+		wantNext                     string
 	}{
-		{name: "no pr section", wantMode: "ask", wantNoErrs: true, wantBump: "patch", wantNext: askNext},
-		{name: "off without bump input", cfg: offCfg, wantMode: "off", wantNoErrs: true, wantNext: offNext},
+		{name: "no pr section", wantMode: "ask", wantBump: "patch", wantNext: askNext},
+		{name: "explicit ask", cfg: "[pr]\nreleaseIntent = \"ask\"\n", wantMode: "ask", wantBump: "patch", wantNext: askNext},
+		{name: "off without bump input", cfg: offCfg, wantMode: "off", wantNext: offNext},
 		{name: "off with CLI bump", cfg: offCfg, in: ShipPrepareIn{Bump: "minor"}, wantMode: "off", wantErrs: []string{bumpOffErr}, wantNext: errorsNext},
 		{name: "off with CLI bump and preRelease", cfg: offRCCfg, in: ShipPrepareIn{Bump: "minor"}, wantMode: "off", wantErrs: []string{bumpOffErr}, wantNext: errorsNext},
 		{
-			name: "off with local ship.bump", cfg: offCfg, local: "[ship]\nbump = \"minor\"\n",
-			wantMode: "off", wantNoErrs: true, wantWarning: `ship.bump "minor" is ignored: [pr] releaseIntent is "off".`, wantNext: offNext,
+			name: "off with CLI bump and local ship.bump", cfg: offCfg, local: "[ship]\nbump = \"major\"\n", in: ShipPrepareIn{Bump: "minor"},
+			wantMode: "off", wantErrs: []string{bumpOffErr}, wantNext: errorsNext,
 		},
-		{name: "off with preRelease and no bump input", cfg: offRCCfg, wantMode: "off", wantNoErrs: true, wantNext: offNext},
-		{name: "pr section does not parse", cfg: "[pr\nreleaseIntent = \"off\"\n", wantMode: "", wantErrs: []string{unreadable, unreadableS}, wantNext: errorsNext},
 		{
-			name: "invalid value", cfg: "[pr]\nreleaseIntent = \"maybe\"\n", wantMode: "",
-			wantErrs: []string{`is "maybe"`, `Set it to "ask" or "off", or delete the key, then call ship_prepare again.`}, wantNext: errorsNext,
+			name: "off with CLI bump and no pr step", cfg: offCfg, in: ShipPrepareIn{Bump: "minor", Steps: []string{"commit"}},
+			wantMode: "off", wantErrs: []string{bumpNoPR}, wantNext: errorsNext,
 		},
+		{
+			name: "off with local ship.bump", cfg: offCfg, local: "[ship]\nbump = \"minor\"\n",
+			wantMode: "off", wantWarning: `ship.bump "minor" is ignored: [pr] releaseIntent is "off".`, wantNext: offNext,
+		},
+		{name: "off with preRelease and no bump input", cfg: offRCCfg, wantMode: "off", wantNext: offNext},
+		{name: "off with preReleasePolicy and no bump input", cfg: offPolCfg, wantMode: "off", wantNext: offNext},
+		{
+			name: "off with preRelease over local ship.bump", cfg: offRCCfg, local: "[ship]\nbump = \"minor\"\n",
+			wantMode: "off", wantWarning: `ship.bump "minor" is ignored: [pr] releaseIntent is "off".`, wantNext: offNext,
+		},
+		{
+			name: "off with preReleasePolicy over local ship.bump", cfg: offPolCfg, local: "[ship]\nbump = \"minor\"\n",
+			wantMode: "off", wantWarning: `ship.bump "minor" is ignored: [pr] releaseIntent is "off".`, wantNext: offNext,
+		},
+		{
+			name: "pr section does not parse", cfg: "[pr\nreleaseIntent = \"off\"\n", wantMode: "",
+			wantErrPrefix: "[pr] of .sdlc-v2/config.toml is not valid TOML: ",
+			wantErrSuffix: ". Fix .sdlc-v2/config.toml so that it parses, then call ship_prepare again.",
+			wantNext:      errorsNext,
+		},
+		{name: "invalid value", cfg: "[pr]\nreleaseIntent = \"maybe\"\n", wantErrs: []string{fmt.Sprintf(badValue, `"maybe"`)}, wantNext: errorsNext},
+		{name: "invalid value in upper case", cfg: "[pr]\nreleaseIntent = \"OFF\"\n", wantErrs: []string{fmt.Sprintf(badValue, `"OFF"`)}, wantNext: errorsNext},
+		{name: "invalid value of another type", cfg: "[pr]\nreleaseIntent = false\n", wantErrs: []string{fmt.Sprintf(badValue, `false`)}, wantNext: errorsNext},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -3812,19 +3839,13 @@ func TestShipPrepare_ReleaseIntent(t *testing.T) {
 			if out.ReleaseIntentMode != tc.wantMode {
 				t.Errorf("ReleaseIntentMode = %q, want %q", out.ReleaseIntentMode, tc.wantMode)
 			}
-			if tc.wantNoErrs && len(out.Errors) != 0 {
-				t.Errorf("Errors = %v, want none", out.Errors)
+			if tc.wantErrPrefix == "" && !slices.Equal(out.Errors, tc.wantErrs) && !(len(out.Errors) == 0 && len(tc.wantErrs) == 0) {
+				t.Errorf("Errors = %q, want %q", out.Errors, tc.wantErrs)
 			}
-			if len(tc.wantErrs) > 0 {
-				if len(out.Errors) == 0 {
-					t.Fatalf("Errors is empty, want entries containing %q", tc.wantErrs)
-				}
-				joined := strings.Join(out.Errors, "\n")
-				for _, want := range tc.wantErrs {
-					if !strings.Contains(joined, want) {
-						t.Errorf("Errors = %v, want one containing %q", out.Errors, want)
-					}
-				}
+			if tc.wantErrPrefix != "" && !slices.ContainsFunc(out.Errors, func(e string) bool {
+				return strings.HasPrefix(e, tc.wantErrPrefix) && strings.HasSuffix(e, tc.wantErrSuffix)
+			}) {
+				t.Errorf("Errors = %q, want one entry %q...%q", out.Errors, tc.wantErrPrefix, tc.wantErrSuffix)
 			}
 			if hits := errorsContaining(out.Warnings, "is ignored: [pr] releaseIntent"); tc.wantWarning == "" {
 				if len(hits) != 0 {
@@ -3846,8 +3867,51 @@ func TestShipPrepare_ReleaseIntent(t *testing.T) {
 			if out.Next != tc.wantNext {
 				t.Errorf("Next = %q, want %q", out.Next, tc.wantNext)
 			}
-			if len(tc.wantErrs) > 0 && out.StateFile != "" {
+			if (len(tc.wantErrs) > 0 || tc.wantErrPrefix != "") && out.StateFile != "" {
 				t.Errorf("StateFile = %q, want none when errors block the run", out.StateFile)
+			}
+		})
+	}
+}
+
+// TestRegisteredShipPrepare_ReleaseIntentMode calls the registered
+// ship_prepare tool and asserts the rendered releaseIntentMode line and the
+// rendered warning of a ship.bump that "off" ignores.
+func TestRegisteredShipPrepare_ReleaseIntentMode(t *testing.T) {
+	for _, tc := range []struct {
+		name, cfg, local string
+		wantLine         string
+		wantText         string // "" means no extra text is checked
+	}{
+		{name: "absent", wantLine: "- releaseIntentMode: ask"},
+		{
+			name: "off", cfg: "[pr]\nreleaseIntent = \"off\"\n", local: "[ship]\nbump = \"minor\"\n",
+			wantLine: "- releaseIntentMode: off", wantText: `ship.bump "minor" is ignored: [pr] releaseIntent is "off".`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			initGitFixture(t, dir)
+			gitCommit(t, dir, "initial")
+			checkoutBranch(t, dir, "feat/reg-release-intent")
+			if tc.cfg != "" {
+				writeFile(t, filepath.Join(dir, paths.DataDir, "config.toml"), tc.cfg)
+			}
+			if tc.local != "" {
+				writeFile(t, filepath.Join(dir, paths.DataDir, "local.toml"), tc.local)
+			}
+			t.Chdir(dir)
+
+			res, text := callRegisteredTool(t, RegisterShipTools, "ship_prepare",
+				map[string]any{"skipConfigCheck": true, "dryRun": true})
+			if res.IsError {
+				t.Fatalf("ship_prepare returned a tool error:\n%s", text)
+			}
+			if !slices.Contains(strings.Split(text, "\n"), tc.wantLine) {
+				t.Errorf("no line %q in:\n%s", tc.wantLine, text)
+			}
+			if tc.wantText != "" && !strings.Contains(text, tc.wantText) {
+				t.Errorf("no %q in:\n%s", tc.wantText, text)
 			}
 		})
 	}

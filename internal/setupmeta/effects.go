@@ -128,7 +128,7 @@ var fieldEffects = map[string]map[string]string{
 		"none":    "/plan does not check the keys of the Contract block. A task that changes a file still needs the block.",
 	},
 	"pr-release/releaseIntent": {
-		"ask": "Before a PR opens, /pr asks for a release level and adds release:<level>. /ship confirms its bump.",
+		"ask": "Before a PR opens, /pr asks for a release level, and adds release:<level> when you choose one. /ship confirms its bump.",
 		"off": "Before: /pr asks for a release level on every PR. After: no question, no release label, and /pr --auto does not stop. /ship skips its release question.",
 	},
 	"automation/mode": {

@@ -20,7 +20,7 @@ each of the two flags.
 |---|---|---|
 | `--draft` | Opens the new PR as a draft. | off |
 | `--base <branch>` | Sets the base branch of the new PR. | the default branch of the repository |
-| `--auto` | Skips the publish question and marks the run as unattended. It needs a release level from the caller. | off |
+| `--auto` | Skips the publish question and marks the run as unattended. It needs a release level from the caller, unless `[pr] releaseIntent` is `"off"`. | off |
 | `--skip-approval` | Skips only the publish question. It does not mark the run as unattended. | off |
 | `--no-instructions` | Do not run the follow-up instructions of the skill. Ship passes this flag, because ship runs the lists itself. | off |
 
@@ -82,15 +82,17 @@ Instructions (pr): 2 total, 1 done, 1 failed, 0 not run.
 ## The release decision
 
 A merged PR with no release label skips the release pipeline. Thus the skill
-does not publish before the release decision is clear.
+does not publish before the release decision is clear. When
+`[pr] releaseIntent` is `"off"`, there is no release decision: see the last
+row of the table.
 
 | Situation | What the skill does |
 |---|---|
 | A caller gave the release level, for example `/sdlc:ship` | Asks no release question. It uses the level as given. |
 | You run `/sdlc:pr` with no release level | Asks you to choose **Set release level** or **Skip release (acknowledged)**. |
-| You run `/sdlc:pr --auto` with no release level | Stops with an error. No flag of `/sdlc:pr` gives a release level. Run `/sdlc:ship`. |
+| You run `/sdlc:pr --auto` with no release level, and `[pr] releaseIntent` is not `"off"` | Stops with an error. No flag of `/sdlc:pr` gives a release level. Run `/sdlc:ship`. |
 | The current commit already has a release tag | Records no release level, also when a caller gave one. This prevents a second bump. |
-| `[pr] releaseIntent = "off"` in `.sdlc-v2/config.toml` | Asks no release question, also with `--auto`. The PR gets no release label. |
+| `[pr] releaseIntent = "off"` in `.sdlc-v2/config.toml` | Asks no release question, also with `--auto`. Sends no release level, also when a caller gave one. Adds no release label and no release markers. A `release:*` label that the PR already has stays: remove it with `gh pr edit <number> --remove-label <label>`. See [Repos with no release pipeline](../../versioning.md#repos-with-no-release-pipeline). |
 
 **Set release level.** What you see depends on your project:
 
@@ -132,7 +134,8 @@ how CI reads the label and the markers.
 |---|---|---|
 | Plan mode is active | A message that the skill needs write operations. | Exit plan mode, then run the skill again. |
 | The preflight check fails | Each error. | Correct the cause, then run the skill again. |
-| `--auto` with no release level | An error that names `/sdlc:ship`. | Run `/sdlc:ship`. |
+| `--auto` with no release level, and `[pr] releaseIntent` is not `"off"` | An error that names `/sdlc:ship`. | Run `/sdlc:ship`. |
+| `[pr] releaseIntent` has a value other than `"ask"` or `"off"`, or `[pr]` cannot be read | One error with its fix. The run stops before any push. | Follow the fix. See [Repos with no release pipeline](../../versioning.md#repos-with-no-release-pipeline). |
 | A link fails the link check | Each failed link with its `url`, `line`, `reason` and `detail`. | Decide how to correct the link. The skill changes no URL without your input. See [Link check](./description.md#link-check). |
 | The `[instructions]` config has an error | The error, with the file, the field and the fix. | Correct the config file, then run the skill again. |
 | The remote branch changed since the last push | `remote branch <branch> changed since the last push. pr stopped.` No PR is created or edited. | Fetch the branch, review the other commits, integrate them, then run the skill again. |
