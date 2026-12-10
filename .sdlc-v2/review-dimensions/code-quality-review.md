@@ -22,6 +22,22 @@ Review Go source changes for baseline code quality in this module
   closed set reads the one canonical list of the set and does not keep a second
   typed-in list. This extends the idiomatic-Go bullet above. Example: a `for`
   loop that tested whether a tab name was in the list of known tabs.
+  A copy written as `append([]T(nil), x...)` is the same finding: call
+  `slices.Clone`, which also keeps a nil slice nil. A small named helper that
+  only wraps such a loop (for example `sliceContainsStr`) is a finding too:
+  grep the package and the module for its callers, replace each call with the
+  standard-library function, and delete the helper. This extends the bullet
+  above, which names loops only. Example: `append([]string(nil), x...)` used
+  as a copy, and a helper that wrapped a membership loop.
+- A conditional reads in one pass. An `else if` whose init statement assigns a
+  value that the code after the chain uses, or that drops the `ok` of a type
+  assertion, is a finding. So is a conversion such as `error(nil)` that exists
+  only to make one branch compile. Write the assignment as its own statement
+  before the `if`, give each branch one condition, and use early returns.
+  Check each `if` and `else if` chain that the change adds or changes. This
+  extends the idiomatic-Go bullet and the two-value type assertion bullet.
+  Example: an `else if` that set a result with `error(nil)` and an assignment
+  in its header, and an `else if` that dropped the `ok` of a type assertion.
 - Errors are wrapped with context (`fmt.Errorf("...: %w", err)`) and never
   silently discarded (`_ = err` requires a comment justifying it).
 - Exported identifiers in `internal/**` are still worth doc comments even
