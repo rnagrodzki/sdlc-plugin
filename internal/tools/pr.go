@@ -30,6 +30,7 @@ import (
 	"github.com/rnagrodzki/sdlc-plugin/internal/config"
 	"github.com/rnagrodzki/sdlc-plugin/internal/configmigrate"
 	"github.com/rnagrodzki/sdlc-plugin/internal/execx"
+	"github.com/rnagrodzki/sdlc-plugin/internal/fsx"
 	"github.com/rnagrodzki/sdlc-plugin/internal/ghx"
 	"github.com/rnagrodzki/sdlc-plugin/internal/gitx"
 	"github.com/rnagrodzki/sdlc-plugin/internal/jirakeys"
@@ -1094,6 +1095,59 @@ func prApplyCore(mainRoot, workDir string, in PRApplyIn) (PRApplyOut, error) {
 	return prApplyCoreWith(mainRoot, workDir, in, defaultPRRuntime)
 }
 
+// prApplyReleaseIntentMode reads [pr] releaseIntent through rt. An absent
+// file or [pr] section gives "ask". A config that does not parse, or a value
+// other than "ask"/"off", returns DataError; any other read error returns
+// InfraError. pr_apply calls it before any push or gh call.
+func prApplyReleaseIntentMode(rt prRuntime, mainRoot string) (string, error) {
+	prSection, err := rt.configReadSection(mainRoot, "pr")
+	switch {
+	case errors.Is(err, config.ErrNotFound):
+		return config.ReleaseIntentAsk, nil
+	case errors.Is(err, fsx.ErrParse):
+		return "", &mcpserver.DataError{
+			Msg:        "[pr] of .sdlc-v2/config.toml is not valid TOML: " + err.Error(),
+			Suggestion: "Fix .sdlc-v2/config.toml so that it parses, then call pr_apply again.",
+			Cause:      err,
+		}
+	case err != nil:
+		return "", &mcpserver.InfraError{
+			Msg:        "read [pr] of .sdlc-v2/config.toml: " + err.Error(),
+			Suggestion: "Check that .sdlc-v2/config.toml is a readable file, then call pr_apply again.",
+			Cause:      err,
+		}
+	}
+	mode, modeErr := config.PRReleaseIntent(prSection)
+	if modeErr != nil {
+		return "", &mcpserver.DataError{
+			Msg:        modeErr.Error(),
+			Suggestion: `Set [pr] releaseIntent to "ask" or "off", or delete the key, then call pr_apply again.`,
+			Cause:      modeErr,
+		}
+	}
+	return mode, nil
+}
+
+// prIgnoredReleaseFields names each release field that in sets, in
+// prReleaseFieldNames order. skipReleaseCheck counts only when true.
+func prIgnoredReleaseFields(in PRApplyIn) []string {
+	set := map[string]bool{
+		"releaseLevel":      in.ReleaseLevel != "",
+		"releasePreRelease": in.ReleasePreRelease != "",
+		"releaseSource":     in.ReleaseSource != "",
+		"releaseNotes":      in.ReleaseNotes != "",
+		"skipReleaseCheck":  in.SkipReleaseCheck,
+		"skipReleaseReason": in.SkipReleaseReason != "",
+	}
+	var ignored []string
+	for _, name := range prReleaseFieldNames {
+		if set[name] {
+			ignored = append(ignored, name)
+		}
+	}
+	return ignored
+}
+
 // prApplyCoreWith is the parameterized form of prApplyCore. All external
 // calls go through rt, enabling mock injection in tests.
 func prApplyCoreWith(mainRoot, workDir string, in PRApplyIn, rt prRuntime) (PRApplyOut, error) {
@@ -1104,11 +1158,25 @@ func prApplyCoreWith(mainRoot, workDir string, in PRApplyIn, rt prRuntime) (PRAp
 		}
 	}
 
+	// [pr] releaseIntent: "off" means the repo has no release pipeline.
+	mode, modeErr := prApplyReleaseIntentMode(rt, mainRoot)
+	if modeErr != nil {
+		return PRApplyOut{}, modeErr
+	}
+	var releaseWarnings []string
+	if mode == config.ReleaseIntentOff {
+		if ignored := prIgnoredReleaseFields(in); len(ignored) > 0 {
+			releaseWarnings = append(releaseWarnings, `[pr] releaseIntent is "off": ignored `+strings.Join(ignored, ", "))
+		}
+		in.ReleaseLevel, in.ReleasePreRelease, in.ReleaseSource, in.ReleaseNotes = "", "", "", ""
+		in.SkipReleaseCheck, in.SkipReleaseReason = false, ""
+	}
+
 	// Release-intent gate (task 2): a PR must not be created/updated with
 	// no release intent by silent omission. The caller either sets
 	// ReleaseLevel or explicitly acknowledges skipping it via
 	// SkipReleaseCheck.
-	if in.ReleaseLevel == "" && !in.SkipReleaseCheck {
+	if mode != config.ReleaseIntentOff && in.ReleaseLevel == "" && !in.SkipReleaseCheck {
 		return PRApplyOut{}, &mcpserver.DomainError{
 			Msg:        "releaseLevel is empty and skipReleaseCheck is false",
 			Suggestion: "Set releaseLevel on this pr_apply call (Step 1b of the pr skill) to declare release intent, or pass skipReleaseCheck: true to acknowledge no release.",
@@ -1262,7 +1330,7 @@ func prApplyCoreWith(mainRoot, workDir string, in PRApplyIn, rt prRuntime) (PRAp
 	if meta.Exists && meta.State == "OPEN" {
 		// gh pr edit cannot turn a PR into a draft or change its base, so
 		// draft/base are create-only. Say so rather than drop them silently.
-		var warnings []string
+		warnings := append([]string(nil), releaseWarnings...)
 		if in.Draft {
 			warnings = append(warnings, fmt.Sprintf("draft ignored: PR #%d already exists and was updated, not created; gh pr edit cannot make it a draft (run gh pr ready --undo %d to do that by hand).", meta.Number, meta.Number))
 		}
@@ -1297,7 +1365,7 @@ func prApplyCoreWith(mainRoot, workDir string, in PRApplyIn, rt prRuntime) (PRAp
 	// falls back to the repo's default branch when nothing is configured).
 	// This always passes --base explicitly to gh pr create, rather than
 	// omitting it and letting GitHub choose.
-	var createWarnings []string
+	createWarnings := append([]string(nil), releaseWarnings...)
 	if base == "" {
 		resolvedBase, baseErr := rt.gitBaseBranch(workDir, config.GitBaseBranch(mainRoot))
 		if baseErr != nil {
@@ -1824,6 +1892,10 @@ func RegisterPRTools(s *mcpserver.Server) {
 			"When the branch has a remote-tracking ref, the push uses --force-with-lease with that commit. A rejected lease returns a DomainError and creates no PR. With no tracking ref, the push is a plain push. "+
 			"draft and base apply only when a new PR is created (gh pr create --draft / --base <branch>); when an open PR is "+
 			"updated instead, gh pr edit cannot change either one, so they are ignored and named in warnings. "+
+			"Reads [pr] releaseIntent of .sdlc-v2/config.toml first. With \"off\" the call skips every release check, adds no release label "+
+			"or markers, and names each sent release field (releaseLevel, releasePreRelease, releaseSource, releaseNotes, skipReleaseCheck, "+
+			"skipReleaseReason) in warnings as ignored. A config that does not parse returns DataError, another read error returns InfraError, "+
+			"and a value other than \"ask\"/\"off\" returns DataError, each before any push or gh call. With \"ask\" (default): "+
 			"releaseLevel is required unless skipReleaseCheck is true — an empty releaseLevel without skipReleaseCheck is rejected so release "+
 			"intent is never skipped by omission; pass skipReleaseCheck: true to explicitly acknowledge no release. skipReleaseCheck is verified "+
 			"against commits since the last tag: if any are feat/fix/breaking, the skip is release-worthy and is hard-rejected in autoMode, or "+

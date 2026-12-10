@@ -14,6 +14,7 @@ import (
 	"github.com/rnagrodzki/sdlc-plugin/internal/config"
 	"github.com/rnagrodzki/sdlc-plugin/internal/configmigrate"
 	"github.com/rnagrodzki/sdlc-plugin/internal/execx"
+	"github.com/rnagrodzki/sdlc-plugin/internal/fsx"
 	"github.com/rnagrodzki/sdlc-plugin/internal/ghx"
 	"github.com/rnagrodzki/sdlc-plugin/internal/gitx"
 	"github.com/rnagrodzki/sdlc-plugin/internal/mcpserver"
@@ -69,14 +70,15 @@ func constVersionDetect(ver string) func(root, path, fileType string) (*version.
 // PR-create output).
 func releaseTestRuntime(fileVersion string) prRuntime {
 	return prRuntime{
-		configRead:       func(root string) (*config.Config, error) { return nil, nil },
-		versionDetect:    constVersionDetect(fileVersion),
-		gitFetchTags:     func(dir string) error { return nil },
-		gitTagList:       func(dir string) ([]string, error) { return nil, nil },
-		gitAllSemverTags: func(dir string) ([]string, error) { return nil, nil },
-		ghLabelList:      func(dir string) ([]string, error) { return nil, nil },
-		ghLabelCreate:    func(dir, name, color, desc string) error { return nil },
-		ghPRForBranch:    func(dir string) ghx.PRMetadata { return ghx.PRMetadata{Exists: false} },
+		configReadSection: func(root, name string) (map[string]any, error) { return nil, config.ErrNotFound },
+		configRead:        func(root string) (*config.Config, error) { return nil, nil },
+		versionDetect:     constVersionDetect(fileVersion),
+		gitFetchTags:      func(dir string) error { return nil },
+		gitTagList:        func(dir string) ([]string, error) { return nil, nil },
+		gitAllSemverTags:  func(dir string) ([]string, error) { return nil, nil },
+		ghLabelList:       func(dir string) ([]string, error) { return nil, nil },
+		ghLabelCreate:     func(dir, name, color, desc string) error { return nil },
+		ghPRForBranch:     func(dir string) ghx.PRMetadata { return ghx.PRMetadata{Exists: false} },
 		ghPRCreate: func(dir, title, body string, _ prCreateOpts) (string, error) {
 			return "https://example.com/pull/0", nil
 		},
@@ -1354,7 +1356,8 @@ func TestPrPrepare_NeedsPush(t *testing.T) {
 
 func TestPrApply_NoExistingPR_Creates(t *testing.T) {
 	rt := prRuntime{
-		ghPRForBranch: func(dir string) ghx.PRMetadata { return ghx.PRMetadata{Exists: false} },
+		configReadSection: func(root, name string) (map[string]any, error) { return nil, config.ErrNotFound },
+		ghPRForBranch:     func(dir string) ghx.PRMetadata { return ghx.PRMetadata{Exists: false} },
 		ghPRCreate: func(dir, title, body string, _ prCreateOpts) (string, error) {
 			return "https://github.com/o/r/pull/9", nil
 		},
@@ -1515,6 +1518,7 @@ func TestPrBaseBranchConfig(t *testing.T) {
 
 func TestPrApply_ExistingPR_Updates(t *testing.T) {
 	rt := prRuntime{
+		configReadSection: func(root, name string) (map[string]any, error) { return nil, config.ErrNotFound },
 		ghPRForBranch: func(dir string) ghx.PRMetadata {
 			return ghx.PRMetadata{Number: 9, Title: "old", URL: "https://github.com/o/r/pull/9", State: "OPEN", Exists: true}
 		},
@@ -1553,6 +1557,7 @@ func TestPrApply_ClosedOrMergedPR_CreatesNew(t *testing.T) {
 		t.Run(state, func(t *testing.T) {
 			edited := false
 			rt := prRuntime{
+				configReadSection: func(root, name string) (map[string]any, error) { return nil, config.ErrNotFound },
 				ghPRForBranch: func(dir string) ghx.PRMetadata {
 					return ghx.PRMetadata{Exists: true, State: state, Number: 9, URL: "https://github.com/o/r/pull/9"}
 				},
@@ -1622,6 +1627,7 @@ func TestPrApply_DraftAndBase_RealGHStub(t *testing.T) {
 			t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 			rt := prRuntime{
+				configReadSection:     func(root, name string) (map[string]any, error) { return nil, config.ErrNotFound },
 				ghPRForBranch:         func(dir string) ghx.PRMetadata { return ghx.PRMetadata{Exists: false} },
 				ghPRCreate:            defaultPRRuntime.ghPRCreate,
 				gitLogSinceTag:        func(dir string) ([]string, error) { return nil, nil },
@@ -1668,6 +1674,7 @@ func TestPrApply_DraftAndBase_RealGHStub(t *testing.T) {
 func TestPrApply_DraftAndBase_IgnoredOnUpdate(t *testing.T) {
 	edited := false
 	rt := prRuntime{
+		configReadSection: func(root, name string) (map[string]any, error) { return nil, config.ErrNotFound },
 		ghPRForBranch: func(dir string) ghx.PRMetadata {
 			return ghx.PRMetadata{Number: 9, URL: "https://github.com/o/r/pull/9", State: "OPEN", Exists: true}
 		},
@@ -1724,11 +1731,12 @@ func TestPrApply_MissingTitle_DomainError(t *testing.T) {
 }
 
 // TestPrApply_InvalidReleaseLevel_SuggestionNamesRealFields — the invalid
-// level check runs before any rt.* call. Its suggestion must name the real
+// level check runs before any push or gh call (only the stubbed [pr] read
+// runs first). Its suggestion must name the real
 // opt-out inputs (skipReleaseCheck / skipReleaseReason), not a made-up
 // releaseSkipReason field.
 func TestPrApply_InvalidReleaseLevel_SuggestionNamesRealFields(t *testing.T) {
-	_, err := prApplyCore("/mock/root", "/mock/work", PRApplyIn{Title: "T", Body: "B", ReleaseLevel: "huge", ReleaseSource: "user"})
+	_, err := prApplyCoreWith("/mock/root", "/mock/work", PRApplyIn{Title: "T", Body: "B", ReleaseLevel: "huge", ReleaseSource: "user"}, releaseTestRuntime("1.0.0"))
 	var de *mcpserver.DomainError
 	if !errors.As(err, &de) {
 		t.Fatalf("expected *mcpserver.DomainError, got %T: %v", err, err)
@@ -1747,11 +1755,11 @@ func TestPrApply_InvalidReleaseLevel_SuggestionNamesRealFields(t *testing.T) {
 }
 
 // TestPrApply_NoReleaseLevel_NoSkip_DomainError (task 2) — the release-intent
-// gate rejects an empty ReleaseLevel unless SkipReleaseCheck is set. Runs
-// through defaultPRRuntime (via prApplyCore): the gate short-circuits before
-// any rt.* call, same reasoning as TestPrApply_MissingTitle_DomainError above.
+// gate rejects an empty ReleaseLevel unless SkipReleaseCheck is set. The
+// stubbed [pr] read finds no config ("ask"), then the gate short-circuits
+// before any push or gh call.
 func TestPrApply_NoReleaseLevel_NoSkip_DomainError(t *testing.T) {
-	_, err := prApplyCore("/mock/root", "/mock/work", PRApplyIn{Title: "T", Body: "B"})
+	_, err := prApplyCoreWith("/mock/root", "/mock/work", PRApplyIn{Title: "T", Body: "B"}, releaseTestRuntime("1.0.0"))
 	if err == nil {
 		t.Fatal("expected an error when releaseLevel is empty and skipReleaseCheck is false")
 	}
@@ -2032,7 +2040,8 @@ func originRemoteExec(remoteURL string) func(name string, args []string, opts ex
 
 func TestPrApply_PermissionError_EnrichedWithAuthHints(t *testing.T) {
 	rt := prRuntime{
-		ghPRForBranch: func(dir string) ghx.PRMetadata { return ghx.PRMetadata{Exists: false} },
+		configReadSection: func(root, name string) (map[string]any, error) { return nil, config.ErrNotFound },
+		ghPRForBranch:     func(dir string) ghx.PRMetadata { return ghx.PRMetadata{Exists: false} },
 		ghPRCreate: func(dir, title, body string, _ prCreateOpts) (string, error) {
 			return "", errors.New("HTTP 403: Must be a collaborator to create pull requests")
 		},
@@ -2077,6 +2086,7 @@ func TestPrApply_PermissionError_EnrichedWithAuthHints(t *testing.T) {
 
 func TestPrApply_PermissionError_FromEdit_EnrichedSameWay(t *testing.T) {
 	rt := prRuntime{
+		configReadSection: func(root, name string) (map[string]any, error) { return nil, config.ErrNotFound },
 		ghPRForBranch: func(dir string) ghx.PRMetadata {
 			return ghx.PRMetadata{Exists: true, State: "OPEN", Number: 9, URL: "https://github.com/acme/widgets/pull/9"}
 		},
@@ -2117,7 +2127,8 @@ func TestPrApply_PermissionError_FromEdit_EnrichedSameWay(t *testing.T) {
 
 func TestPrApply_NonPermissionError_PassesThroughUnenriched(t *testing.T) {
 	rt := prRuntime{
-		ghPRForBranch: func(dir string) ghx.PRMetadata { return ghx.PRMetadata{Exists: false} },
+		configReadSection: func(root, name string) (map[string]any, error) { return nil, config.ErrNotFound },
+		ghPRForBranch:     func(dir string) ghx.PRMetadata { return ghx.PRMetadata{Exists: false} },
 		ghPRCreate: func(dir, title, body string, _ prCreateOpts) (string, error) {
 			return "", errors.New("connection reset by peer")
 		},
@@ -2153,6 +2164,7 @@ func TestPrApply_NonPermissionError_PassesThroughUnenriched(t *testing.T) {
 
 func TestPrApply_NonPermissionError_FromEdit_GenericSuggestion(t *testing.T) {
 	rt := prRuntime{
+		configReadSection: func(root, name string) (map[string]any, error) { return nil, config.ErrNotFound },
 		ghPRForBranch: func(dir string) ghx.PRMetadata {
 			return ghx.PRMetadata{Exists: true, State: "OPEN", Number: 9, URL: "https://github.com/acme/widgets/pull/9"}
 		},
@@ -2185,7 +2197,8 @@ func TestPrApply_NonPermissionError_FromEdit_GenericSuggestion(t *testing.T) {
 
 func TestPrApply_PermissionError_NoOriginRemote_FallsBackToGeneric(t *testing.T) {
 	rt := prRuntime{
-		ghPRForBranch: func(dir string) ghx.PRMetadata { return ghx.PRMetadata{Exists: false} },
+		configReadSection: func(root, name string) (map[string]any, error) { return nil, config.ErrNotFound },
+		ghPRForBranch:     func(dir string) ghx.PRMetadata { return ghx.PRMetadata{Exists: false} },
 		ghPRCreate: func(dir, title, body string, _ prCreateOpts) (string, error) {
 			return "", errors.New("HTTP 403: must be a collaborator")
 		},
@@ -2219,22 +2232,22 @@ func TestPrApply_PermissionError_NoOriginRemote_FallsBackToGeneric(t *testing.T)
 // releaseSource provenance gate (task 8) — pure unit tests, no FS.
 //
 // The negative cases (missing/invalid/auto-rejected releaseSource) all
-// short-circuit inside prApplyCoreWith before any rt.* call is made, so
-// they're driven straight through prApplyCore with empty/unused
-// mainRoot/workDir — nothing ever touches disk or a real "gh"/"git" binary.
-// The positive (accepted) cases exercise the rest of prApplyCoreWith too, so
-// they inject a fully mocked prRuntime (fakeReleasePRRuntime below) instead
-// of using t.TempDir()/stubGHDispatch — same "mocks only" discipline as
-// TestEnsureReleaseLabels above.
+// short-circuit inside prApplyCoreWith after the stubbed [pr] read and
+// before any push or gh call. The positive (accepted) cases exercise the
+// rest of prApplyCoreWith too. Both kinds inject a fully mocked prRuntime
+// (fakeReleasePRRuntime below), so nothing touches the real config, disk or
+// a real "gh"/"git" binary. They do not use t.TempDir()/stubGHDispatch —
+// same "mocks only" discipline as TestEnsureReleaseLabels above.
 // ---------------------------------------------------------------------------
 
 // fakeReleasePRRuntime returns a prRuntime whose every function the release
 // path can call is a canned, allocation-only stub — no filesystem, no
-// subprocess. Used only by TestReleaseSourceValidation's accepted-source
-// subtests, which need prApplyCoreWith to run to completion.
+// subprocess. Used by every TestReleaseSourceValidation subtest. The
+// accepted-source subtests need prApplyCoreWith to run to completion.
 func fakeReleasePRRuntime() prRuntime {
 	return prRuntime{
-		configRead: func(root string) (*config.Config, error) { return nil, nil },
+		configReadSection: func(root, name string) (map[string]any, error) { return nil, config.ErrNotFound },
+		configRead:        func(root string) (*config.Config, error) { return nil, nil },
 		versionDetect: func(root, path, fileType string) (*version.VersionFile, error) {
 			return &version.VersionFile{Version: "1.0.0"}, nil
 		},
@@ -2262,7 +2275,7 @@ func fakeReleasePRRuntime() prRuntime {
 
 func TestReleaseSourceValidation(t *testing.T) {
 	t.Run("missing releaseSource with releaseLevel set is rejected", func(t *testing.T) {
-		_, err := prApplyCore("", "", PRApplyIn{Title: "T", Body: "B", ReleaseLevel: "patch", ReleaseNotes: "notes"})
+		_, err := prApplyCoreWith("", "", PRApplyIn{Title: "T", Body: "B", ReleaseLevel: "patch", ReleaseNotes: "notes"}, fakeReleasePRRuntime())
 		if err == nil {
 			t.Fatal("expected an error for missing releaseSource")
 		}
@@ -2272,7 +2285,7 @@ func TestReleaseSourceValidation(t *testing.T) {
 	})
 
 	t.Run("invalid releaseSource value is rejected", func(t *testing.T) {
-		_, err := prApplyCore("", "", PRApplyIn{Title: "T", Body: "B", ReleaseLevel: "patch", ReleaseNotes: "notes", ReleaseSource: "llm"})
+		_, err := prApplyCoreWith("", "", PRApplyIn{Title: "T", Body: "B", ReleaseLevel: "patch", ReleaseNotes: "notes", ReleaseSource: "llm"}, fakeReleasePRRuntime())
 		if err == nil {
 			t.Fatal("expected an error for an invalid releaseSource value")
 		}
@@ -2282,9 +2295,9 @@ func TestReleaseSourceValidation(t *testing.T) {
 	})
 
 	t.Run("auto mode rejects releaseSource=user", func(t *testing.T) {
-		_, err := prApplyCore("", "", PRApplyIn{
+		_, err := prApplyCoreWith("", "", PRApplyIn{
 			Title: "T", Body: "B", ReleaseLevel: "patch", ReleaseNotes: "notes", ReleaseSource: "user", AutoMode: true,
-		})
+		}, fakeReleasePRRuntime())
 		if err == nil {
 			t.Fatal("expected an error for a user-sourced releaseLevel under AutoMode")
 		}
@@ -2333,9 +2346,9 @@ func TestReleaseSourceValidation(t *testing.T) {
 	})
 
 	t.Run("releaseSource=pipeline is rejected as an invalid enum value", func(t *testing.T) {
-		_, err := prApplyCore("", "", PRApplyIn{
+		_, err := prApplyCoreWith("", "", PRApplyIn{
 			Title: "T", Body: "B", ReleaseLevel: "major", ReleaseNotes: "notes", ReleaseSource: "pipeline", AutoMode: true,
-		})
+		}, fakeReleasePRRuntime())
 		if err == nil {
 			t.Fatal("expected an error for releaseSource=pipeline")
 		}
@@ -2645,7 +2658,8 @@ func TestPRApply_WithoutRelease_Unchanged(t *testing.T) {
 	// No releaseLevel: intent stays nil, so prReleaseApplyLabelWith (and thus
 	// execRun) must never be invoked — the mock fails the test if it is.
 	rt := prRuntime{
-		ghPRForBranch: func(dir string) ghx.PRMetadata { return ghx.PRMetadata{Exists: false} },
+		configReadSection: func(root, name string) (map[string]any, error) { return nil, config.ErrNotFound },
+		ghPRForBranch:     func(dir string) ghx.PRMetadata { return ghx.PRMetadata{Exists: false} },
 		ghPRCreate: func(dir, title, body string, _ prCreateOpts) (string, error) {
 			return "https://github.com/o/r/pull/13", nil
 		},
@@ -2672,6 +2686,199 @@ func TestPRApply_WithoutRelease_Unchanged(t *testing.T) {
 	}
 	if out.ReleaseIntent != nil {
 		t.Errorf("expected nil ReleaseIntent, got %+v", out.ReleaseIntent)
+	}
+}
+
+// TestPRApply_ReleaseIntentOff — with [pr] releaseIntent = "off", pr_apply
+// skips every release check, adds no release label or markers, and names
+// each sent release field in warnings as ignored. feat: commits since the
+// last tag would fail the skipReleaseCheck gate under "ask"; here they must
+// not matter.
+func TestPRApply_ReleaseIntentOff(t *testing.T) {
+	const prefix = `[pr] releaseIntent is "off": ignored `
+	cases := []struct {
+		name        string
+		in          PRApplyIn
+		openPR      bool
+		wantWarning string // "" means no warnings at all
+	}{
+		{
+			name: "no release fields, autoMode, feat commits",
+			in:   PRApplyIn{AutoMode: true},
+		},
+		{
+			name:        "releaseLevel and releaseSource",
+			in:          PRApplyIn{ReleaseLevel: "minor", ReleaseSource: "config"},
+			wantWarning: prefix + "releaseLevel, releaseSource",
+		},
+		{
+			name:        "releasePreRelease only",
+			in:          PRApplyIn{ReleasePreRelease: "rc"},
+			wantWarning: prefix + "releasePreRelease",
+		},
+		{
+			name:        "releaseNotes only",
+			in:          PRApplyIn{ReleaseNotes: "notes"},
+			wantWarning: prefix + "releaseNotes",
+		},
+		{
+			name:        "skipReleaseCheck and skipReleaseReason",
+			in:          PRApplyIn{SkipReleaseCheck: true, SkipReleaseReason: "x"},
+			wantWarning: prefix + "skipReleaseCheck, skipReleaseReason",
+		},
+		{
+			name: "skipReleaseCheck false",
+			in:   PRApplyIn{SkipReleaseCheck: false},
+		},
+		{
+			name: "all six fields",
+			in: PRApplyIn{
+				ReleaseLevel: "major", ReleasePreRelease: "rc", ReleaseSource: "user", ReleaseNotes: "notes",
+				SkipReleaseCheck: true, SkipReleaseReason: "x",
+			},
+			wantWarning: prefix + "releaseLevel, releasePreRelease, releaseSource, releaseNotes, skipReleaseCheck, skipReleaseReason",
+		},
+		{
+			name:   "no release fields, open PR",
+			openPR: true,
+		},
+		{
+			name:        "releaseLevel and releaseNotes, open PR",
+			in:          PRApplyIn{ReleaseLevel: "minor", ReleaseNotes: "notes"},
+			openPR:      true,
+			wantWarning: prefix + "releaseLevel, releaseNotes",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var created, edited bool
+			var sentBody string
+			rt := releaseTestRuntime("1.0.0")
+			rt.configReadSection = func(root, name string) (map[string]any, error) {
+				if name != "pr" {
+					t.Fatalf("configReadSection: got section %q, want pr", name)
+				}
+				return map[string]any{"releaseIntent": "off"}, nil
+			}
+			rt.gitLogSinceTag = func(dir string) ([]string, error) {
+				return []string{"feat: add a thing", "fix: repair a thing"}, nil
+			}
+			rt.execRun = func(name string, args []string, opts execx.Options) (string, error) {
+				t.Fatalf("execRun (label call) must not run with releaseIntent off, got: %s %v", name, args)
+				return "", nil
+			}
+			rt.ghLabelList = func(dir string) ([]string, error) {
+				t.Fatal("ghLabelList must not run with releaseIntent off")
+				return nil, nil
+			}
+			rt.ghLabelCreate = func(dir, name, color, desc string) error {
+				t.Fatalf("ghLabelCreate must not run with releaseIntent off, got %s", name)
+				return nil
+			}
+			rt.ghPRForBranch = func(dir string) ghx.PRMetadata {
+				if tc.openPR {
+					return ghx.PRMetadata{Exists: true, State: "OPEN", Number: 7, URL: "https://github.com/o/r/pull/7"}
+				}
+				return ghx.PRMetadata{Exists: false}
+			}
+			rt.ghPRCreate = func(dir, title, body string, _ prCreateOpts) (string, error) {
+				created, sentBody = true, body
+				return "https://github.com/o/r/pull/8", nil
+			}
+			rt.ghPREdit = func(dir string, num int, title, body string) (string, error) {
+				edited, sentBody = true, body
+				return "https://github.com/o/r/pull/7", nil
+			}
+
+			in := tc.in
+			in.Title, in.Body = "T", "Plain body"
+			out, err := prApplyCoreWith("/mock/root", "/mock/work", in, rt)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if tc.openPR {
+				if !edited || created || out.Created {
+					t.Errorf("want gh pr edit only: edited=%v created=%v out.Created=%v", edited, created, out.Created)
+				}
+			} else if !created || edited || !out.Created {
+				t.Errorf("want gh pr create only: created=%v edited=%v out.Created=%v", created, edited, out.Created)
+			}
+			if out.ReleaseIntent != nil {
+				t.Errorf("ReleaseIntent: got %+v, want nil", out.ReleaseIntent)
+			}
+			if strings.Contains(sentBody, "<!-- release-") {
+				t.Errorf("body must carry no release markers, got: %s", sentBody)
+			}
+			var want []string
+			if tc.wantWarning != "" {
+				want = []string{tc.wantWarning}
+			}
+			if !slices.Equal(out.Warnings, want) {
+				t.Errorf("Warnings: got %q, want %q", out.Warnings, want)
+			}
+		})
+	}
+}
+
+// TestPRApply_ReleaseIntentReadError — a [pr] read failure stops pr_apply
+// before any push or gh call. The runtime sets only configReadSection, so
+// any other rt call panics on a nil func and fails the test.
+func TestPRApply_ReleaseIntentReadError(t *testing.T) {
+	t.Run("parse error gives DataError", func(t *testing.T) {
+		readErr := fmt.Errorf("fsx: /mock/root/.sdlc-v2/config.toml: %w: bad key", fsx.ErrParse)
+		rt := prRuntime{
+			configReadSection: func(root, name string) (map[string]any, error) { return nil, readErr },
+		}
+		_, err := prApplyCoreWith("/mock/root", "/mock/work", PRApplyIn{Title: "T", Body: "B", ReleaseLevel: "minor", ReleaseSource: "user"}, rt)
+		var de *mcpserver.DataError
+		if !errors.As(err, &de) {
+			t.Fatalf("expected *mcpserver.DataError, got %T: %v", err, err)
+		}
+		if want := "[pr] of .sdlc-v2/config.toml is not valid TOML: " + readErr.Error(); de.Msg != want {
+			t.Errorf("Msg: got %q, want %q", de.Msg, want)
+		}
+		if want := "Fix .sdlc-v2/config.toml so that it parses, then call pr_apply again."; de.Suggestion != want {
+			t.Errorf("Suggestion: got %q, want %q", de.Suggestion, want)
+		}
+	})
+
+	t.Run("other error gives InfraError", func(t *testing.T) {
+		readErr := errors.New("open /mock/root/.sdlc-v2/config.toml: permission denied")
+		rt := prRuntime{
+			configReadSection: func(root, name string) (map[string]any, error) { return nil, readErr },
+		}
+		_, err := prApplyCoreWith("/mock/root", "/mock/work", PRApplyIn{Title: "T", Body: "B", ReleaseLevel: "minor", ReleaseSource: "user"}, rt)
+		var ie *mcpserver.InfraError
+		if !errors.As(err, &ie) {
+			t.Fatalf("expected *mcpserver.InfraError, got %T: %v", err, err)
+		}
+		if want := "read [pr] of .sdlc-v2/config.toml: " + readErr.Error(); ie.Msg != want {
+			t.Errorf("Msg: got %q, want %q", ie.Msg, want)
+		}
+		if want := "Check that .sdlc-v2/config.toml is a readable file, then call pr_apply again."; ie.Suggestion != want {
+			t.Errorf("Suggestion: got %q, want %q", ie.Suggestion, want)
+		}
+	})
+}
+
+// TestPRApply_ReleaseIntentBadValue — a value other than "ask"/"off" stops
+// pr_apply with DataError before any push or gh call (nil rt funcs panic).
+func TestPRApply_ReleaseIntentBadValue(t *testing.T) {
+	rt := prRuntime{
+		configReadSection: func(root, name string) (map[string]any, error) {
+			return map[string]any{"releaseIntent": "never"}, nil
+		},
+	}
+	_, err := prApplyCoreWith("/mock/root", "/mock/work", PRApplyIn{Title: "T", Body: "B", SkipReleaseCheck: true}, rt)
+	var de *mcpserver.DataError
+	if !errors.As(err, &de) {
+		t.Fatalf("expected *mcpserver.DataError, got %T: %v", err, err)
+	}
+	if want := (&config.ReleaseIntentValueError{Value: "never"}).Error(); de.Msg != want {
+		t.Errorf("Msg: got %q, want %q", de.Msg, want)
+	}
+	if want := `Set [pr] releaseIntent to "ask" or "off", or delete the key, then call pr_apply again.`; de.Suggestion != want {
+		t.Errorf("Suggestion: got %q, want %q", de.Suggestion, want)
 	}
 }
 
