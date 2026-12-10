@@ -275,6 +275,12 @@
           },
           "description": "Allowed PR title scopes."
         },
+        "releaseIntent": {
+          "type": "string",
+          "enum": ["ask", "off"],
+          "default": "ask",
+          "description": "Release intent of /sdlc:pr and /sdlc:ship. \"ask\" (default): each PR gets a release level, and pr_apply adds a release:<level> label. \"off\": the repo has no release pipeline that reads release:<level> labels; the pr step asks no release question, pr_apply adds no release label or markers, and ship skips its release-level confirmation."
+        },
         "labels": {
           "$ref": "#/$defs/prLabelsSection"
         }

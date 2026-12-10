@@ -97,6 +97,7 @@ allowedScopes = []
 # allowedTypes = ["feat", "fix", "chore", "docs", "refactor", "test", "ci", "perf"]
 # Allowed PR title scopes.
 # allowedScopes = []
+# releaseIntent = "ask"   # "ask" (default) | "off" — "off": no release pipeline reads release:<level> labels; /pr asks no release question and adds no release label
 
 # Label assignment mode for PRs created by /ship.
 # Valid: "off" (default, no automatic labels) | "rules" | "llm"
