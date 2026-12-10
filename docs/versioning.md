@@ -506,6 +506,18 @@ When testing is complete, promote the latest RC to a final release without rebui
 
 The final release tags the exact commit that was tested as the RC — what you tested is what ships, no rebuild.
 
+### Repos with no release pipeline
+
+Set `releaseIntent = "off"` under `[pr]` in `.sdlc-v2/config.toml` when no
+workflow reads the `release:<level>` labels.
+
+| Release flow step | `"ask"` (default) | `"off"` |
+|---|---|---|
+| 3. PR skill suggests a bump level | asks | asks nothing |
+| 4. PR gets a label and markers | `release:<level>` label, level and notes markers | no label, no markers |
+| 5. `verify-release-intent.cjs` | checks the PR | does nothing: the PR has no `release:*` label |
+| 7. `release-on-main.cjs` after merge | bumps and tags | finds no label: no bump, no tag |
+
 ## Configuration Reference
 
 Full `.sdlc-v2/config.toml` `version` section:

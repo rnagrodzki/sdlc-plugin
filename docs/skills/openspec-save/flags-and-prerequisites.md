@@ -12,7 +12,7 @@ The short overview is [/sdlc:openspec-save](../openspec-save.md).
 The skill resolves the relative path `plans/add-widget.md` against the current
 working directory. It saves the change, and the commit skill does not ask you to
 approve its message. The pr skill still asks for release intent and for approval
-of the PR text.
+of the PR text. With [pr] releaseIntent = "off", it asks only for approval.
 
 ## Syntax
 
@@ -26,10 +26,11 @@ conversation, not from the newest plan file, and not from the branch name.
 | Flag | Description | Default |
 |------|-------------|---------|
 | `--plan <path>` | Path of the plan file. Same as the positional `<plan-path>`. | none |
-| `--auto` | Skips the approval question of the commit skill. The pr skill still asks you for release intent, so the run is not unattended. | off |
+| `--auto` | Skips the approval question of the commit skill. The pr skill still asks you for release intent, so the run is not unattended. With [pr] releaseIntent = "off", it asks only for approval. | off |
 
 `--auto` does not skip the release question. The pr skill in auto mode stops
-with an error when no release level is given. So this skill never passes
+with an error when no release level is given. With [pr] releaseIntent = "off",
+the pr skill asks no release question. So this skill never passes
 `--auto` to the pr skill. You answer the question.
 
 ## Rules for the plan path
