@@ -18,7 +18,7 @@ The tool SHALL read `[pr] releaseIntent` of `.sdlc-v2/config.toml` in the main w
 #### Scenario: Config that does not parse
 - **WHEN** the `[pr]` read fails because `.sdlc-v2/config.toml` is not valid TOML
 - **AND** the call passes `skipConfigCheck: true`
-- **THEN** `errors` has one entry `[pr] section of .sdlc-v2/config.toml is unreadable: <error>. Fix the file, then call ship_prepare again.`
+- **THEN** `errors` has an entry `[pr] section of .sdlc-v2/config.toml is unreadable: <error>. Fix the file, then call ship_prepare again.`
 - **AND** `releaseIntentMode` is `""`
 - **AND** no state file is written
 
@@ -31,7 +31,7 @@ The tool SHALL read `[pr] releaseIntent` of `.sdlc-v2/config.toml` in the main w
 #### Scenario: Config path is a folder
 - **WHEN** `.sdlc-v2/config.toml` is a folder
 - **AND** the call passes `skipConfigCheck: true`
-- **THEN** `errors` has one entry that starts with `[pr] section of .sdlc-v2/config.toml is unreadable:`
+- **THEN** `errors` has an entry that starts with `[pr] section of .sdlc-v2/config.toml is unreadable:`
 
 ### Requirement: Bump inputs with release intent off
 With `releaseIntentMode` `"off"`, the tool SHALL resolve no bump: `flags.bump` and `sources.bump` are absent. A non-empty `bump` input with `pr` in the step list SHALL add an `errors` entry. The check reads the raw `bump` input, not `sources.bump`. A local `ship.bump` with no `bump` input SHALL add one warning. A default bump or a `version.preRelease` or `version.preReleasePolicy` rule SHALL be ignored with no message. With `"ask"`, `flags.bump` is never empty.
