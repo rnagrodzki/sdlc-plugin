@@ -37,7 +37,7 @@ field that does not exist. Deviations, one line each:
 
 - **Q1 (binding ruling):** the `workspace` and `hooks` menu sections (source's 3.workspace
   / 3.hooks, issues #351/#370/#372) are dropped entirely. Go's `internal/setupmeta.Sections()`
-  is a frozen 19-id manifest with no `workspace`/`hooks` id — there is nothing to dispatch to.
+  is a frozen 20-id manifest with no `workspace`/`hooks` id — there is nothing to dispatch to.
   `--only` no longer accepts those ids.
 - **State/summary/locked (Gap A):** Step 0/1 below compute `state` and `summary` per row
   from `.sdlc-v2/config.toml` (project sections) and from `setup_prepare`'s `localValues`
@@ -76,9 +76,9 @@ field that does not exist. Deviations, one line each:
   `config.WriteSection` walks a dotted key (e.g. `plan.guardrails.<id>`, `execute.guardrails.<id>`,
   `pr.labels`, `plan.tasks`) to the addressed leaf, replaces only that leaf, and leaves
   every sibling untouched. Use `section.configPath` itself as the write key whenever the
-  value at that path is a JSON object/table — every section below qualifies except two:
-  `pr`'s own scalar fields, and the guardrail sections. e.g. `received-review`'s
-  `configPath` is `receivedReview` → write under
+  value at that path is a JSON object/table — every section below qualifies except three:
+  `pr`'s own scalar fields, `pr-release` (it merges into the same `pr` write), and the
+  guardrail sections. e.g. `received-review`'s `configPath` is `receivedReview` → write under
   key `receivedReview`; `plan-tasks`'s `configPath` is `plan.tasks` → write under
   key `plan.tasks` directly (not `plan`). `plan-guardrails` and `execution-guardrails` have
   the `configPath` `plan.guardrails` and `execute.guardrails`. For them the write key is
@@ -90,14 +90,15 @@ field that does not exist. Deviations, one line each:
   verbatim as the write key.
 - **`pr` wholesale-write hazard (one-directional now).** `pr-labels`
   (`setup-pr-labels.md`) writes the dotted leaf `pr.labels` directly and is no longer part of
-  this hazard. This file's own 3.pr write is the one exception to the dotted-leaf rule above:
-  `titlePattern`/`allowedTypes`/`allowedScopes`/etc. are scalar fields, not
-  tables, so they cannot be addressed as `pr.titlePattern` — 3.pr must write the `pr`
-  top-level key wholesale. `config.WriteSection` replaces a key wholesale, so "Writing config
-  files" below still re-reads the current `pr` object immediately before writing `pr` and
-  preserves any `labels` key already present.
+  this hazard. This file's own 3.pr write, with `pr-release` merged into it, is the one
+  exception to the dotted-leaf rule above: `titlePattern`/`allowedTypes`/`allowedScopes`/etc.
+  are scalar fields, not tables, so they cannot be addressed as `pr.titlePattern` — 3.pr
+  must write the `pr` top-level key wholesale. `config.WriteSection` replaces a key
+  wholesale, so "Writing config files" below still re-reads the current `pr` object
+  immediately before writing `pr` and keeps every `[pr]` key that the run did not set
+  (`labels`, `releaseIntent` and the others).
 - **`--only` id list corrected.** Source's own SKILL.md listed 13 ids for `--only`
-  (missing `received-review`). The table below lists the true 19 canonical ids from
+  (missing `received-review`). The table below lists the true 20 canonical ids from
   `internal/setupmeta.Sections()` (includes `plan-style` and `plan-tasks`, added after the
   original port to expose `/plan`'s narrative-style and task-contract config, and
   `automation`, added to expose per-step pipeline automation mode, the execution report
@@ -105,7 +106,8 @@ field that does not exist. Deviations, one line each:
   added to hold the personal `expectedAccount` for `/pr`'s active-account check in
   `.sdlc-v2/local.toml`, and `communication-style`, added to expose the shared `[style]`
   block — reader level, writing standard, tone, language, technical terms — used by every
-  sdlc skill).
+  sdlc skill, and `pr-release`, added to expose `[pr] releaseIntent` for repos with no
+  release pipeline).
 - **Delete-legacy-files prompt dropped.** `migrate({ action: "config" })` only checks the
   config schema version: it never converts or ingests legacy files, and its `result` is
   always `"up-to-date"` (a stale JSON-era config makes the call fail instead). There is no
@@ -127,8 +129,8 @@ field that does not exist. Deviations, one line each:
 | Flag | Description | Default |
 |------|-------------|---------|
 | `--migrate` | Force migration of legacy config files even if no legacy files are auto-detected | off |
-| `--force` | Reconfigure every section, including sections already `set`: skip the menu and select all 19 ids. Ignored when `--only` or a direct-entry flag is also passed | off |
-| `--only <ids>` | Comma-separated section ids to configure (skips the menu). Valid values: any of the 19 canonical ids — `version`, `ship`, `jira`, `review`, `received-review`, `commit`, `pr`, `github`, `pr-labels`, `review-dimensions`, `pr-template`, `plan-template`, `communication-style`, `plan-style`, `plan-tasks`, `plan-guardrails`, `execution-guardrails`, `openspec-block`, `automation` | none |
+| `--force` | Reconfigure every section, including sections already `set`: skip the menu and select all 20 ids. Ignored when `--only` or a direct-entry flag is also passed | off |
+| `--only <ids>` | Comma-separated section ids to configure (skips the menu). Valid values: any of the 20 canonical ids — `version`, `ship`, `jira`, `review`, `received-review`, `commit`, `pr`, `pr-release`, `github`, `pr-labels`, `review-dimensions`, `pr-template`, `plan-template`, `communication-style`, `plan-style`, `plan-tasks`, `plan-guardrails`, `execution-guardrails`, `openspec-block`, `automation` | none |
 | `--dimensions` | Jump directly to review dimensions sub-flow (alias for `--only review-dimensions`) | off |
 | `--pr-template` | Jump directly to PR template sub-flow (skip config builder) | off |
 | `--guardrails` | Jump directly to plan guardrails sub-flow (skip config builder) | off |
@@ -160,9 +162,9 @@ If the system context contains "Plan mode is active":
    setup_prepare({ skipConfigCheck: false }) → { ok, needsMigration, sections[], defaultBranch, remoteOwner, ciScriptDrift[], ciScriptDriftError, userConfigPath, localValues }
    ```
 
-   `sections[]` is the static 19-row descriptor list, always in canonical
+   `sections[]` is the static 20-row descriptor list, always in canonical
    `internal/setupmeta.Sections()` order: `version`, `ship`, `jira`, `review`,
-   `received-review`, `commit`, `pr`, `github`, `pr-labels`, `review-dimensions`, `pr-template`,
+   `received-review`, `commit`, `pr`, `pr-release`, `github`, `pr-labels`, `review-dimensions`, `pr-template`,
    `plan-template`, `communication-style`, `plan-style`, `plan-tasks`, `plan-guardrails`,
    `execution-guardrails`, `openspec-block`, `automation`. Each row carries `{ id, label, purpose,
    configFile, configPath, consumedBy, filesModified, optional, delegatedTo, confirmDetected,
@@ -263,7 +265,7 @@ If the system context contains "Plan mode is active":
 
    `--force` (only when neither `--only` nor a direct-entry flag is passed): skip Step 1's
    menu and proceed to Step 2 → Step 2b → Step 3 → Step 3b → Step 3c → Step 4 with
-   `selectedIds` = all 19 canonical ids,
+   `selectedIds` = all 20 canonical ids,
    including sections already `set`. When `--only` or a direct-entry flag is also passed,
    ignore `--force`; the `--only` id set wins.
 
@@ -279,7 +281,7 @@ If the system context contains "Plan mode is active":
 **Direct-entry flag bypass (preserved):** When `--only`, `--force`, `--dimensions`,
 `--pr-template`, `--guardrails`, `--execution-guardrails`, `--openspec-enrich`, or
 `--plan-template` was passed, `selectedIds` are resolved before Step 1 by the flag-alias
-routing in Step 0 (`--force` alone resolves to all 19 ids). Skip the entire menu (no
+routing in Step 0 (`--force` alone resolves to all 20 ids). Skip the entire menu (no
 numbered list, no chat prompt) and proceed to Step 2 → Step 2b → Step 3 → Step 3b → Step 3c
 → Step 4 with the resolved id set.
 
@@ -296,6 +298,9 @@ branches — see Port Notes):
    entry (an array element, or a key of the table — e.g. one named guardrail table under
    `plan.guardrails`); any other non-null resolved value is `set`. Unresolved (any segment
    missing) → `not-set`.
+   The `pr` and `pr-release` sections share `configPath` `pr`. `pr-release` is `set` when
+   `pr.releaseIntent` exists. `pr` is `set` when `[pr]` has a key other than `labels` and
+   `releaseIntent`.
 3. **`.sdlc-v2/local.toml` sections** (`ship`, `review`, `received-review`, `communication-style`,
    `plan-style`, `github`, `automation`): `set` when `localValues[section.id].values` is
    non-empty (has at least one key), else `not-set`.
@@ -323,6 +328,7 @@ otherwise). A local-toml section (`ship`, `review`, `received-review`,
 | `received-review` | `auto-apply: <a,b>` (joined `alwaysFixSeverities`) or empty. |
 | `commit` | Join non-empty (two spaces) of `pattern: <subjectPattern>` (truncate to 37 chars + `...` if over 40) and `types: <allowedTypes.length>`. |
 | `pr` | `pattern: <titlePattern>` (same 40-char truncation), or empty. Does **not** include `labels` — see the `pr-labels` row. |
+| `pr-release` | `release intent: <pr.releaseIntent>`, or empty. |
 | `github` | `account: <expectedAccount>`, or empty. |
 | `pr-labels` | From `pr.labels.mode`: `off` → `off — no automatic labels`; `rules` → `rules: <N> rule(s)`; `llm` → `llm — model picks labels`; absent → empty. |
 | `review-dimensions` | `<count> installed` or empty. |
@@ -568,7 +574,7 @@ For each id in `selectedIds`, in canonical `internal/setupmeta.Sections()` order
 
    | `delegatedTo` value | Dispatcher |
    |---|---|
-   | (empty) | Generic field-loop (3.G below) — dispatch one AskUserQuestion per `section.fields[]` entry, optionally gated by `section.confirmDetected`. Applies to `version`, `ship`, `jira`, `review`, `received-review`, `github`, `communication-style`, `plan-style`, `plan-tasks`, `automation`. |
+   | (empty) | Generic field-loop (3.G below) — dispatch one AskUserQuestion per `section.fields[]` entry, optionally gated by `section.confirmDetected`. Applies to `version`, `ship`, `jira`, `review`, `received-review`, `pr-release`, `github`, `communication-style`, `plan-style`, `plan-tasks`, `automation`. |
    | `'inline-commit-builder'` | Inline commit-pattern builder (3.commit below). |
    | `'inline-pr-builder'` | Inline PR-pattern builder (3.pr below). |
    | `'setup-dimensions'` | Run scan phase (3.S below), then read and follow `@setup-dimensions.md`, passing scan results as "Scan Input". Pass through `--add` and `--no-copilot` if present. |
@@ -585,7 +591,7 @@ config files" sub-section at the end of Step 3.
 #### 3.G. Generic field loop (`delegatedTo` empty)
 
 For sections with no `delegatedTo` (`version`, `ship`, `jira`, `review`, `received-review`,
-`github`, `communication-style`, `plan-style`, `plan-tasks`, `automation`):
+`pr-release`, `github`, `communication-style`, `plan-style`, `plan-tasks`, `automation`):
 
 If `section.confirmDetected === true` (currently only `version`), dispatch a meta-prompt
 FIRST using AskUserQuestion:
@@ -778,9 +784,10 @@ tool reads it: `/pr` detects the base branch at runtime. The `defaultBranch` val
 `setup_prepare` returns is informational only.
 
 Store the assembled `pr` config for use in the "Writing config files" step. **`pr` is shared
-with `pr-labels`** — see "Writing config files" below for the required read-preserve-write
-sequencing; never write the object assembled here directly with `setup_write_sections`
-without first merging in any existing `pr.labels`.
+with `pr-labels` and `pr-release`** — see "Writing config files" below for the required
+read-preserve-write sequencing; never write the object assembled here directly with
+`setup_write_sections` without first merging in every existing `[pr]` key that the run did
+not set (`labels`, `releaseIntent` and the others).
 
 #### 3.S. Scan phase (delegated content sections only)
 
@@ -890,9 +897,10 @@ After collecting all answers AND confirming the diff preview above:
    used as a dotted leaf: `version`→`version`, `ship`→`ship`, `jira`→`jira`, `review`→`review`,
    `received-review`→`receivedReview`, `commit`→`commit`, `github`→`github`,
    `communication-style`→`style`, `plan-style`→`planStyle`, `plan-tasks`→`plan.tasks`,
-   `automation`→`automation`. `pr` is the one exception — its
+   `automation`→`automation`. `pr` is the first exception — its
    `configPath` is `pr` but its value has scalar fields, so it is written as the `pr`
    top-level key wholesale (see "pr merge-preserve" below), never as a dotted leaf.
+   `pr-release` is the second exception: its value merges into the same `pr` write (item 2).
 
    Note: `pr-labels`, `plan-guardrails`, and `execution-guardrails` are configured by their
    own companion sub-flows (`setup-pr-labels.md`, `setup-guardrails.md`,
@@ -903,10 +911,11 @@ After collecting all answers AND confirming the diff preview above:
 2. **`pr` merge-preserve (genuinely still needed).** `pr`'s fields
    (`titlePattern`/`allowedTypes`/`allowedScopes`/etc.) are scalars, not
    tables, so — unlike every other section here — they cannot be written as a dotted leaf;
-   3.pr's write must replace the `pr` top-level key wholesale. If `pr` was configured in 3.pr
-   this run, immediately before writing, Read the current `.sdlc-v2/config.toml` and check
-   for an existing `pr.labels` key (it may have been written by `setup-pr-labels.md` in an
-   earlier or the same run). If present, include it unchanged in the object being written.
+   3.pr's write must replace the `pr` top-level key wholesale. If `pr` (3.pr) or pr-release (3.G) was configured this run,
+   immediately before writing, Read the current `.sdlc-v2/config.toml` and
+   keep every [pr] key that this run did not set (labels, titlePattern, releaseIntent and the others).
+   For example, `pr.labels` may have been written by `setup-pr-labels.md` in an earlier or
+   the same run: include it unchanged in the object being written.
    No MCP tool returns this value, so this Read is a deliberate, disclosed exception to the
    dotted-leaf posture elsewhere in this file — it is the one place a wholesale `pr` write is
    unavoidable:
@@ -914,10 +923,27 @@ After collecting all answers AND confirming the diff preview above:
    ```
    setup_write_sections({
      sectionsJson: JSON.stringify({
-       pr: { ...assembledPrFromStep3, labels: <existing pr.labels if present> }
+       pr: { ...<existing [pr] table>, ...assembledPrFromStep3 (when 3.pr ran), releaseIntent: <answer> (when pr-release ran) }
      })
    }) → { ok, written, errors }
    ```
+
+   | Sections in the run | `pr` value to write |
+   |---|---|
+   | `pr` only | `pr: { ...<existing [pr] table>, ...assembledPrFromStep3 }` |
+   | `pr-release` only | `pr: { ...<existing [pr] table>, releaseIntent: <answer> }` |
+   | both | `pr: { ...<existing [pr] table>, ...assembledPrFromStep3, releaseIntent: <answer> }` |
+
+   The result of the pre-write Read decides the action:
+
+   | Read result | Action | Effect on stored keys |
+   |---|---|---|
+   | the Read tool reports that the file does not exist, or the file has no `[pr]` table | write only the keys of this run | none: no key is stored |
+   | `[pr]` table read | write `{ ...<existing [pr] table>, <keys of this run> }` | every key this run did not set stays |
+   | the Read tool returns any other error | stop. Print the error by the tool error text rule of Step 0, with the label `Tool error text (Read):`. Then print `Nothing was written. Fix the file access, then run /sdlc:setup again.` | none: no write |
+   | the text is not valid TOML, or `pr` is not a table | stop. Print `[pr] of the project config cannot be parsed. Nothing was written. Fix the file, then run /sdlc:setup again.` | none: no write |
+
+   Do not merge onto an empty table after a failed Read. That write erases each stored `[pr]` key.
 
 3. **`plan.tasks` writes as a dotted leaf — no read needed.** If `plan-tasks` was configured
    in the generic field loop (3.G) this run, write it directly as `"plan.tasks"`. This is a
@@ -933,8 +959,8 @@ After collecting all answers AND confirming the diff preview above:
    ```
 
 4. **Everything else writes directly, split into at most two calls by resolved save
-   target.** For each remaining assembled section (not `pr` or `plan.tasks`, handled
-   above):
+   target.** For each remaining assembled section (not `pr`, `pr-release` or `plan.tasks`,
+   handled above):
    - A config.toml section (`version`, `jira`, `commit`) has no save-target choice; it
      always writes with no `target` (equivalently `target: "project"` — both mean the
      same thing for a config.toml key).
@@ -1122,9 +1148,10 @@ skipped when the user replies `not-set` to the menu. `--force` skips the menu an
 every section, including `[set]` ones. `setup_write_sections` /
 `config.WriteSection` replace a section wholesale per key — writing a dotted leaf (e.g.
 `plan.guardrails.<id>`, `plan.tasks`, `pr.labels`) replaces only that leaf and preserves siblings
-automatically, no read-merge needed. `pr`'s own scalar fields are the one exception: `pr`
-must still be written as its top-level key wholesale, so "Writing config files" explicitly
-re-reads and merges in any existing `pr.labels` before that write.
+automatically, no read-merge needed. `pr`'s own scalar fields and `pr-release` are the one
+exception: `pr` must still be written as its top-level key wholesale, so "Writing config
+files" explicitly re-reads and merges in every existing `[pr]` key that the run did not set
+(`labels`, `releaseIntent` and the others) before that write.
 
 Step 2b's `saveTarget` answer is never persisted — it lives only for the current run. A
 rerun of `/setup` that selects a local section asks the save-target question again. Each
@@ -1147,9 +1174,9 @@ the same way produces the same files.
   freeform input, except at the two literal-chat-output points explicitly marked as such in
   Step 1 (Phases 1–4).
 - Assume `mode` for the `version` section — it is a required field, always ask or detect.
-- Write the `pr` config key without first checking for and preserving an existing
-  `pr.labels` sibling (see "Writing config files") — this is the one remaining wholesale-key
-  write in this file.
+- Write the `pr` config key without first checking for and keeping every existing `[pr]`
+  key that the run did not set (`labels`, `releaseIntent` and the others; see "Writing
+  config files") — this is the one remaining wholesale-key write in this file.
 - Write `plan.guardrails.<id>`, `plan.tasks`, `execute.guardrails.<id>`, or `pr.labels` as anything
   other than a dotted leaf — writing the `plan`/`execute`/`pr` top-level key instead would
   clobber whichever sibling value wasn't just configured.
@@ -1189,10 +1216,12 @@ call with a bad form field value and writes nothing: a text over 1024 bytes, a l
 entries, a number outside its min and max, a choice that is not an option, a bad
 `version.pushAuth.secretName`, or a drift rate outside 0 to 1 (see "Writing config files",
 step 5). `pr`'s own
-fields are the one other exception: they are scalars, not a table, so they cannot be addressed as a
+fields, with `pr-release` merged into the same write, are the one other exception: they are
+scalars, not a table, so they cannot be addressed as a
 dotted leaf (`pr.titlePattern` would try to write a table where a string belongs, and fails)
 — 3.pr must write the `pr` top-level key wholesale, which is why "Writing config files" still
-explicitly re-reads and merges in any existing `pr.labels` before that one write. The
+explicitly re-reads and merges in every existing `[pr]` key that the run did not set
+(`labels`, `releaseIntent` and the others) before that one write. The
 `setup-pr-labels.md`, `setup-guardrails.md`, and `setup-execution-guardrails.md` companion
 sub-flows write their own dotted leaves (`pr.labels`, `plan.guardrails.<id>`,
 `execute.guardrails.<id>`) independently and need

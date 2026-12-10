@@ -675,6 +675,37 @@ func TestSetupSkillsStep3cRules(t *testing.T) {
 	}
 }
 
+// TestSetupSkillsPRMergeKeepsKeys pins the [pr] keep rule and the Read
+// failure rows of setup item 2. A removed text erases stored [pr] keys.
+func TestSetupSkillsPRMergeKeepsKeys(t *testing.T) {
+	repoRoot := setupSkillsRepoRoot(t)
+	path := filepath.Join(repoRoot, "skills/setup/SKILL.md")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	text := string(data)
+	const startMarker = "**`pr` merge-preserve"
+	const endMarker = "**`plan.tasks` writes as a dotted leaf"
+	start := strings.Index(text, startMarker)
+	end := strings.Index(text, endMarker)
+	if start < 0 || end < start {
+		t.Fatalf("skills/setup/SKILL.md: item 2 not found between %q and %q", startMarker, endMarker)
+	}
+	section := text[start:end]
+	for _, want := range []string{
+		"keep every [pr] key that this run did not set",
+		"pr-release (3.G)",
+		"Nothing was written. Fix the file access, then run /sdlc:setup again.",
+		"[pr] of the project config cannot be parsed. Nothing was written.",
+		"Do not merge onto an empty table after a failed Read.",
+	} {
+		if !strings.Contains(section, want) {
+			t.Errorf("skills/setup/SKILL.md item 2 (pr merge-preserve): missing text %q", want)
+		}
+	}
+}
+
 // TestSetupSkillsCIDriftErrorPrintsOnce asserts the setup skill prints the
 // CI script drift error in one place only: the Step 4 summary.
 func TestSetupSkillsCIDriftErrorPrintsOnce(t *testing.T) {

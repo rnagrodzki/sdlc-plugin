@@ -26,6 +26,7 @@ func TestSectionsSnapshot(t *testing.T) {
 		"received-review",
 		"commit",
 		"pr",
+		"pr-release",
 		"github",
 		"pr-labels",
 		"review-dimensions",
@@ -127,10 +128,10 @@ func TestPrAndGithubSectionFields(t *testing.T) {
 	}
 }
 
-// TestSectionCount verifies the total number of sections (19).
+// TestSectionCount verifies the total number of sections (20).
 func TestSectionCount(t *testing.T) {
-	if got := len(setupmeta.Sections()); got != 19 {
-		t.Errorf("Sections() returned %d sections, want 19", got)
+	if got := len(setupmeta.Sections()); got != 20 {
+		t.Errorf("Sections() returned %d sections, want 20", got)
 	}
 }
 

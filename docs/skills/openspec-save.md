@@ -17,7 +17,7 @@ The plan `add-widget.md` staged the change `add-widget`. On the default branch, 
 
 1. The skill creates the branch `openspec/add-widget` and moves the change into `openspec/changes/add-widget/`.
 2. The commit skill drafts the commit message and asks you to approve it.
-3. The pr skill asks for release intent. Choose **Skip release (acknowledged)**: the PR holds only the OpenSpec change.
+3. The pr skill asks for release intent, unless [pr] releaseIntent is "off". If it asks, choose **Skip release (acknowledged)**: the PR holds only the OpenSpec change.
 4. The skill prints the change name, the branch and the PR URL.
 
 Merge that PR. Then create a new branch from the default branch and run `/sdlc:ship --plan <plan-path>`.
@@ -38,7 +38,7 @@ Merge that PR. Then create a new branch from the default branch and run `/sdlc:s
 |---|---|---|---|---|---|
 | Step 1: Save | tool | Calls `openspec_save` with the absolute plan path. The tool creates the branch `openspec/<change>`, moves the change into `openspec/changes/<change>/` and stages it. | The list of staged files | no | always |
 | Step 2: Commit | skill | Runs the commit skill with `--type docs --scope openspec`, and with `--auto` when you passed it. | The commit on the branch | yes | `stagedFiles` has paths |
-| Step 3: PR | skill | Runs the pr skill with no `--auto`. It asks you for release intent and approval. Choose **Skip release (acknowledged)**. | The PR URL | no | always |
+| Step 3: PR | skill | Runs the pr skill with no `--auto`. It asks you for release intent and approval. Choose **Skip release (acknowledged)**. With [pr] releaseIntent = "off", it asks only for approval. | The PR URL | no | always |
 | Step 4: Report | skill | Prints the change name, the branch and the PR URL. It tells you to merge the PR and then run `/sdlc:ship --plan <plan-path>`. | The report | no | always |
 
 ### Run facts
@@ -56,12 +56,12 @@ Merge that PR. Then create a new branch from the default branch and run `/sdlc:s
 
     /openspec-save --plan /Users/me/.claude/plans/add-widget.md --auto
 
-The commit skill does not ask you to approve its message. The pr skill still asks for release intent and for approval of the PR text.
+The commit skill does not ask you to approve its message. The pr skill still asks for release intent and for approval of the PR text. With [pr] releaseIntent = "off", it asks only for approval.
 
 | Flag | What it does |
 |---|---|
 | `--plan <path>` | Names the plan file. Same as the positional `<plan-path>`. |
-| `--auto` | Skips the approval question of the commit skill. The pr skill still asks you. |
+| `--auto` | Skips the approval question of the commit skill. The pr skill still asks you. With [pr] releaseIntent = "off", it asks no release question. |
 
 **Continue a stopped run:**
 

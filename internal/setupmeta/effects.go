@@ -127,6 +127,10 @@ var fieldEffects = map[string]map[string]string{
 		"minimal": "Each task that changes a file must have a Contract block. /plan does not check its keys.",
 		"none":    "/plan does not check the keys of the Contract block. A task that changes a file still needs the block.",
 	},
+	"pr-release/releaseIntent": {
+		"ask": "Before a PR opens, /pr asks for a release level, and adds release:<level> when you choose one. /ship confirms its bump.",
+		"off": "Before: /pr asks for a release level on every PR. After: no question, no release label, and /pr --auto does not stop. /ship skips its release question.",
+	},
 	"automation/mode": {
 		"supervised": "/ship reports confirm as the mode of the next step. No step acts on this value now.",
 		"unattended": "/ship reports auto as the mode of the next step. The read config also holds yes for push.featureBranchAutoApprove. No step acts on these values now. Use the ship value auto to skip the prompts of /ship.",

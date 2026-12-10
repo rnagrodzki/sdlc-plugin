@@ -1698,15 +1698,16 @@ func browserCommentLines(text string) []string {
 // Selectors and note text of the Setup tab, shared by the Setup test and its
 // helpers.
 const (
-	browserSetupForm      = ".setup-sec:not(.setup-deleg):not(.setup-gr)"
-	browserSetupGr        = ".setup-sec.setup-gr"
-	browserSetupDeleg     = ".setup-sec.setup-deleg"
-	browserSetupNote      = ".setup-save-note"
-	browserSetupField     = "#setup-f-ship-verifyPipelineMaxIterations"
-	browserSetupError     = browserSetupField + "-error"
-	browserSetupSave      = "#setup-save"
-	browserSetupBump      = `#setup-sec-ship [data-key="ship/bump"] [data-opt="minor"]`
-	browserSetupNoteSaved = "Saved 2 changes."
+	browserSetupForm       = ".setup-sec:not(.setup-deleg):not(.setup-gr)"
+	browserSetupGr         = ".setup-sec.setup-gr"
+	browserSetupDeleg      = ".setup-sec.setup-deleg"
+	browserSetupNote       = ".setup-save-note"
+	browserSetupField      = "#setup-f-ship-verifyPipelineMaxIterations"
+	browserSetupError      = browserSetupField + "-error"
+	browserSetupSave       = "#setup-save"
+	browserSetupBump       = `#setup-sec-ship [data-key="ship/bump"] [data-opt="minor"]`
+	browserSetupReleaseOff = `#setup-sec-pr-release [data-key="pr-release/releaseIntent"] [data-opt="off"]`
+	browserSetupNoteSaved  = "Saved 2 changes."
 )
 
 // browserReadFile returns the text of the file at path. It fails the test on an
@@ -1845,9 +1846,28 @@ func TestBrowserE2E_Setup(t *testing.T) {
 		var n = document.querySelector(`+browserJSON(browserSetupNote)+`);
 		return !!n && n.textContent === 'Config created with the default values.';
 	})()`)
-	page.wait("the form of repo B", `document.querySelectorAll(`+browserJSON(browserSetupForm)+`).length === 10`)
+	page.wait("the form of repo B", `document.querySelectorAll(`+browserJSON(browserSetupForm)+`).length === 11`)
 	if _, err := os.Stat(filepath.Join(repoB, ".sdlc-v2", "config.toml")); err != nil {
 		t.Errorf("config.toml of repo B after Create config: %v", err)
+	}
+
+	// Step 5: pick releaseIntent = off in the pr-release form section, review,
+	// and save. The key goes to the [pr] table of config.toml of repo B.
+	page.click("the off option of releaseIntent", browserSetupReleaseOff)
+	page.wait("one unsaved change", `(function () {
+		var b = document.querySelector(`+browserJSON(browserSetupSave)+`);
+		return !!b && !b.hidden && !b.disabled && document.getElementById('n-setup').textContent === '1';
+	})()`)
+	page.click("Review and save", browserSetupSave)
+	page.wait("the review dialog", `document.getElementById('setup-review').open`)
+	page.click("Save in the review dialog", "#setup-review-ok")
+	page.wait("the save note", `(function () {
+		var n = document.querySelector(`+browserJSON(browserSetupNote)+`);
+		return !!n && n.textContent === 'Saved 1 change.';
+	})()`)
+	configB := browserReadFile(t, filepath.Join(repoB, ".sdlc-v2", "config.toml"))
+	if !regexp.MustCompile(`(?m)^releaseIntent\s*=\s*['"]off['"]`).MatchString(configB) {
+		t.Errorf("config.toml of repo B has no releaseIntent = \"off\":\n%s", configB)
 	}
 }
 

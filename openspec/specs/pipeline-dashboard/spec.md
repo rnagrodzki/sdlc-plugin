@@ -2175,7 +2175,9 @@ stateDiagram-v2
 
 #### Scenario: Repo with a config
 - **WHEN** the user opens the Setup tab and the selected repo has `.sdlc-v2/config.toml`
-- **THEN** the tab shows 10 form section cards, the `plan-guardrails` and `execution-guardrails` cards, and 7 read-only cards for the other delegated sections
+- **THEN** the tab shows 11 form section cards, the `plan-guardrails` and `execution-guardrails` cards, and 7 read-only cards for the other delegated sections
+- **AND** the 11 form section cards hold 49 fields in all
+- **AND** the `pr-release` card shows the choices `ask` and `off` for `releaseIntent`
 
 #### Scenario: Effect of each option
 - **WHEN** a field has a list of options
@@ -2223,11 +2225,15 @@ stateDiagram-v2
 - **THEN** the tab shows the command `/sdlc:setup --migrate` and no Create config button
 
 ### Requirement: Setup fields route
-The server SHALL serve `GET /api/setup-fields` with no Origin check and no token. It SHALL answer 200 `{"sections":[...]}` with the 19 setup sections in the order of the field list. Each form field SHALL hold `details`, and each choice field SHALL hold `effects`, a list of `{option, text, before, after}`.
+The server SHALL serve `GET /api/setup-fields` with no Origin check and no token. It SHALL answer 200 `{"sections":[...]}` with the 20 setup sections in the order of the field list. Each form field SHALL hold `details`, and each choice field SHALL hold `effects`, a list of `{option, text, before, after}`.
 
 #### Scenario: Effects of a choice field
 - **WHEN** a GET request reaches `/api/setup-fields`
 - **THEN** the `bump` field of the `ship` section has one `effects` entry for each option
+
+#### Scenario: Effects of the release intent field
+- **WHEN** a GET request reaches `/api/setup-fields`
+- **THEN** the `releaseIntent` field of the `pr-release` section has one `effects` entry for `ask` and one for `off`
 
 ### Requirement: Setup state route
 The server SHALL serve `GET /api/setup-state?repo=<root>` with no Origin check and no token. It SHALL answer 200 `{root, state, configError, files, values, delegated, layers, guardrails}`. `state` SHALL be `ready`, `no-config`, or `legacy-config`. Each value SHALL name its source file: `config`, `project`, or `user`. `layers` SHALL map `<section id>.<field>` to the value of each file that sets it. `guardrails` SHALL map `plan.guardrails` and `execute.guardrails` to lists of `{id, severity, description}` sorted by id. A repo that the page does not show SHALL get `404 REPO_NOT_FOUND`.
@@ -2428,3 +2434,42 @@ The highlight of the Setup section index SHALL follow the order of the sections 
 #### Scenario: Scroll past a section
 - **WHEN** the user scrolls the form from the `ship` card to the next card on the page
 - **THEN** the index highlights the next card of the page, not the next section of the field list
+
+### Requirement: Release intent card of the Setup tab
+The Setup tab SHALL show the form section `pr-release` as its own card with one choice field `releaseIntent`: `ask` (default) or `off`. A save of the field SHALL write `[pr] releaseIntent` in `.sdlc-v2/config.toml` and keep every other `[pr]` key, the `[pr.labels]` table and the comment lines. A reset SHALL remove the key.
+
+#### Scenario: Set off
+- **WHEN** `[pr]` holds `titlePattern = "^(feat|fix): .+"` and `[pr.labels]` holds `mode = "off"`
+- **AND** a `POST /api/setup-save` holds the change `{"section":"pr-release","field":"releaseIntent","op":"set","value":"off"}`
+- **THEN** `[pr]` holds `titlePattern` and `releaseIntent = "off"`
+- **AND** `[pr.labels]` and every comment line stay
+
+#### Scenario: Reset
+- **WHEN** `[pr]` holds `titlePattern` and `releaseIntent = "off"`
+- **AND** a save holds `{"section":"pr-release","field":"releaseIntent","op":"reset"}`
+- **THEN** `[pr]` holds `titlePattern` only
+- **AND** the state route reports `ask`, the default
+
+#### Scenario: Reset with no key
+- **WHEN** `[pr]` holds `titlePattern` and no `releaseIntent`
+- **AND** a save resets `pr-release` `releaseIntent`
+- **THEN** the file does not change
+- **AND** the state route reports `ask`, the default
+
+#### Scenario: Set with no pr table
+- **WHEN** the config has no `[pr]` table
+- **AND** a save sets `pr-release` `releaseIntent` to `off`
+- **THEN** the config has a `[pr]` table with only `releaseIntent = "off"`
+- **AND** the state route reports `off`
+
+#### Scenario: Refused value
+- **WHEN** a save sets `pr-release` `releaseIntent` to `huge`
+- **THEN** the answer is `400 SETUP_INVALID` with one `fields` entry for section `pr-release`, field `releaseIntent` and path `pr.releaseIntent`
+- **AND** no file changes
+
+### Requirement: pr card count skips release intent
+The read-only card of the delegated `pr` section SHALL count the keys of `[pr]` other than `labels` and `releaseIntent`. The `pr-release` card shows `releaseIntent`.
+
+#### Scenario: Title pattern and release intent set
+- **WHEN** `[pr]` holds `titlePattern` and `releaseIntent = "off"`
+- **THEN** the `pr` card counts 1 rule

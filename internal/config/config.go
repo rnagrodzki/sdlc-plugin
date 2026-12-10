@@ -41,6 +41,18 @@ import (
 // ErrNotFound is returned when no config file exists at the expected path.
 var ErrNotFound = errors.New("config: not found")
 
+// ErrLegacyLayout matches (errors.Is) the refusal that a project read returns
+// when it finds a legacy config layout: a legacy marker file, or a
+// config.toml with a schemaVersion field. The refusal text says to run /setup.
+var ErrLegacyLayout = errors.New("config: legacy config layout")
+
+// legacyLayoutError is a legacy-layout refusal. Its text is msg; errors.Is
+// matches it to ErrLegacyLayout.
+type legacyLayoutError struct{ msg string }
+
+func (e *legacyLayoutError) Error() string        { return e.msg }
+func (e *legacyLayoutError) Is(target error) bool { return target == ErrLegacyLayout }
+
 // ProjectSections is the set of section names that live in the project
 // config (.sdlc-v2/config.toml). All other sections live in the local config
 // (.sdlc-v2/local.toml).
@@ -127,10 +139,10 @@ func detectLegacy(mainRoot string) error {
 	for _, marker := range legacyMarkers {
 		p := filepath.Join(mainRoot, marker)
 		if _, err := os.Stat(p); err == nil {
-			return fmt.Errorf(
+			return &legacyLayoutError{msg: fmt.Sprintf(
 				"config: legacy config layout detected (%s exists); run /setup to initialize TOML config",
 				marker,
-			)
+			)}
 		}
 	}
 	return nil
@@ -651,10 +663,10 @@ func readProjectRaw(mainRoot string) (map[string]any, error) {
 
 	// config.toml exists — check for v4 marker.
 	if _, hasSchemaVersion := raw["schemaVersion"]; hasSchemaVersion {
-		return nil, fmt.Errorf(
+		return nil, &legacyLayoutError{msg: fmt.Sprintf(
 			"config: %s has schemaVersion field (pre-v5 format); run /setup to initialize TOML config",
 			projectPath,
-		)
+		)}
 	}
 
 	normalizeGuardrailTables(raw)

@@ -696,8 +696,9 @@ Three limits apply to the tab:
   number of unsaved changes of the selected repo. A `snapshot` event does not
   build the form again while the list of repos stays the same. It updates only
   the pipeline notice. A value that you typed and the focus stay.
-- **Form sections.** The form has 10 cards, one for each form section, with
-  48 fields in all. Each card shows the file that holds its values and whether
+- **Form sections.** The form has 11 cards, one for each form section, with
+  49 fields in all. The `pr-release` card sets `[pr] releaseIntent`: "ask" or
+  "off". Each card shows the file that holds its values and whether
   that file is in git. The page builds the form from the field list of
   `GET /api/setup-fields`. A new option in the field list gets a field with no
   change of the page.

@@ -3740,3 +3740,279 @@ func TestRegisteredShipPrepare_T3ThreadID(t *testing.T) {
 		})
 	}
 }
+
+// shipPrepareReleaseIntent runs shipPrepare in a fresh repository whose
+// .sdlc-v2/config.toml holds cfgToml and whose .sdlc-v2/local.toml holds
+// localToml. An empty string writes no file. It returns the output and the repo.
+func shipPrepareReleaseIntent(t *testing.T, cfgToml, localToml string, in ShipPrepareIn) (ShipPrepareOut, string) {
+	t.Helper()
+	dir := t.TempDir()
+	initGitFixture(t, dir)
+	gitCommit(t, dir, "initial")
+	checkoutBranch(t, dir, "feat/release-intent")
+	if cfgToml != "" {
+		writeFile(t, filepath.Join(dir, paths.DataDir, "config.toml"), cfgToml)
+	}
+	if localToml != "" {
+		writeFile(t, filepath.Join(dir, paths.DataDir, "local.toml"), localToml)
+	}
+	in.SkipConfigCheck = true
+	out, err := shipPrepare(dir, dir, in)
+	if err != nil {
+		t.Fatalf("shipPrepare: %v", err)
+	}
+	return out, dir
+}
+
+// TestShipPrepare_ReleaseIntent pins the [pr] releaseIntent read of
+// ship_prepare: the mode, the errors and warnings for the bump inputs, the
+// flags.bump value and the next text, one sub-test for each row.
+func TestShipPrepare_ReleaseIntent(t *testing.T) {
+	const (
+		offCfg     = "[pr]\nreleaseIntent = \"off\"\n"
+		offRCCfg   = offCfg + "[version]\npreRelease = \"rc\"\n"
+		offPolCfg  = offCfg + "[version]\npreReleasePolicy = \"always-rc\"\n"
+		bumpOffErr = `--bump "minor" specified but [pr] releaseIntent is "off" — remove --bump, or set [pr] releaseIntent to "ask".`
+		bumpNoPR   = `--bump "minor" specified but pr step is skipped — resolve by removing --bump or adding "pr" to ship.steps.`
+		offNext    = `Release intent is off ([pr] releaseIntent): skip step 6b and send no release fields to pr. Call ship_state with action:"begin-step" for the first step in flags.steps.`
+		askNext    = `Confirm release level, then call ship_state with action:"begin-step" for the first step in flags.steps.`
+		errorsNext = "Fix the errors above, then call ship_prepare again."
+		badValue   = `[pr] releaseIntent in .sdlc-v2/config.toml is %s; allowed values are "ask" and "off". Set [pr] releaseIntent to "ask" or "off", or delete the key, then call ship_prepare again.`
+	)
+
+	tests := []struct {
+		name       string
+		cfg, local string
+		in         ShipPrepareIn
+		wantMode   string
+		// wantErrs is the whole errors list, entry by entry. nil means none.
+		wantErrs []string
+		// wantErrPrefix and wantErrSuffix, when set, must both hold for one
+		// errors entry (for an entry that holds a temp path); other entries
+		// are not checked.
+		wantErrPrefix, wantErrSuffix string
+		wantWarning                  string
+		wantBump                     string // "" means flags.bump is absent
+		wantNext                     string
+	}{
+		{name: "no pr section", wantMode: "ask", wantBump: "patch", wantNext: askNext},
+		{name: "explicit ask", cfg: "[pr]\nreleaseIntent = \"ask\"\n", wantMode: "ask", wantBump: "patch", wantNext: askNext},
+		{name: "off without bump input", cfg: offCfg, wantMode: "off", wantNext: offNext},
+		{name: "off with CLI bump", cfg: offCfg, in: ShipPrepareIn{Bump: "minor"}, wantMode: "off", wantErrs: []string{bumpOffErr}, wantNext: errorsNext},
+		{name: "off with CLI bump and preRelease", cfg: offRCCfg, in: ShipPrepareIn{Bump: "minor"}, wantMode: "off", wantErrs: []string{bumpOffErr}, wantNext: errorsNext},
+		{
+			name: "off with CLI bump and local ship.bump", cfg: offCfg, local: "[ship]\nbump = \"major\"\n", in: ShipPrepareIn{Bump: "minor"},
+			wantMode: "off", wantErrs: []string{bumpOffErr}, wantNext: errorsNext,
+		},
+		{
+			name: "off with CLI bump and no pr step", cfg: offCfg, in: ShipPrepareIn{Bump: "minor", Steps: []string{"commit"}},
+			wantMode: "off", wantErrs: []string{bumpNoPR}, wantNext: errorsNext,
+		},
+		{
+			name: "off with local ship.bump", cfg: offCfg, local: "[ship]\nbump = \"minor\"\n",
+			wantMode: "off", wantWarning: `ship.bump "minor" is ignored: [pr] releaseIntent is "off".`, wantNext: offNext,
+		},
+		{name: "off with preRelease and no bump input", cfg: offRCCfg, wantMode: "off", wantNext: offNext},
+		{name: "off with preReleasePolicy and no bump input", cfg: offPolCfg, wantMode: "off", wantNext: offNext},
+		{
+			name: "off with preRelease over local ship.bump", cfg: offRCCfg, local: "[ship]\nbump = \"minor\"\n",
+			wantMode: "off", wantWarning: `ship.bump "minor" is ignored: [pr] releaseIntent is "off".`, wantNext: offNext,
+		},
+		{
+			name: "off with preReleasePolicy over local ship.bump", cfg: offPolCfg, local: "[ship]\nbump = \"minor\"\n",
+			wantMode: "off", wantWarning: `ship.bump "minor" is ignored: [pr] releaseIntent is "off".`, wantNext: offNext,
+		},
+		{
+			name: "pr section does not parse", cfg: "[pr\nreleaseIntent = \"off\"\n", wantMode: "",
+			wantErrPrefix: "[pr] of .sdlc-v2/config.toml is not valid TOML: ",
+			wantErrSuffix: ". Fix .sdlc-v2/config.toml so that it parses, then call ship_prepare again.",
+			wantNext:      errorsNext,
+		},
+		{name: "invalid value", cfg: "[pr]\nreleaseIntent = \"maybe\"\n", wantErrs: []string{fmt.Sprintf(badValue, `"maybe"`)}, wantNext: errorsNext},
+		{name: "invalid value in upper case", cfg: "[pr]\nreleaseIntent = \"OFF\"\n", wantErrs: []string{fmt.Sprintf(badValue, `"OFF"`)}, wantNext: errorsNext},
+		{name: "invalid value of another type", cfg: "[pr]\nreleaseIntent = false\n", wantErrs: []string{fmt.Sprintf(badValue, `false`)}, wantNext: errorsNext},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			out, _ := shipPrepareReleaseIntent(t, tc.cfg, tc.local, tc.in)
+
+			if out.ReleaseIntentMode != tc.wantMode {
+				t.Errorf("ReleaseIntentMode = %q, want %q", out.ReleaseIntentMode, tc.wantMode)
+			}
+			if tc.wantErrPrefix == "" && !slices.Equal(out.Errors, tc.wantErrs) && !(len(out.Errors) == 0 && len(tc.wantErrs) == 0) {
+				t.Errorf("Errors = %q, want %q", out.Errors, tc.wantErrs)
+			}
+			if tc.wantErrPrefix != "" && !slices.ContainsFunc(out.Errors, func(e string) bool {
+				return strings.HasPrefix(e, tc.wantErrPrefix) && strings.HasSuffix(e, tc.wantErrSuffix)
+			}) {
+				t.Errorf("Errors = %q, want one entry %q...%q", out.Errors, tc.wantErrPrefix, tc.wantErrSuffix)
+			}
+			if hits := errorsContaining(out.Warnings, "is ignored: [pr] releaseIntent"); tc.wantWarning == "" {
+				if len(hits) != 0 {
+					t.Errorf("Warnings = %v, want no releaseIntent warning", out.Warnings)
+				}
+			} else if len(hits) != 1 || hits[0] != tc.wantWarning {
+				t.Errorf("releaseIntent warnings = %v, want exactly %q", hits, tc.wantWarning)
+			}
+			if tc.wantBump == "" {
+				if v, ok := out.Flags["bump"]; ok && tc.wantMode == "off" {
+					t.Errorf("Flags[bump] = %v, want absent", v)
+				}
+				if _, ok := out.Sources["bump"]; ok && tc.wantMode == "off" {
+					t.Errorf("Sources[bump] present, want absent")
+				}
+			} else if got, _ := out.Flags["bump"].(string); got != tc.wantBump {
+				t.Errorf("Flags[bump] = %v, want %q", out.Flags["bump"], tc.wantBump)
+			}
+			if out.Next != tc.wantNext {
+				t.Errorf("Next = %q, want %q", out.Next, tc.wantNext)
+			}
+			if (len(tc.wantErrs) > 0 || tc.wantErrPrefix != "") && out.StateFile != "" {
+				t.Errorf("StateFile = %q, want none when errors block the run", out.StateFile)
+			}
+		})
+	}
+}
+
+// TestRegisteredShipPrepare_ReleaseIntentMode calls the registered
+// ship_prepare tool and asserts the rendered releaseIntentMode line and the
+// rendered warning of a ship.bump that "off" ignores.
+func TestRegisteredShipPrepare_ReleaseIntentMode(t *testing.T) {
+	for _, tc := range []struct {
+		name, cfg, local string
+		wantLine         string
+		wantText         string // "" means no extra text is checked
+	}{
+		{name: "absent", wantLine: "- releaseIntentMode: ask"},
+		{
+			name: "off", cfg: "[pr]\nreleaseIntent = \"off\"\n", local: "[ship]\nbump = \"minor\"\n",
+			wantLine: "- releaseIntentMode: off", wantText: `ship.bump "minor" is ignored: [pr] releaseIntent is "off".`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			initGitFixture(t, dir)
+			gitCommit(t, dir, "initial")
+			checkoutBranch(t, dir, "feat/reg-release-intent")
+			if tc.cfg != "" {
+				writeFile(t, filepath.Join(dir, paths.DataDir, "config.toml"), tc.cfg)
+			}
+			if tc.local != "" {
+				writeFile(t, filepath.Join(dir, paths.DataDir, "local.toml"), tc.local)
+			}
+			t.Chdir(dir)
+
+			res, text := callRegisteredTool(t, RegisterShipTools, "ship_prepare",
+				map[string]any{"skipConfigCheck": true, "dryRun": true})
+			if res.IsError {
+				t.Fatalf("ship_prepare returned a tool error:\n%s", text)
+			}
+			if !slices.Contains(strings.Split(text, "\n"), tc.wantLine) {
+				t.Errorf("no line %q in:\n%s", tc.wantLine, text)
+			}
+			if tc.wantText != "" && !strings.Contains(text, tc.wantText) {
+				t.Errorf("no %q in:\n%s", tc.wantText, text)
+			}
+		})
+	}
+}
+
+// TestShipPrepare_ReleaseIntentOff_StateAndReport checks what a run with
+// "off" leaves in the state file, and what the readers of the state file do
+// with the old shape (no releaseIntentMode key) and the new shape.
+func TestShipPrepare_ReleaseIntentOff_StateAndReport(t *testing.T) {
+	readState := func(t *testing.T, dir string) map[string]any {
+		t.Helper()
+		got, err := shipState(dir, dir, ShipStateIn{Action: "read"}, time.Now)
+		if err != nil {
+			t.Fatalf("ship_state read: %v", err)
+		}
+		raw, err := json.Marshal(got)
+		if err != nil {
+			t.Fatalf("marshal read output: %v", err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatalf("decode read output: %v", err)
+		}
+		return m
+	}
+	reportMarkdown := func(t *testing.T, dir string) string {
+		t.Helper()
+		got, err := shipState(dir, dir, ShipStateIn{Action: "report"}, time.Now)
+		if err != nil {
+			t.Fatalf("ship_state report: %v", err)
+		}
+		rep, ok := got.(ShipRunReportOut)
+		if !ok {
+			t.Fatalf("report output is %T, want ShipRunReportOut", got)
+		}
+		return rep.Display
+	}
+
+	t.Run("off state has the mode and no bump", func(t *testing.T) {
+		out, dir := shipPrepareReleaseIntent(t, "[pr]\nreleaseIntent = \"off\"\n", "", ShipPrepareIn{})
+		if len(out.Errors) != 0 {
+			t.Fatalf("Errors = %v, want none", out.Errors)
+		}
+		raw, err := os.ReadFile(out.StateFile)
+		if err != nil {
+			t.Fatalf("read state file: %v", err)
+		}
+		var data map[string]any
+		if err := json.Unmarshal(raw, &data); err != nil {
+			t.Fatalf("decode state file: %v", err)
+		}
+		if got, _ := data["releaseIntentMode"].(string); got != "off" {
+			t.Errorf("state releaseIntentMode = %v, want %q", data["releaseIntentMode"], "off")
+		}
+		flags, _ := data["flags"].(map[string]any)
+		if _, ok := flags["bump"]; ok {
+			t.Errorf("state flags.bump = %v, want absent", flags["bump"])
+		}
+
+		read := readState(t, dir)
+		if got, _ := read["releaseIntentMode"].(string); got != "off" {
+			t.Errorf("ship_state read releaseIntentMode = %v, want %q", read["releaseIntentMode"], "off")
+		}
+		rd, _ := read["reportData"].(map[string]any)
+		if got, _ := rd["bump"].(string); got != "" {
+			t.Errorf("reportData.bump = %q, want empty", got)
+		}
+		if md := reportMarkdown(t, dir); strings.Contains(md, "bump ") {
+			t.Errorf("end report shows a bump line:\n%s", md)
+		}
+	})
+
+	t.Run("old state without the key keeps its bump", func(t *testing.T) {
+		out, dir := shipPrepareReleaseIntent(t, "", "", ShipPrepareIn{})
+		if len(out.Errors) != 0 {
+			t.Fatalf("Errors = %v, want none", out.Errors)
+		}
+		raw, err := os.ReadFile(out.StateFile)
+		if err != nil {
+			t.Fatalf("read state file: %v", err)
+		}
+		var data map[string]any
+		if err := json.Unmarshal(raw, &data); err != nil {
+			t.Fatalf("decode state file: %v", err)
+		}
+		delete(data, "releaseIntentMode")
+		data["flags"].(map[string]any)["bump"] = "minor"
+		patched, err := json.Marshal(data)
+		if err != nil {
+			t.Fatalf("marshal state: %v", err)
+		}
+		if err := os.WriteFile(out.StateFile, patched, 0o644); err != nil {
+			t.Fatalf("write state file: %v", err)
+		}
+
+		read := readState(t, dir)
+		if v, ok := read["releaseIntentMode"]; ok {
+			t.Errorf("ship_state read releaseIntentMode = %v, want no key", v)
+		}
+		if md := reportMarkdown(t, dir); !strings.Contains(md, "bump minor") {
+			t.Errorf("end report has no \"bump minor\":\n%s", md)
+		}
+	})
+}

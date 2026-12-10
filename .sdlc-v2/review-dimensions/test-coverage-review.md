@@ -142,6 +142,21 @@ new changes to that same bar:
   branch that is tested for two of its four kinds. This extends the
   discriminating-inputs bullet above from a bool or an enum parameter to each
   kind of an action.
+- A handler whose behavior depends on a setting read from stored config (a
+  mode such as `off`, `ask` or `auto`, a flag, a threshold) is tested value by
+  value through the registered tool. Each valid value, including the explicit
+  value that equals the default, has one row that asserts the whole output. A
+  row for a value that disables or ignores an input sets that input to a valid
+  value and to an invalid value, and asserts the stated result: a refusal, or
+  a warning that names the field. At least one row of each value sets the
+  other inputs that the handler reads (a draft flag, a base branch) to
+  non-default values. A table of bad setting values uses more than one bad
+  form (empty, wrong case, wrong type), not one string. A table that holds
+  only valid inputs passes when the mode ignores the wrong field or reads a
+  default. This extends the discriminating-inputs bullet above from a bool or
+  an enum parameter to a value read from config. Example: an `off` table whose
+  rows used only valid release values, set no `Draft` or `Base`, and never set
+  `releaseIntent = 'ask'` through the tool.
 - A new optional input of a handler action that the code passes on to a call
   that can fail (an open, a write, a launch) is tested on each outcome branch
   that the input reaches, not only on success. One test sets the input and makes
@@ -197,6 +212,20 @@ new changes to that same bar:
   happy path where config is present. Tests must verify the error reaches
   the caller as a structured error (DomainError/InfraError with Suggestion)
   rather than being silently treated as "not configured".
+- A test that injects a failure into a read of stored config or state (a fake
+  loader, an injected seam) returns the form that the real loader returns: the
+  same `%w` wrap and context, not a bare sentinel such as
+  `config.ErrNotFound`. A bare sentinel passes when the code compares with
+  `==` and fails in production, where the read wraps the cause. The test lists
+  each error class that the real loader returns (not found, a legacy layout, a
+  permission error, a parse error) and has one case for each class through the
+  registered tool. Each case asserts the error class, the `Msg`, the
+  `Suggestion` and the cause with `errors.Is` or `errors.As` through the wrap.
+  A class with no case is a finding. This extends the config-read-error bullet
+  above, which names a parse failure, a permission error and `ErrNotFound`,
+  and not the wrap of the injected error or the legacy-layout class. Example:
+  a `pr_apply` read-error test that injected a bare `config.ErrNotFound` and
+  had no case for a legacy layout or a permission error.
 - When a code path produces a warning or error message (warning fields in
   *Out structs, Msg, Suggestion, next fields in structured errors, or
   rendered log text), the test must assert the message text itself, not
@@ -259,7 +288,9 @@ new changes to that same bar:
   fails the suffix check.
 - A classifier that tries checks in order (an if chain, a switch with
   overlapping cases, a list of patterns, a mapper of an error or of stderr
-  text to a typed error or a message) has tests that pin the order. For each
+  text to a typed error or a message), or a function that picks a `Next`
+  text or a route from several state flags (an account mismatch, an error, a
+  mode), has tests that pin the order. For each
   pair of arms that one input can match both of, one test gives an input
   that matches both and asserts that the earlier arm wins: its class, its
   Msg and its Suggestion. For each later arm, one decoy row satisfies every
@@ -268,7 +299,11 @@ new changes to that same bar:
   passes when two arms are swapped. Confirm that the tests fail when two
   arms are swapped. This extends the decoy bullet above and the
   error-classification-switch bullet. Example: an issue-view error mapper
-  with no decoy rows for the order of its arms.
+  with no decoy rows for the order of its arms. A change that adds an arm to an
+  existing chain pairs the new arm with each earlier arm that it can overlap,
+  and asserts that the earlier arm wins. Example: a `Next` selector that
+  gained an `off` arm with no test that an account mismatch or an error wins
+  over it.
 - A check of a Markdown block that has several accepted shapes (a table, a list, a labelled line such as a pending or none label) has one test for each shape and for each per-field check of it, through the real entry point. Shapes to cover: a row with no header (a bare row), a table split by a blank line or a text line, a row with the wrong cell count, a one-line form with a repeated, a malformed and a missing id, and each label form. Each arm of a label chain (for example each pending label) has a test with an input that only that arm accepts. A shape or arm with no test is a finding. This extends the rejection-branch bullet above and the classifier-order bullet, which count branches and not the shapes of the block. Example: a contract check with no test for a bare table row, a split table, the id checks of its one-line form, and each pending-label arm.
 - A limit, cap or maximum count is tested on both sides of its boundary: one
   case exactly at the limit (accepted) and one case at limit+1 (rejected,

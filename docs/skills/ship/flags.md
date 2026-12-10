@@ -25,7 +25,7 @@ Runs the full pipeline with no confirmation prompt between steps, and opens the 
 | `--steps <csv>` | Comma-separated set of steps to run, overriding the project's step table. The plugin sorts them into the fixed order. | from config |
 | `--quick` | Run the steps set to true in the project's `[ship.quick]` table. Does nothing if no quick table is configured. | off |
 | `--quality <level>` | Quality tier forwarded to the execute step: `full`, `balanced`, or `minimal`. | unset (execute decides) |
-| `--bump <level>` | Release bump forwarded to the PR step: `patch`, `minor`, `major`, or a pre-release label. | `patch` |
+| `--bump <level>` | Release bump forwarded to the PR step: `patch`, `minor`, `major`, or a pre-release label. Refused when `[pr] releaseIntent` is `"off"`. With `"off"`, ship also drops a bump from `ship.bump` with a warning, and a bump from `[version] preRelease` or `[version] preReleasePolicy` with no message. See [Repos with no release pipeline](../../versioning.md#repos-with-no-release-pipeline). | `patch`; none when `[pr] releaseIntent` is `"off"` |
 | `--draft` | Create the PR as a draft. Has no effect when the branch already has an open PR: that PR is updated, not converted. | off (or from config) |
 | `--dry-run` | Print the pipeline table (steps, arguments, pauses) and stop without running anything. | off |
 | `--resume` | Resume from saved progress after an interruption. | off |

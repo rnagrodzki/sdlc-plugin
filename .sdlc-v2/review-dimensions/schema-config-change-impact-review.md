@@ -8,6 +8,7 @@ triggers:
   - 'plugins/sdlc/schemas/**'
   - 'plugins/sdlc/templates/**'
   - 'internal/history/**/*.go'
+  - 'internal/setupmeta/**'
 ---
 
 ## Scope
@@ -39,3 +40,17 @@ triggers:
   Audit: for each new exported field added to a serialized struct, grep the
   schema file to confirm a matching property definition exists with
   `jsonschema_description`.
+- Shared config table: when a change adds a key to a config table that more
+  than one writer changes (two `/setup` sections that map to one table, a
+  dashboard form, a skill step, a tool action), grep for every writer and
+  every reader of the table. Each writer changes only the keys that it owns
+  and keeps the others. A write that replaces the whole table from a payload
+  that lacks a key erases that key, and it is a finding. Each predicate that
+  says the table is set, unset or configured (in Go code, in the dashboard,
+  in a SKILL.md step) counts the same keys, and the text names each key that
+  it excludes. A text that says the writers share only some keys (for
+  example 'shares only `labels`') names every shared key after the change. A
+  test seeds the table with the keys of every writer, writes through each
+  writer, and asserts that the other keys are unchanged. Example: a `pr`
+  write from the labels form that erased `releaseIntent` while a setup text
+  still said that `pr` shares only `labels`.

@@ -20,7 +20,7 @@ ship_state({action:"read"})
 
 A resumed run makes no `dashboard_card` call and opens no run panel (SKILL.md, item 6c and the run card rule). Print one line: `Run card: not shown on a resumed run.` A card that the first invocation showed keeps its last state.
 
-If the response carries a `resumeBriefing` block, the pipeline is genuinely in flight. Render `resumeBriefing.display` **verbatim** (it is a pre-formatted markdown progress block — do not paraphrase or reformat it), then run the open lists ("Open lists first" below) and continue the pipeline from the step named by `resumeBriefing.next.id` using the `flags`/`steps`/`decisions` already in the state object. `resumeBriefing` fields:
+If the response carries a `resumeBriefing` block, the pipeline is genuinely in flight. Render `resumeBriefing.display` **verbatim** (it is a pre-formatted markdown progress block — do not paraphrase or reformat it), then run the open lists ("Open lists first" below) and continue the pipeline from the step named by `resumeBriefing.next.id` using the `flags`/`steps`/`decisions` and `releaseIntentMode` already in the state object. A state with no `releaseIntentMode` (written before this key existed) counts as `"ask"`. A resumed run does not read the config again: a change of `[pr] releaseIntent` takes effect on the next fresh run. `resumeBriefing` fields:
 
 ```
 resumable        bool

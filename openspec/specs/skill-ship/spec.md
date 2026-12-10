@@ -159,6 +159,11 @@ The skill SHALL confirm the step plan and the release level with `AskUserQuestio
 - **WHEN** `pr` is not in `flags.steps`
 - **THEN** no release-level prompt is shown
 
+#### Scenario: Release intent off
+- **WHEN** `pr` is in `flags.steps`
+- **AND** `ship_prepare` returns `releaseIntentMode: "off"`
+- **THEN** no release-level prompt is shown
+
 ### Requirement: Step loop
 The skill SHALL run each name in `flags.steps` in the order `execute, commit, review, verify-openspec, archive-openspec, harden, pr, verify-pipeline, await-remote-review, learnings-commit`, strictly one at a time, with a `ship_state` lifecycle call pair per step.
 
@@ -465,6 +470,10 @@ The skill SHALL translate the resolved bump into release fields and instruct the
 #### Scenario: RC bump
 - **WHEN** the resolved bump is `rc`
 - **THEN** the `pr` Agent is told `releaseLevel:"patch"` and `releasePreRelease:"rc"`
+
+#### Scenario: Release intent off
+- **WHEN** `releaseIntentMode` is `"off"`
+- **THEN** the `pr` Agent is told to send no release fields and no `skipReleaseCheck`
 
 ### Requirement: Inline tail steps
 The skill SHALL run `verify-pipeline`, `await-remote-review`, and `learnings-commit` inline when configured, recording each poll verdict with `decide`.
@@ -784,3 +793,21 @@ When a card `next` tells the skill to call `dashboard` `ensure`, the ship skill 
 #### Scenario: Resumed run
 - **WHEN** the flag is `--resume`
 - **THEN** the skill prints `Run card: not shown on a resumed run.`
+
+### Requirement: Release intent off in ship
+When `releaseIntentMode` is `"off"` (from `ship_prepare`, or from the state file on `--resume`), the skill SHALL skip the release level gate with no line of its own and SHALL tell the `pr` Agent to send no release fields and no `skipReleaseCheck`. On `--resume`, a state with no `releaseIntentMode` key counts as `"ask"`. A resumed run does not read the config again: a change of `[pr] releaseIntent` takes effect on the next fresh run.
+
+#### Scenario: Resume with release intent off
+- **WHEN** the user runs `/sdlc:ship --resume`
+- **AND** the state has `releaseIntentMode: "off"`
+- **THEN** the `pr` step is dispatched with no release fields
+
+#### Scenario: Resume of an old state
+- **WHEN** the user runs `/sdlc:ship --resume`
+- **AND** the state has no `releaseIntentMode` key and `flags.bump` is `"minor"`
+- **THEN** the `pr` step forwards `releaseLevel:"minor"` and `releaseSource:"config"`
+
+#### Scenario: Release intent off
+- **WHEN** `pr` is in `flags.steps`
+- **AND** `ship_prepare` returns `releaseIntentMode: "off"`
+- **THEN** no release-level prompt is shown

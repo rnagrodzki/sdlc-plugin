@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -616,6 +617,63 @@ func TestE2E_SetupSaveAndCreate(t *testing.T) {
 		}
 		if _, err := os.Stat(localPath); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("local.toml exists after a refused save: %v", err)
+		}
+	})
+
+	const prReleaseConfig = "[pr]\ntitlePattern = \"^(feat|fix): .+\"\n\n[pr.labels]\nmode = \"off\"\n"
+
+	t.Run("pr-release set", func(t *testing.T) {
+		root := t.TempDir()
+		configPath := filepath.Join(root, ".sdlc-v2", "config.toml")
+		e2eWriteFile(t, configPath, prReleaseConfig)
+		h := e2eSetupHandler(t, root)
+
+		body := `{"repo":` + e2eMarshal(t, root) + `,"changes":[{"section":"pr-release","field":"releaseIntent","op":"set","value":"off"}]}`
+		rec := postJSON(h, "/api/setup-save", body, mutationHeader())
+		if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"ok":true`) {
+			t.Fatalf("save = %d (body %q); want 200 with ok true", rec.Code, rec.Body.String())
+		}
+		state := e2eSetupState(t, h, root)
+		if got := state.Values["pr-release"]["releaseIntent"]; got.Value != "off" || got.Source != "config" {
+			t.Errorf("pr-release.releaseIntent = %+v; want off from config", got)
+		}
+		onDisk, err := os.ReadFile(configPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The writer may quote the value with single quotes.
+		if !regexp.MustCompile(`(?m)^releaseIntent\s*=\s*['"]off['"]`).Match(onDisk) {
+			t.Errorf("config.toml has no releaseIntent = off:\n%s", onDisk)
+		}
+		for _, want := range []string{`titlePattern = "^(feat|fix): .+"`, "[pr.labels]"} {
+			if !strings.Contains(string(onDisk), want) {
+				t.Errorf("config.toml lacks %q:\n%s", want, onDisk)
+			}
+		}
+	})
+
+	t.Run("pr-release refused", func(t *testing.T) {
+		root := t.TempDir()
+		configPath := filepath.Join(root, ".sdlc-v2", "config.toml")
+		e2eWriteFile(t, configPath, prReleaseConfig)
+		h := e2eSetupHandler(t, root)
+
+		body := `{"repo":` + e2eMarshal(t, root) + `,"changes":[{"section":"pr-release","field":"releaseIntent","op":"set","value":"huge"}]}`
+		rec := postJSON(h, "/api/setup-save", body, mutationHeader())
+		wantAPIError(t, rec, 400, codeSetupInvalid)
+		var got setupErrorBody
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if len(got.Error.Fields) != 1 || got.Error.Fields[0].Path != "pr.releaseIntent" {
+			t.Errorf("fields = %+v; want one entry for pr.releaseIntent", got.Error.Fields)
+		}
+		onDisk, err := os.ReadFile(configPath)
+		if err != nil {
+			t.Fatalf("read config.toml: %v", err)
+		}
+		if string(onDisk) != prReleaseConfig {
+			t.Errorf("config.toml changed:\n%s", onDisk)
 		}
 	})
 

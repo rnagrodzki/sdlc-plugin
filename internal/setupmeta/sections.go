@@ -555,6 +555,25 @@ var githubFields = []Field{
 	},
 }
 
+// prReleaseFields holds the one flat field on the 'pr-release' section. The
+// section shares the [pr] table with the delegated 'pr' section, so every
+// write must keep the other [pr] keys. Options and Default restate
+// config.ReleaseIntentModes and config.ReleaseIntentAsk: this package cannot
+// import config (config's tests import setupmeta), so
+// TestPRReleaseFieldMatchesConfig in internal/config pins the two together.
+var prReleaseFields = []Field{
+	{
+		Name:        "releaseIntent",
+		Label:       "Release intent",
+		Type:        "enum",
+		Options:     []string{"ask", "off"},
+		Default:     "ask",
+		Description: "Whether /pr and /ship decide a release level for each PR. Set \"off\" when no release pipeline reads release:<level> labels.",
+		Details:     "\"ask\": /pr asks for a release level (or an acknowledged skip) and adds a release:<level> label; /ship confirms its bump. \"off\": /pr asks no release question and adds no release label, /pr --auto does not stop, and /ship skips its release-level confirmation.",
+		Examples:    []string{"\"ask\" — /pr asks for a release level for each PR", "\"off\" — PRs get no release label; for repos that deploy from a branch"},
+	},
+}
+
 // automationFields mirrors the questionnaire-facing subset of the
 // automationSection JSON-schema def (schemas/sdlc-local.schema.json) and
 // internal/config.AutomationSection. Field.Type has no dedicated float
@@ -742,6 +761,19 @@ func Sections() []Section {
 			Fields:          nil,
 		},
 		{
+			ID:              "pr-release",
+			Label:           "pr-release",
+			Purpose:         "Release intent of /pr and /ship at .sdlc-v2/config.toml#pr.releaseIntent: \"ask\" (default) decides a release level for each PR; \"off\" is for a repo with no release pipeline: no release question, no release label. Shares the [pr] table with the pr section: every write keeps the other [pr] keys.",
+			ConfigFile:      ".sdlc-v2/config.toml",
+			ConfigPath:      "pr",
+			ConsumedBy:      []string{"pr", "ship"},
+			FilesModified:   []string{".sdlc-v2/config.toml"},
+			Optional:        true,
+			DelegatedTo:     "",
+			ConfirmDetected: false,
+			Fields:          prReleaseFields,
+		},
+		{
 			ID:              "github",
 			Label:           "github",
 			Purpose:         "Personal GitHub login that /pr expects to be active (active-account preflight). Stored in the gitignored local.toml because each developer has their own.",
@@ -902,4 +934,29 @@ func Sections() []Section {
 			DefaultTarget:   "user",
 		},
 	}
+}
+
+// KeysOwnedElsewhere returns the keys of the config table at configPath that
+// sections other than ownerID own, in Sections() order: the field names of
+// each other section with the same ConfigPath (e.g. "releaseIntent" of
+// pr-release for "pr"), and the first key below configPath of each section
+// whose ConfigPath is nested under it (e.g. "labels" of pr-labels for "pr").
+func KeysOwnedElsewhere(ownerID, configPath string) []string {
+	var keys []string
+	for _, sec := range Sections() {
+		if sec.ID == ownerID {
+			continue
+		}
+		if sec.ConfigPath == configPath {
+			for _, f := range sec.Fields {
+				keys = append(keys, f.Name)
+			}
+			continue
+		}
+		if rest, nested := strings.CutPrefix(sec.ConfigPath, configPath+"."); nested {
+			key, _, _ := strings.Cut(rest, ".")
+			keys = append(keys, key)
+		}
+	}
+	return keys
 }

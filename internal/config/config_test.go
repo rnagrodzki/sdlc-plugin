@@ -1588,6 +1588,43 @@ func TestSchema_HardenInstructions(t *testing.T) {
 	}
 }
 
+// TestSchema_PRReleaseIntent validates the pr.releaseIntent property of the
+// config schema: absent, "ask" or "off" pass; any other value fails.
+func TestSchema_PRReleaseIntent(t *testing.T) {
+	schemaPath, err := filepath.Abs(filepath.Join("..", "..", "plugins", "sdlc", "schemas", "sdlc-config.schema.json"))
+	if err != nil {
+		t.Fatalf("abs schema path: %v", err)
+	}
+	sch, err := jsonschema.NewCompiler().Compile(schemaPath)
+	if err != nil {
+		t.Fatalf("compile schema: %v", err)
+	}
+
+	cases := []struct {
+		name    string
+		doc     map[string]any
+		wantErr bool
+	}{
+		{"empty pr section", map[string]any{"pr": map[string]any{}}, false},
+		{"ask", map[string]any{"pr": map[string]any{"releaseIntent": "ask"}}, false},
+		{"off", map[string]any{"pr": map[string]any{"releaseIntent": "off"}}, false},
+		{"unknown string", map[string]any{"pr": map[string]any{"releaseIntent": "maybe"}}, true},
+		{"bool", map[string]any{"pr": map[string]any{"releaseIntent": true}}, true},
+		{"empty string", map[string]any{"pr": map[string]any{"releaseIntent": ""}}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := sch.Validate(tc.doc)
+			if tc.wantErr && err == nil {
+				t.Error("schema accepted a document it must reject")
+			}
+			if !tc.wantErr && err != nil {
+				t.Errorf("schema rejected a valid document: %v", err)
+			}
+		})
+	}
+}
+
 // TestLocalSchemaSync verifies that LocalSections matches the top-level
 // properties declared in plugins/sdlc/schemas/sdlc-local.schema.json, apart
 // from the integer "version" schema-version property, which is not a

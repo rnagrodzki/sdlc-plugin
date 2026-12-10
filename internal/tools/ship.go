@@ -74,7 +74,7 @@ type ShipPrepareIn struct {
 	Steps              []string `json:"steps" sdlcconfig:"ship.steps" jsonschema_description:"Plain JSON array of pipeline step names to run, for example [\"execute\",\"review\",\"pr\"]. The order does not matter: ship_prepare sorts the names into the fixed pipeline order. A duplicate name is an error. Supplying a non-empty steps together with quick is an error. Optional. Defaults to config ship.steps. Pass only to override."`
 	Quick              bool     `json:"quick" jsonschema_description:"Run the steps set to true in the [ship.quick] table instead of the full pipeline, when steps is not supplied. A step not in the table is off."`
 	Quality            string   `json:"quality" jsonschema:"enum=full,enum=balanced,enum=minimal" jsonschema_description:"Quality gate level to merge into the resolved pipeline config."`
-	Bump               string   `json:"bump" sdlcconfig:"ship.bump" jsonschema_description:"Version bump level (e.g. \"patch\"/\"minor\"/\"major\") to merge into the resolved pipeline config. Optional. Defaults to config ship.bump. Pass only to override."`
+	Bump               string   `json:"bump" sdlcconfig:"ship.bump" jsonschema_description:"Version bump level (e.g. \"patch\"/\"minor\"/\"major\") to merge into the resolved pipeline config. Under [pr] releaseIntent \"off\" the run has no release level: a bump with the pr step in steps is an error; a local ship.bump is ignored with a warning; flags.bump is dropped. Optional. Defaults to config ship.bump. Pass only to override."`
 	Draft              bool     `json:"draft" sdlcconfig:"ship.draft" jsonschema_description:"Create the PR as a draft. Optional. Defaults to config ship.draft. Pass only to override."`
 	DryRun             bool     `json:"dryRun" jsonschema_description:"Validate and initialize state without performing any side-effecting pipeline actions."`
 	Resume             bool     `json:"resume" jsonschema_description:"Resume a previously initialized ship run from its persisted state instead of starting a new one."`
@@ -146,8 +146,8 @@ const (
 
 // ShipPrepareOut is the output for the ship_prepare tool.
 type ShipPrepareOut struct {
-	Errors   []string `json:"errors"`
-	Warnings []string `json:"warnings"`
+	Errors   []string `json:"errors" jsonschema_description:"Problems that stop the run; no state file is written when any is present. Includes a [pr] releaseIntent read error or bad value, and a --bump with the pr step under releaseIntent \"off\"."`
+	Warnings []string `json:"warnings" jsonschema_description:"Problems that do not stop the run. Includes a local ship.bump that releaseIntent \"off\" ignored."`
 
 	// Action and Report are populated only on the --gc short-circuit path
 	// (Action == "gc"), mirroring ship.js's {action:"gc", report, errors,
@@ -158,7 +158,7 @@ type ShipPrepareOut struct {
 
 	// Flags is the fully merged (cli > config > default) flag set, matching
 	// the shape written into the initialized state's `flags` field.
-	Flags map[string]any `json:"flags"`
+	Flags map[string]any `json:"flags" jsonschema_description:"The merged flag set (cli > config > default), as stored in the state file. Has no bump key when releaseIntentMode is \"off\"."`
 	// Sources records, per flag key, which precedence tier won ("cli",
 	// "local" (a [ship] value from .sdlc-v2/local.toml or ~/.sdlc/local.toml),
 	// "config (version.preRelease)",
@@ -167,6 +167,9 @@ type ShipPrepareOut struct {
 	// "quick", "plan" (openspecChange from the plan's **Source:** header),
 	// or "default").
 	Sources map[string]string `json:"sources"`
+	// ReleaseIntentMode comes from readReleaseIntent, the reader that
+	// pr_prepare and pr_apply share.
+	ReleaseIntentMode string `json:"releaseIntentMode,omitempty" jsonschema_description:"Release intent setting from [pr] releaseIntent in .sdlc-v2/config.toml: \"ask\" (default, also when absent) or \"off\" (skip step 6b; dispatch pr with no release fields; flags.bump is dropped). Also stored as releaseIntentMode in the ship state file for --resume. Empty when the read failed (see errors), on the --gc path, and when the config-version gate failed."`
 	// VersionCfg is the raw [version] config section as read at resolve
 	// time (config.ReadSection), snapshotted for diagnosability (R6).
 	VersionCfg map[string]any `json:"versionCfg"`
@@ -240,6 +243,9 @@ func shipPrepareNext(out ShipPrepareOut) string {
 	}
 	if len(out.Errors) > 0 {
 		return "Fix the errors above, then call ship_prepare again."
+	}
+	if out.ReleaseIntentMode == config.ReleaseIntentOff {
+		return "Release intent is off ([pr] releaseIntent): skip step 6b and send no release fields to pr. Call ship_state with action:\"begin-step\" for the first step in flags.steps."
 	}
 	return "Confirm release level, then call ship_state with action:\"begin-step\" for the first step in flags.steps."
 }
@@ -489,6 +495,12 @@ func shipPrepare(cfgRoot, activeRoot string, in ShipPrepareIn) (ShipPrepareOut, 
 			"--bump %q specified but pr step is skipped — resolve by removing --bump or adding \"pr\" to ship.steps.", bumpVal))
 	}
 
+	// [pr] releaseIntent, through the reader that pr_prepare and pr_apply
+	// share. "off": no release level for this run.
+	releaseIntentMode, errors := releaseIntentForList(config.ReadSection, cfgRoot, "ship_prepare", errors)
+	localBump, _ := shipCfg["bump"].(string)
+	errors, warnings = shipApplyReleaseIntent(releaseIntentMode, in.Bump, localBump, stepsList, merged, sources, errors, warnings)
+
 	// --quick + --steps conflict.
 	if in.Quick && sources["steps"] == sourceCLI {
 		errors = append(errors, "--quick + --steps not allowed: use --quick or --steps, not both")
@@ -541,16 +553,17 @@ func shipPrepare(cfgRoot, activeRoot string, in ShipPrepareIn) (ShipPrepareOut, 
 	}
 
 	out := ShipPrepareOut{
-		Errors:        errors,
-		Warnings:      warnings,
-		Flags:         merged,
-		Sources:       sources,
-		VersionCfg:    versionCfg,
-		BinaryVersion: binaryVersion,
-		Branch:        currentBranch,
-		Worktree:      activeRoot,
-		T3ThreadID:    t3.ThreadID(),
-		PrunedOrphans: []string{},
+		Errors:            errors,
+		Warnings:          warnings,
+		Flags:             merged,
+		Sources:           sources,
+		ReleaseIntentMode: releaseIntentMode,
+		VersionCfg:        versionCfg,
+		BinaryVersion:     binaryVersion,
+		Branch:            currentBranch,
+		Worktree:          activeRoot,
+		T3ThreadID:        t3.ThreadID(),
+		PrunedOrphans:     []string{},
 	}
 
 	if len(errors) > 0 {
@@ -620,6 +633,7 @@ func shipPrepare(cfgRoot, activeRoot string, in ShipPrepareIn) (ShipPrepareOut, 
 	st.Data["worktree"] = activeRoot
 	st.Data["flags"] = merged
 	st.Data["sources"] = sources
+	st.Data["releaseIntentMode"] = releaseIntentMode
 	st.Data["versionCfg"] = versionCfg
 	st.Data["binaryVersion"] = binaryVersion
 	scaffold := shipmeta.InitialShipStepsFromConfig(stepsList)
@@ -1156,6 +1170,34 @@ func cfgInt(cfg map[string]any, key string) (int, bool) {
 	default:
 		return 0, false
 	}
+}
+
+// shipApplyReleaseIntent applies [pr] releaseIntent mode to the resolved
+// flags and returns errs and warns with its entries added. Only "off" changes
+// anything: the run has no release level, so it removes flags.bump and
+// sources.bump. cliBump is the --bump value of the call; localBump is the
+// local ship.bump string ("" when unset or not a string). A CLI --bump with
+// the pr step in steps is an error. A local ship.bump with no CLI --bump gets
+// a warning, also when a version rule replaced it: it is a user value that
+// would else go unseen. The built-in default and a version.preRelease or
+// version.preReleasePolicy rule are dropped with no message: they are repo
+// release settings, and pr_apply ignores them too under "off". A CLI --bump
+// with no pr step gets no entry here: the --bump-without-pr check already
+// reports it.
+func shipApplyReleaseIntent(mode, cliBump, localBump string, steps []string, merged map[string]any, sources map[string]string, errs, warns []string) ([]string, []string) {
+	if mode != config.ReleaseIntentOff {
+		return errs, warns
+	}
+	switch {
+	case cliBump != "" && slices.Contains(steps, "pr"):
+		errs = append(errs, fmt.Sprintf("--bump %q specified but [pr] releaseIntent is %q — remove --bump, or set [pr] releaseIntent to %q.",
+			cliBump, config.ReleaseIntentOff, config.ReleaseIntentAsk))
+	case cliBump == "" && localBump != "":
+		warns = append(warns, fmt.Sprintf("ship.bump %q is ignored: [pr] releaseIntent is %q.", localBump, config.ReleaseIntentOff))
+	}
+	delete(merged, "bump")
+	delete(sources, "bump")
+	return errs, warns
 }
 
 // sliceContainsStr reports whether ss contains s.
@@ -1752,7 +1794,7 @@ func shipBuildReportData(data map[string]any, now time.Time) ShipReportData {
 // tools.
 func RegisterShipTools(s *mcpserver.Server) {
 	mcpserver.Register(s, "ship_prepare",
-		"Merge ship CLI flags with ship config, validate the resolved pipeline (pure checks only — no gh-auth or openspec-aware step computation), and initialize ship execution state. The state file's steps[] holds one entry per configured step; when review is a configured step, it also holds a pending received-review entry with a condition key right after review. pipelineDisplay shows the same rows; flags.steps does not list received-review. ship.steps and ship.quick are tables of true/false per step; the plugin fixes the step order. An old list shape, a non-boolean value or a duplicate --steps name is reported in errors with the fix. Each state write deletes every older ship-<branch-slug>-*.json file of the branch that is not kept; prunedOrphans lists the files that this call deleted (a failed delete is not listed). Kept: a completed run that is not a dry-run, and a run that is not a dry-run whose sessionId differs from the sessionId of this call when both are non-empty. GC (state.gc.ttlDays) deletes a kept file later. When the planFile has an **OpenSpec-Staging:** header, it first creates and git-adds openspec/changes/<name>/ of the active worktree, before the state file is written; a failure is reported in errors and no state file is written. A plan with an **OpenSpec-Create:** line and no **OpenSpec-Staging:** or **OpenSpec-Saved:** line, or with such a line and an OpenSpec Appendix that starts with [TBD, is refused in errors before any write. A staging folder whose stage.json names another plan is refused in errors, and no file changes. When an OpenSpec change is named, it warns about each capability spec that another active or staged change also edits, and stores HEAD as openspecBaseHead in the state file (not on dryRun); a failed git rev-parse HEAD adds a warning and stores no key. "+materializeReadText("<name>")+" With dryRun it only reports the change in openspec with materialized \"dry-run\" and changes nothing. Reads the [instructions] section of the team, project local and user-level config. A config problem adds one errors entry. Seeds one pending record for each instruction of the run. Returns t3ThreadId (the T3 Code thread id of the server process) only in a T3 Code thread; the ship skill opens the run panel only when it is present.",
+		"Merge ship CLI flags with ship config, validate the resolved pipeline (pure checks only — no gh-auth or openspec-aware step computation), and initialize ship execution state. The state file's steps[] holds one entry per configured step; when review is a configured step, it also holds a pending received-review entry with a condition key right after review. pipelineDisplay shows the same rows; flags.steps does not list received-review. ship.steps and ship.quick are tables of true/false per step; the plugin fixes the step order. An old list shape, a non-boolean value or a duplicate --steps name is reported in errors with the fix. Each state write deletes every older ship-<branch-slug>-*.json file of the branch that is not kept; prunedOrphans lists the files that this call deleted (a failed delete is not listed). Kept: a completed run that is not a dry-run, and a run that is not a dry-run whose sessionId differs from the sessionId of this call when both are non-empty. GC (state.gc.ttlDays) deletes a kept file later. When the planFile has an **OpenSpec-Staging:** header, it first creates and git-adds openspec/changes/<name>/ of the active worktree, before the state file is written; a failure is reported in errors and no state file is written. A plan with an **OpenSpec-Create:** line and no **OpenSpec-Staging:** or **OpenSpec-Saved:** line, or with such a line and an OpenSpec Appendix that starts with [TBD, is refused in errors before any write. A staging folder whose stage.json names another plan is refused in errors, and no file changes. When an OpenSpec change is named, it warns about each capability spec that another active or staged change also edits, and stores HEAD as openspecBaseHead in the state file (not on dryRun); a failed git rev-parse HEAD adds a warning and stores no key. "+materializeReadText("<name>")+" With dryRun it only reports the change in openspec with materialized \"dry-run\" and changes nothing. Reads the [instructions] section of the team, project local and user-level config. A config problem adds one errors entry. Seeds one pending record for each instruction of the run. Returns t3ThreadId (the T3 Code thread id of the server process) only in a T3 Code thread; the ship skill opens the run panel only when it is present. Reads [pr] releaseIntent of .sdlc-v2/config.toml and returns it as releaseIntentMode (\"ask\" when absent). With \"off\": a CLI --bump with the pr step is refused in errors; a local ship.bump is ignored with a warning; flags.bump is dropped; the state file stores releaseIntentMode for --resume. A read error or a value other than \"ask\"/\"off\" adds one errors entry.",
 		mcpserver.Annotations{
 			Title:       "Prepare ship pipeline run",
 			ReadOnly:    false,

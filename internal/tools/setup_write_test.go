@@ -3093,3 +3093,44 @@ func TestSetupWriteSections_RateTextStoredAsNumber(t *testing.T) {
 		}
 	})
 }
+
+// TestSetupWriteSections_PRReleaseIntentKeepsPRKeys writes [pr] releaseIntent
+// the way the setup skill does for the pr-release section: the payload of the
+// "pr" path carries every stored [pr] key that the run did not set (the
+// write of a top-level section replaces the whole table). The other [pr]
+// keys, the [pr.labels] table and the comment lines must survive.
+func TestSetupWriteSections_PRReleaseIntentKeepsPRKeys(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, ".sdlc-v2", "config.toml")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	content := "# team config\n[pr]\n# PR title rule\ntitlePattern = \"^(feat|fix): .+\"\n\n[pr.labels]\nmode = \"off\"\n"
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, text := callRegisteredSetupWriteSectionsIn(t, dir,
+		`{"pr":{"titlePattern":"^(feat|fix): .+","labels":{"mode":"off"},"releaseIntent":"off"}}`)
+	if res.IsError {
+		t.Fatalf("expected success, got tool error:\n%s", text)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr, readErr := config.ReadSection(dir, "pr")
+	if readErr != nil {
+		t.Fatalf("read [pr] after the write: %v\n%s", readErr, got)
+	}
+	if pr["releaseIntent"] != "off" || pr["titlePattern"] != "^(feat|fix): .+" {
+		t.Errorf("[pr] = %v, want releaseIntent off and titlePattern kept\n%s", pr, got)
+	}
+	if labels, _ := pr["labels"].(map[string]any); labels["mode"] != "off" {
+		t.Errorf("[pr.labels] = %v, want mode off kept\n%s", pr["labels"], got)
+	}
+	for _, line := range []string{"# team config", "# PR title rule"} {
+		if !strings.Contains(string(got), line) {
+			t.Errorf("comment line %q lost:\n%s", line, got)
+		}
+	}
+}

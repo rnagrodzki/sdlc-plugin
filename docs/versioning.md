@@ -457,6 +457,36 @@ Release notes live in the PR body between `<!-- release-notes-start -->` and `<!
 
 Do NOT edit the `<!-- release-level:... -->` marker — change the PR label instead.
 
+### Repos with no release pipeline
+
+Set `releaseIntent = "off"` under `[pr]` in `.sdlc-v2/config.toml` when no
+workflow reads the `release:<level>` labels. `/sdlc:setup` and the dashboard
+Setup tab also set it (section `pr-release`).
+
+| Release flow step | `"ask"` (default) | `"off"` |
+|---|---|---|
+| 3. PR skill suggests a bump level | asks | asks nothing, also with `--auto` |
+| 4. PR gets a label and markers | `release:<level>` label, level and notes markers | adds no label and no markers |
+| 5. `verify-release-intent.cjs` | checks the PR | does nothing when the PR has no `release:*` label |
+| 7. `release-on-main.cjs` after merge | bumps and tags | no bump and no tag when the PR has no `release:*` label |
+
+With `"off"`, `pr_apply` ignores each release field that a caller sends, and
+names each ignored field in a warning. It does not remove a `release:*` label
+that the PR already has. With that label and no markers,
+`verify-release-intent.cjs` fails. Remove the label by hand:
+`gh pr edit <number> --remove-label <label>`.
+
+An absent file, `[pr]` table or key counts as `"ask"`. The value is
+case-sensitive: `"Off"` is not valid. A problem with `[pr]` stops `/sdlc:pr`
+and `/sdlc:ship` with one error, before any push:
+
+| Problem | What to do |
+|---|---|
+| A value other than `"ask"` or `"off"` | Set `[pr] releaseIntent` to `"ask"` or `"off"`, or delete the key. |
+| `.sdlc-v2/config.toml` is not valid TOML | Correct the TOML syntax. |
+| The config has the legacy layout | Run the sdlc `migrate` tool, or `/sdlc:setup` when no config exists yet. |
+| The file cannot be read | Check that `.sdlc-v2/config.toml` is a readable file. |
+
 ## Release Candidates (RC)
 
 RC releases let you publish a pre-release version for testing before committing to a final release.
@@ -551,6 +581,12 @@ Full `.sdlc-v2/config.toml` `version` section:
 | `pushAuth.secretName` | No | `""` (effectively `RELEASE_TOKEN`) | Name of the repo secret holding the App or PAT token used in place of the default `RELEASE_TOKEN` fallback for release pushes. When set to a value other than `RELEASE_TOKEN`, `scaffold_ci` rewrites the scaffolded workflows' `secrets.RELEASE_TOKEN` reference to this name, for any `method`. See [Protected branches and rulesets](#protected-branches-and-rulesets). |
 
 At least one of `tag.enabled` or `versionFile.enabled` must be `true` — a config with both false (or absent) is rejected by `release-on-main.cjs`. `pr_prepare` treats it as "no version config" and returns no version diagnostics; `pr_apply` does not read the version config.
+
+The release intent key of the `[pr]` section:
+
+| Field | Required | Default | Description |
+|---|---|---|---|
+| `pr.releaseIntent` | No | `"ask"` | `"ask"`: `/sdlc:pr` and `/sdlc:ship` decide a release level for each PR. `"off"`: the repo has no release pipeline. See [Repos with no release pipeline](#repos-with-no-release-pipeline). |
 
 ## Release Workflow Automation
 

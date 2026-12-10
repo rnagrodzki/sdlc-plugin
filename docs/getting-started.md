@@ -83,7 +83,7 @@ write that section: edit the files by hand.
 
 ### Who changes each section
 
-The Setup tab shows the 10 form sections (48 fields) in its form. The other 9 sections have no form fields. Of these sections, the Setup tab changes only the guardrails of `plan-guardrails` and `execution-guardrails`. Only `/sdlc:setup` changes the rest of them, and only `/sdlc:setup` scans the code for guardrails.
+The Setup tab shows the 11 form sections (49 fields) in its form. The other 9 sections have no form fields. Of these sections, the Setup tab changes only the guardrails of `plan-guardrails` and `execution-guardrails`. Only `/sdlc:setup` changes the rest of them, and only `/sdlc:setup` scans the code for guardrails.
 
 <!-- setup-owner-table:start -->
 
@@ -96,6 +96,7 @@ The Setup tab shows the 10 form sections (48 fields) in its form. The other 9 se
 | `received-review` | Setup tab and `/sdlc:setup` |
 | `commit` | `/sdlc:setup` only |
 | `pr` | `/sdlc:setup` only |
+| `pr-release` | Setup tab and `/sdlc:setup` |
 | `github` | Setup tab and `/sdlc:setup` |
 | `pr-labels` | `/sdlc:setup` only |
 | `review-dimensions` | `/sdlc:setup` only |

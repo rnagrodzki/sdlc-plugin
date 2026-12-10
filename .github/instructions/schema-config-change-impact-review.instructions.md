@@ -15,3 +15,4 @@ Default severity: high
   case list (a table-driven test's case entries or direct assertions), not
   only exercised by generic map-based iteration — reviewers must see the
   coverage in the diff without reading the test's walker logic.
+- When a change adds a key to a config table that more than one writer changes (two setup sections, a dashboard form, a skill step), check that each writer keeps the keys that it does not own, that each set or unset predicate counts the same keys in Go code, the dashboard and SKILL.md, and that a text that names the shared keys lists every one.

@@ -24,7 +24,7 @@ model: sonnet
 |---|---|
 | `<plan-path>` | Path of the plan file that has an `**OpenSpec-Staging:**` or `**OpenSpec-Saved:**` header line. Required, unless `--plan` gives it. |
 | `--plan <path>` | Same as `<plan-path>`. |
-| `--auto` | Skips the approval question of the commit skill. The pr skill still asks the user for release intent. |
+| `--auto` | Skips the approval question of the commit skill. The pr skill still asks the user for release intent. With [pr] releaseIntent = "off", it asks none. |
 
 Rules for the plan path:
 
@@ -85,13 +85,13 @@ The commit skill stops with an error when nothing is staged: `commit_prepare` re
 
 ## Step 3 — PR
 
-Print one line before the call: "The pr skill asks for release intent next. This PR holds only the OpenSpec change. Choose **Skip release (acknowledged)**." The user answers the question. Never answer it for the user.
+Print one line before the call: `The pr skill asks for release intent next, unless [pr] releaseIntent is "off". This PR holds only the OpenSpec change. If it asks, choose **Skip release (acknowledged)**.` The user answers the question. Never answer it for the user.
 
 ```
 Skill("sdlc:pr", "")
 ```
 
-Never pass `--auto` to the pr skill, also when `--auto` was passed to this skill. The pr skill in auto mode stops with an error when no release level is given. Without `--auto` it asks for release intent and asks the user to approve the PR text.
+Never pass `--auto` to the pr skill, also when `--auto` was passed to this skill. With `[pr] releaseIntent` = "ask", the pr skill in auto mode stops with an error when no release level is given. Without `--auto` it asks for release intent (none with "off") and asks the user to approve the PR text.
 
 When an open PR exists for the branch, the pr skill updates it. It does not open a second PR.
 
@@ -121,7 +121,7 @@ Print these items:
 | The commit skill stops with an error | Print its error. Stop. Report the branch. |
 | The pr skill fails, whether Step 2 ran or was skipped | Print its error. Stop. Report the branch. |
 | User declines the PR | Stop. Report the branch. |
-| `--auto` | The commit skill skips its approval question. The pr skill still asks for release intent. |
+| `--auto` | The commit skill skips its approval question. The pr skill still asks for release intent. With [pr] releaseIntent = "off", it asks none. |
 | Success | Step 4 report. |
 
 ## Run the skill again
