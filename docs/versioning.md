@@ -509,7 +509,8 @@ The final release tags the exact commit that was tested as the RC — what you t
 ### Repos with no release pipeline
 
 Set `releaseIntent = "off"` under `[pr]` in `.sdlc-v2/config.toml` when no
-workflow reads the `release:<level>` labels.
+workflow reads the `release:<level>` labels. `/sdlc:setup` and the dashboard
+Setup tab also set it (section `pr-release`).
 
 | Release flow step | `"ask"` (default) | `"off"` |
 |---|---|---|
