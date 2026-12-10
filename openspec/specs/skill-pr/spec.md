@@ -57,7 +57,7 @@ sequenceDiagram
     User->>Skill: /pr with flags
     Skill->>P: skipConfigCheck false, expectedBranch if given
     P-->>Skill: PR_CONTEXT
-    opt no releaseLevel at invocation
+    opt no releaseLevel at invocation and releaseIntentMode not off
         Skill->>User: release intent gate
     end
     opt openspec/config.yaml exists
@@ -69,7 +69,7 @@ sequenceDiagram
     Skill->>FS: write body to scratch file
     Skill->>L: file, offline false
     L-->>Skill: results
-    Skill->>A: title, body, release fields, autoMode
+    Skill->>A: title, body, release fields (none when releaseIntentMode is off), autoMode
     A-->>Skill: url, created
     Skill-->>User: created or updated, with url
 ```
@@ -111,6 +111,11 @@ The skill SHALL call `pr_prepare` with `skipConfigCheck: false`, passing `expect
 - **WHEN** `warnings` reports uncommitted changes
 - **THEN** the skill shows the warning and continues to drafting
 
+#### Scenario: Bad release intent setting
+- **WHEN** `pr_prepare` returns `ok: false` with an `errors` entry that names `[pr] releaseIntent`
+- **THEN** the skill shows the error and stops
+- **AND** `pr_apply` is not called
+
 ### Requirement: Invocation release intent is authoritative
 The skill SHALL forward invocation-supplied `releaseLevel`, `releaseNotes`, `releasePreRelease`, and `releaseSource` to `pr_apply` unchanged, except when `PR_CONTEXT.idempotency.alreadyBumped` is `true`.
 
@@ -135,7 +140,9 @@ How release intent is resolved:
 
 ```mermaid
 flowchart TD
-    A{"releaseLevel supplied at invocation"} -- "yes" --> B{"idempotency.alreadyBumped"}
+    O{"PR_CONTEXT.releaseIntentMode"} -- "off" --> N["gate skipped: no question, no release fields, no skipReleaseCheck"]
+    O -- "ask" --> A{"releaseLevel supplied at invocation"}
+    A -- "yes" --> B{"idempotency.alreadyBumped"}
     B -- "true" --> S["omit release fields, skipReleaseCheck true"]
     B -- "false" --> F["forward supplied release fields"]
     A -- "no" --> C{"--auto"}
@@ -143,6 +150,8 @@ flowchart TD
     C -- "no" --> Q["AskUserQuestion: set release level, or skip release"]
     Q -- "set release level" --> U["releaseLevel chosen, releaseSource user"]
     Q -- "skip release" --> K["skipReleaseCheck true"]
+    classDef new fill:#1f7a3a,stroke:#0b3d1c,color:#ffffff,stroke-width:2px
+    class O,N new
 ```
 
 - Auto mode: the skill stops with an error; standalone `/pr --auto` cannot decide release intent, and `pr_apply` rejects `releaseSource: "user"` under `autoMode`.
@@ -155,6 +164,7 @@ flowchart TD
 
 #### Scenario: Standalone auto run
 - **WHEN** `/pr --auto` runs with no `releaseLevel` supplied
+- **AND** `PR_CONTEXT.releaseIntentMode` is `"ask"`
 - **THEN** the skill stops with an error and advises running `/ship`
 - **AND** `pr_apply` is not called
 
@@ -378,3 +388,36 @@ When the invocation prompt holds a valid `Approved PR draft (publish unchanged):
 #### Scenario: Attribution line
 - **WHEN** the approved body holds an AI attribution line
 - **THEN** `pr_apply` still removes it
+
+### Requirement: Release intent off
+When `PR_CONTEXT.releaseIntentMode` is `"off"` (from `[pr] releaseIntent` via `pr_prepare`), the skill SHALL skip the release intent gate in interactive and `--auto` mode, ask no release question, show no `Release:` line, and call `pr_apply` with no release field and no `skipReleaseCheck`, even when release fields were supplied. `--auto` does not stop for missing release intent. This rule wins over the other release rules of this skill.
+
+#### Scenario: Auto run with release intent off
+- **WHEN** `/pr --auto` is invoked with no release intent
+- **AND** `[pr] releaseIntent` is `"off"`
+- **THEN** the skill does not stop for release intent
+
+#### Scenario: Supplied fields with release intent off
+- **WHEN** release fields were supplied at invocation
+- **AND** `PR_CONTEXT.releaseIntentMode` is `"off"`
+- **THEN** `pr_apply` receives no release fields and no `skipReleaseCheck`
+
+#### Scenario: Standalone auto run with release intent off
+- **WHEN** `/pr --auto` runs with no `releaseLevel` supplied
+- **AND** `PR_CONTEXT.releaseIntentMode` is `"off"`
+- **THEN** the skill does not stop
+- **AND** `pr_apply` is called with no release fields
+
+#### Scenario: Interactive run with release intent off
+- **WHEN** `/pr` runs with no `releaseLevel` supplied
+- **AND** `PR_CONTEXT.releaseIntentMode` is `"off"`
+- **THEN** the skill asks no release question
+
+#### Scenario: No release line with release intent off
+- **WHEN** `releaseLevel: "minor"` was passed at invocation
+- **AND** `PR_CONTEXT.releaseIntentMode` is `"off"`
+- **THEN** the approval step shows no `Release:` line
+
+#### Scenario: Release intent off call
+- **WHEN** `PR_CONTEXT.releaseIntentMode` is `"off"`
+- **THEN** `pr_apply` receives `title`, `body` and `autoMode` and no release field

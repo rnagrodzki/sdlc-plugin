@@ -40,7 +40,7 @@ The tool SHALL return the fields below and SHALL always return `ok: true` when i
 |---|---|
 | `ok` | Always `true` on a returned result. |
 | `needsMigration` | `true` when the config-migration check fails. See "Config-migration flag". |
-| `sections` | 19 section descriptors in canonical order. See "Section manifest". |
+| `sections` | 20 section descriptors in canonical order. See "Section manifest". |
 | `defaultBranch` | Detected default branch. Omitted when not detected. |
 | `remoteOwner` | Owner parsed from the `origin` remote URL. Omitted when not detected. |
 | `ciScriptDrift` | One entry per CI script managed by `scaffold_ci`. Always present; may be empty. |
@@ -72,7 +72,7 @@ The tool SHALL return the fields below and SHALL always return `ok: true` when i
 - **THEN** `userConfigPath` and `localValues` are omitted
 
 ### Requirement: Section manifest
-The tool SHALL return exactly 19 section descriptors, in this order: `version`, `ship`, `jira`, `review`, `received-review`, `commit`, `pr`, `github`, `pr-labels`, `review-dimensions`, `pr-template`, `plan-template`, `communication-style`, `plan-style`, `plan-tasks`, `plan-guardrails`, `execution-guardrails`, `openspec-block`, `automation`.
+The tool SHALL return exactly 20 section descriptors, in this order: `version`, `ship`, `jira`, `review`, `received-review`, `commit`, `pr`, `pr-release`, `github`, `pr-labels`, `review-dimensions`, `pr-template`, `plan-template`, `communication-style`, `plan-style`, `plan-tasks`, `plan-guardrails`, `execution-guardrails`, `openspec-block`, `automation`.
 
 Each `sections[]` row:
 
@@ -116,7 +116,7 @@ The `fields[]` entries SHALL hold no `details` key and no `effects` key. The das
 
 | `delegatedTo` | Section ids |
 |---|---|
-| (omitted) | `version`, `ship`, `jira`, `review`, `received-review`, `github`, `communication-style`, `plan-style`, `plan-tasks`, `automation` |
+| (omitted) | every section not listed in the rows below (11 sections, `pr-release` included) |
 | `inline-commit-builder` | `commit` |
 | `inline-pr-builder` | `pr` |
 | `setup-pr-labels` | `pr-labels` |
@@ -179,6 +179,18 @@ The `fields[]` entries SHALL hold no `details` key and no `effects` key. The das
 #### Scenario: No dashboard keys in the rows
 - **WHEN** the output is serialized
 - **THEN** no `fields[]` entry holds the key `details` or the key `effects`
+
+#### Scenario: Release intent section
+- **WHEN** the caller reads the `pr-release` row of `sections`
+- **THEN** it comes right after the `pr` row
+- **AND** `configFile` is `.sdlc-v2/config.toml` and `configPath` is `pr`
+- **AND** `consumedBy` is `["pr","ship"]` and it has no `delegatedTo`
+- **AND** it has one field `releaseIntent` with `type: "enum"`, `options` `["ask","off"]` and `default` `ask`
+
+#### Scenario: Explain the release intent option
+- **WHEN** the caller passes `{"explain":"pr-release.releaseIntent"}`
+- **THEN** `explanation.option` is `pr-release.releaseIntent`
+- **AND** `explanation.details` is non-empty
 
 ### Requirement: Config-migration flag
 The tool SHALL set `needsMigration: true` when `skipConfigCheck` is `false` and a JSON-era `.sdlc-v2/config.json` exists in the project root without `.sdlc-v2/config.toml`. In every other case it SHALL set `needsMigration: false`.
