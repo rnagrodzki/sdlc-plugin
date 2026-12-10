@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.6.5] - 2026-12-10
+
+### RC 1
+
+- Preplan topic files get an optional `## Contracts` section. Each proposal can state a contract (a code block, a table, a diagram) or the line "No contract" with a reason.
+- New format rule P12 checks the Contracts section. Its refusals give one suggestion for each cause.
+- `preplan_check` reports two new fields, `contractMissing` and `contractStale`. The hand-off to plan stops while a proposal has no contract answer.
+- The plan skill adds a rule that a task with a contract must keep the contract of the topic file.
+
+### RC 2
+
+- Add `[pr] releaseIntent = "ask" | "off"` setting in `.sdlc-v2/config.toml`
+- With "off", pr skips the release question and sends no release fields
+- pr_apply ignores release fields that a caller sends and names them in a warning
+- ship_prepare refuses a CLI --bump when the pr step runs and ignores a configured ship.bump with a warning
+- Setup gets a pr-release section; the dashboard setup form gets a matching section
+- ship and openspec-save skills follow the setting
+- Add guardrails and review-dimension rules for config values and shared config tables
+
 ## [0.6.4] - 2026-11-19
 
 ### RC 1
