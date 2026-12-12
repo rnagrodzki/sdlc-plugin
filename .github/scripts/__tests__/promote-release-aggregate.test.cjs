@@ -13,10 +13,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execSync } = require('node:child_process');
+const { execSync, execFileSync } = require('node:child_process');
 
 const {
-  findAllRCTags,
   readAllRCNotes,
   stripRCEntries,
   prependChangelogIfMissing,
@@ -69,30 +68,6 @@ fi
     process.env.PATH = originalPath;
   }
 }
-
-describe('findAllRCTags', () => {
-  test('returns sorted RC tags', () => {
-    const dir = mkTmpDir('promote-rctags-');
-    initGitRepo(dir);
-    execSync('git tag v0.0.1-rc2', { cwd: dir });
-    execSync('git tag v0.0.1-rc1', { cwd: dir });
-    execSync('git tag v0.0.1-rc10', { cwd: dir });
-    execSync('git tag v0.0.2-rc1', { cwd: dir }); // different base — must be excluded
-
-    assert.deepEqual(findAllRCTags(dir, 'v', '0.0.1'), [
-      'v0.0.1-rc1',
-      'v0.0.1-rc2',
-      'v0.0.1-rc10',
-    ]);
-  });
-
-  test('returns empty array when no RCs exist', () => {
-    const dir = mkTmpDir('promote-rctags-');
-    initGitRepo(dir);
-
-    assert.deepEqual(findAllRCTags(dir, 'v', '0.0.1'), []);
-  });
-});
 
 describe('readAllRCNotes', () => {
   test('aggregates notes from multiple RCs', () => {
@@ -327,6 +302,53 @@ describe('findActiveRCSeries', () => {
 
     const series = findActiveRCSeries(dir, 'v');
     assert.deepEqual(series, { baseVersion: '0.0.1', tags: ['v0.0.1-rc1'] });
+  });
+});
+
+describe('findActiveRCSeries - exact RC tags only', () => {
+  test('sorts by number: rc10 comes after rc2', () => {
+    const dir = mkTmpDir('promote-rcexact-');
+    initGitRepo(dir);
+    for (const t of ['v1.4.10-rc2', 'v1.4.10-rc10', 'v1.4.10-rc1']) execSync(`git tag ${t}`, { cwd: dir });
+
+    assert.deepEqual(findActiveRCSeries(dir, 'v'),
+      { baseVersion: '1.4.10', tags: ['v1.4.10-rc1', 'v1.4.10-rc2', 'v1.4.10-rc10'] });
+  });
+
+  test('ignores text after the number, a missing number and a different prefix', () => {
+    const dir = mkTmpDir('promote-rcexact-');
+    initGitRepo(dir);
+    for (const t of ['v1.3.0-rc2', 'v1.3.0-rc7-test', 'v1.3.0-rc2x', 'v1.3.0-rc', 'x1.3.0-rc9']) {
+      execSync(`git tag ${t}`, { cwd: dir });
+    }
+
+    assert.deepEqual(findActiveRCSeries(dir, 'v'), { baseVersion: '1.3.0', tags: ['v1.3.0-rc2'] });
+  });
+
+  test('returns null when only inexact RC tags exist', () => {
+    const dir = mkTmpDir('promote-rcexact-');
+    initGitRepo(dir);
+    for (const t of ['v1.4.10-rc2x', 'v1.4.10-rc']) execSync(`git tag ${t}`, { cwd: dir });
+
+    assert.equal(findActiveRCSeries(dir, 'v'), null);
+  });
+
+  test('two tags with one number keep git name order: rc1 is last', () => {
+    const dir = mkTmpDir('promote-rcexact-');
+    initGitRepo(dir);
+    for (const t of ['v1.4.10-rc1', 'v1.4.10-rc01']) execSync(`git tag ${t}`, { cwd: dir });
+
+    assert.deepEqual(findActiveRCSeries(dir, 'v').tags, ['v1.4.10-rc01', 'v1.4.10-rc1']);
+  });
+
+  test('a tag with command text is not an RC and nothing runs', () => {
+    const dir = mkTmpDir('promote-rcexact-');
+    initGitRepo(dir);
+    execSync('git tag v1.4.10-rc1', { cwd: dir });
+    execFileSync('git', ['tag', 'v1.4.10-rc2$(touch${IFS}PWNED)'], { cwd: dir });
+
+    assert.deepEqual(findActiveRCSeries(dir, 'v').tags, ['v1.4.10-rc1']);
+    assert.equal(fs.existsSync(path.join(dir, 'PWNED')), false);
   });
 });
 

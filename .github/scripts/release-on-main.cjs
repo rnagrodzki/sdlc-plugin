@@ -38,8 +38,8 @@
 
 'use strict';
 
-/** @version 10 — release-on-main script version. Bump when behavior changes. */
-const RELEASE_ON_MAIN_SCRIPT_VERSION = 10;
+/** @version 11 — release-on-main script version. Bump when behavior changes. */
+const RELEASE_ON_MAIN_SCRIPT_VERSION = 11;
 
 /** Max PRs fetched for release notes; hitting it means the notes may be incomplete. */
 const PR_NOTES_LIMIT = 1000;
@@ -50,22 +50,24 @@ const SAFE_REF = /^[A-Za-z0-9._\/-]+$/;
 const fs   = require('node:fs');
 const path = require('node:path');
 const os   = require('node:os');
-const { execSync } = require('node:child_process');
+const { execFileSync } = require('node:child_process');
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
-function exec(cmd, opts = {}) {
+// Every command runs as a program plus an argument list. No shell parses
+// the arguments, so a tag, branch, or path with shell syntax stays plain text.
+function exec(file, args, opts = {}) {
   try {
-    return execSync(cmd, { encoding: 'utf8', ...opts }).trim();
+    return execFileSync(file, args, { encoding: 'utf8', stdio: 'pipe', ...opts }).trim();
   } catch (_) {
     return null;
   }
 }
 
-function execOrThrow(cmd, opts = {}) {
-  return execSync(cmd, { encoding: 'utf8', stdio: 'pipe', ...opts }).trim();
+function execOrThrow(file, args, opts = {}) {
+  return execFileSync(file, args, { encoding: 'utf8', stdio: 'pipe', ...opts }).trim();
 }
 
 /**
@@ -122,13 +124,13 @@ function readPushAuthSecretName(repoRoot) {
  * Like execOrThrow, but for `git push` calls: rewrites a ruleset-rejected
  * push's error message to lead with the ruleset hint before rethrowing.
  */
-function execPushOrThrow(cmd, opts = {}) {
+function execPushOrThrow(file, args, opts = {}) {
   try {
-    return execOrThrow(cmd, opts);
+    return execOrThrow(file, args, opts);
   } catch (err) {
     const hint = classifyPushError(err.stderr, {
       secretName: readPushAuthSecretName(opts.cwd || process.cwd()),
-      tagPush: /refs\/tags\//.test(cmd),
+      tagPush: args.some((a) => /refs\/tags\//.test(a)),
     });
     if (hint) throw new Error(`${hint}\n\n${String(err.stderr).trim()}`);
     throw err;
@@ -290,14 +292,15 @@ function readVersionConfig(repoRoot) {
  * Returns null when no merged PR matches HEAD's SHA.
  */
 function findMergedPR(repoRoot) {
-  const headSha = exec('git rev-parse HEAD', { cwd: repoRoot });
+  const headSha = exec('git', ['rev-parse', 'HEAD'], { cwd: repoRoot });
   if (!headSha) {
     process.stderr.write('Could not determine HEAD SHA.\n');
     process.exit(1);
   }
 
   const raw = exec(
-    `gh pr list --state merged --search "${headSha}" --json number,body,labels --limit 1`,
+    'gh',
+    ['pr', 'list', '--state', 'merged', '--search', headSha, '--json', 'number,body,labels', '--limit', '1'],
     { cwd: repoRoot }
   );
   if (!raw) return null;
@@ -417,7 +420,7 @@ function readVersionFromFile(config, repoRoot) {
 }
 
 function highestSemverTag(repoRoot, tagPrefix) {
-  const out = exec('git tag --list --sort=-v:refname', { cwd: repoRoot });
+  const out = exec('git', ['tag', '--list', '--sort=-v:refname'], { cwd: repoRoot });
   if (!out) return null;
 
   for (const t of out.split('\n')) {
@@ -571,7 +574,7 @@ function changelogHeadingExists(repoRoot, changelogFile, version) {
  * null if no final tag exists.
  */
 function findLastFinalTag(repoRoot, tagPrefix) {
-  const out = exec('git tag --list --sort=-v:refname', { cwd: repoRoot });
+  const out = exec('git', ['tag', '--list', '--sort=-v:refname'], { cwd: repoRoot });
   if (out === null) {
     console.error('findLastFinalTag: git tag --list failed');
     return null;
@@ -606,13 +609,15 @@ function collectNotesSinceTag(repoRoot, tag) {
   if (!tag) return [];
 
   // Get the date of the tag
-  const tagDate = exec(`git log -1 --format=%cI "${tag}"`, { cwd: repoRoot });
+  const tagDate = exec('git', ['log', '-1', '--format=%cI', tag], { cwd: repoRoot });
   if (!tagDate) throw new Error(`collectNotesSinceTag: cannot read date of tag ${tag}`);
 
   // Find all merged PRs since this date
   const searchQuery = `merged:>=${tagDate}`;
   const out = exec(
-    `gh pr list --state merged --base main --search "${searchQuery}" --json number,title,body --limit ${PR_NOTES_LIMIT}`,
+    'gh',
+    ['pr', 'list', '--state', 'merged', '--base', 'main', '--search', searchQuery,
+     '--json', 'number,title,body', '--limit', String(PR_NOTES_LIMIT)],
     { cwd: repoRoot }
   );
   if (out === null) {
@@ -731,22 +736,21 @@ function aggregateNotesByCategory(notesList) {
  * the given title. Auto-merge is requested; non-fatal if unavailable.
  */
 function pushFilesViaPR(repoRoot, baseBranch, prBranch, prTitle) {
-  execPushOrThrow(`git push origin "HEAD:${prBranch}"`, { cwd: repoRoot });
+  execPushOrThrow('git', ['push', 'origin', `HEAD:${prBranch}`], { cwd: repoRoot });
 
   const body = `Auto-generated file updates for ${prTitle}.\n\nThis PR was created by the release workflow.`;
   withTmpFile(body, (tmpPath) => {
     execOrThrow(
-      `gh pr create --base "${baseBranch}" --head "${prBranch}" ` +
-      `--title "${prTitle}" ` +
-      `--body-file "${tmpPath}" ` +
-      `--label "no-release"`,
+      'gh',
+      ['pr', 'create', '--base', baseBranch, '--head', prBranch,
+       '--title', prTitle, '--body-file', tmpPath, '--label', 'no-release'],
       { cwd: repoRoot }
     );
   });
   console.log(`Release PR opened: ${prBranch} -> ${baseBranch}`);
 
   try {
-    execOrThrow(`gh pr merge "${prBranch}" --auto --squash --delete-branch`, { cwd: repoRoot });
+    execOrThrow('gh', ['pr', 'merge', prBranch, '--auto', '--squash', '--delete-branch'], { cwd: repoRoot });
     console.log('Auto-merge enabled for release PR.');
   } catch (_) {
     console.log('Auto-merge not available — release PR exists, merge manually.');
@@ -762,16 +766,19 @@ function pushFilesViaPR(repoRoot, baseBranch, prBranch, prTitle) {
  * Format: <prefix><base>-rc<N> (no dot), e.g. v1.3.0-rc1, v1.3.0-rc2.
  */
 function findNextRCNumber(repoRoot, tagPrefix, targetBase) {
-  const out = exec('git tag --list', { cwd: repoRoot });
+  const out = exec('git', ['tag', '--list'], { cwd: repoRoot });
   if (!out) return 1;
 
-  const needle = `${tagPrefix}${targetBase}-rc`;
+  // Strict form: only <prefix><base>-rc<digits> counts. A tag such as
+  // v1.3.0-rc7-test or v1.3.0-rc2$(cmd) is not an RC tag of this release.
+  const escapeRe = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const rcTag = new RegExp(`^${escapeRe(tagPrefix + targetBase)}-rc(\\d+)$`);
   let maxRC = 0;
   for (const t of out.split('\n')) {
-    if (!t.startsWith(needle)) continue;
-    const suffix = t.slice(needle.length);
-    const n = parseInt(suffix, 10);
-    if (!isNaN(n) && n > maxRC) maxRC = n;
+    const m = rcTag.exec(t.trim());
+    if (!m) continue;
+    const n = parseInt(m[1], 10);
+    if (n > maxRC) maxRC = n;
   }
   return maxRC + 1;
 }
@@ -785,19 +792,19 @@ function findNextRCNumber(repoRoot, tagPrefix, targetBase) {
  * Returns 'reachable' | 'unreachable' | 'missing'.
  */
 function checkTagState(tag, repoRoot) {
-  const tagCommit = exec(`git rev-parse "${tag}^{commit}" 2>/dev/null`, { cwd: repoRoot, shell: true });
+  const tagCommit = exec('git', ['rev-parse', '--verify', '--quiet', `${tag}^{commit}`], { cwd: repoRoot });
   if (!tagCommit) return 'missing';
 
   // Check if tag commit is an ancestor of (or equal to) HEAD.
   try {
-    execSync(`git merge-base --is-ancestor "${tagCommit}" HEAD`, { cwd: repoRoot, stdio: 'pipe' });
+    execFileSync('git', ['merge-base', '--is-ancestor', tagCommit, 'HEAD'], { cwd: repoRoot, stdio: 'pipe' });
     return 'reachable';
   } catch (_) {
     // Also check the reverse: HEAD is an ancestor of tag commit (re-run after
     // version-bump commit was made).
     try {
-      const headSha = execSync('git rev-parse HEAD', { cwd: repoRoot, encoding: 'utf8', stdio: 'pipe' }).trim();
-      execSync(`git merge-base --is-ancestor "${headSha}" "${tagCommit}"`, { cwd: repoRoot, stdio: 'pipe' });
+      const headSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot, encoding: 'utf8', stdio: 'pipe' }).trim();
+      execFileSync('git', ['merge-base', '--is-ancestor', headSha, tagCommit], { cwd: repoRoot, stdio: 'pipe' });
       return 'reachable';
     } catch (_) {
       return 'unreachable';
@@ -823,7 +830,8 @@ function resolveTagTarget(bumpCommitSHA, branch, version, mergeSha, repoRoot) {
 
   // Look for a chore(release) commit already on origin.
   const grepSha = exec(
-    `git log "origin/${branch}" --grep="chore(release): ${version}" --format=%H -1`,
+    'git',
+    ['log', `origin/${branch}`, `--grep=chore(release): ${version}`, '--format=%H', '-1'],
     { cwd: repoRoot }
   );
   if (grepSha) return grepSha;
@@ -865,7 +873,8 @@ function runRelease({ repoRoot, config, newVersion, newTag, isRCRelease, notes, 
   let releaseCommitSHA = null;
   if (!isRCRelease) {
     releaseCommitSHA = exec(
-      `git log "origin/${branch}" --grep="chore(release): ${newVersion}" --format=%H -1`,
+      'git',
+      ['log', `origin/${branch}`, `--grep=chore(release): ${newVersion}`, '--format=%H', '-1'],
       { cwd: repoRoot }
     );
     if (releaseCommitSHA) {
@@ -892,7 +901,7 @@ function runRelease({ repoRoot, config, newVersion, newTag, isRCRelease, notes, 
       // Version file — write unconditionally; git detects no-op via staging.
       if (pathStatus.versionFile === 'pending') {
         writeVersionToFile(config, repoRoot, newVersion);
-        execOrThrow(`git add "${config.versionFile.path}"`, { cwd: repoRoot });
+        execOrThrow('git', ['add', '--', config.versionFile.path], { cwd: repoRoot });
         console.log(`Version file updated: ${config.versionFile.path} -> ${newVersion}`);
         pathStatus.versionFile = 'ok';
       }
@@ -905,7 +914,7 @@ function runRelease({ repoRoot, config, newVersion, newTag, isRCRelease, notes, 
           pathStatus.changelog = 'skipped';
         } else {
           prependChangelog(repoRoot, changelogFile, newVersion, notes);
-          execOrThrow(`git add "${changelogFile}"`, { cwd: repoRoot });
+          execOrThrow('git', ['add', '--', changelogFile], { cwd: repoRoot });
           console.log(`Changelog updated: ${changelogFile}`);
           pathStatus.changelog = 'ok';
         }
@@ -914,7 +923,7 @@ function runRelease({ repoRoot, config, newVersion, newTag, isRCRelease, notes, 
       // Commit and push if there are staged changes.
       let hasStagedChanges;
       try {
-        execSync('git diff --cached --quiet', { cwd: repoRoot, stdio: 'pipe' });
+        execFileSync('git', ['diff', '--cached', '--quiet'], { cwd: repoRoot, stdio: 'pipe' });
         hasStagedChanges = false;
       } catch (err) {
         if (err.status === 1) {
@@ -927,10 +936,10 @@ function runRelease({ repoRoot, config, newVersion, newTag, isRCRelease, notes, 
       if (hasStagedChanges) {
         const commitMsg = `chore(release): ${newVersion}`;
         withTmpFile(commitMsg, (tmpPath) => {
-          execOrThrow(`git commit -F "${tmpPath}"`, { cwd: repoRoot });
+          execOrThrow('git', ['commit', '-F', tmpPath], { cwd: repoRoot });
         });
-        execPushOrThrow(`git push origin "HEAD:${branch}"`, { cwd: repoRoot });
-        bumpCommitSHA = exec('git rev-parse HEAD', { cwd: repoRoot });
+        execPushOrThrow('git', ['push', 'origin', `HEAD:${branch}`], { cwd: repoRoot });
+        bumpCommitSHA = exec('git', ['rev-parse', 'HEAD'], { cwd: repoRoot });
         console.log(`Committed and pushed release commit to ${branch}.`);
       } else {
         console.log('No staged changes after file writes — files already at target.');
@@ -952,7 +961,7 @@ function runRelease({ repoRoot, config, newVersion, newTag, isRCRelease, notes, 
       // Version file
       if (pathStatus.versionFile === 'pending') {
         writeVersionToFile(config, repoRoot, newVersion);
-        execOrThrow(`git add "${config.versionFile.path}"`, { cwd: repoRoot });
+        execOrThrow('git', ['add', '--', config.versionFile.path], { cwd: repoRoot });
         console.log(`Version file updated: ${config.versionFile.path} -> ${newVersion}`);
         pathStatus.versionFile = 'ok';
         anyFileWritten = true;
@@ -966,7 +975,7 @@ function runRelease({ repoRoot, config, newVersion, newTag, isRCRelease, notes, 
           pathStatus.changelog = 'skipped';
         } else {
           prependChangelog(repoRoot, changelogFile, newVersion, notes);
-          execOrThrow(`git add "${changelogFile}"`, { cwd: repoRoot });
+          execOrThrow('git', ['add', '--', changelogFile], { cwd: repoRoot });
           console.log(`Changelog updated: ${changelogFile}`);
           pathStatus.changelog = 'ok';
           anyFileWritten = true;
@@ -977,7 +986,7 @@ function runRelease({ repoRoot, config, newVersion, newTag, isRCRelease, notes, 
       if (anyFileWritten) {
         const commitMsg = `chore(release): ${newVersion}`;
         withTmpFile(commitMsg, (tmpPath) => {
-          execOrThrow(`git commit -F "${tmpPath}"`, { cwd: repoRoot });
+          execOrThrow('git', ['commit', '-F', tmpPath], { cwd: repoRoot });
         });
         console.log('Local commit created for PR delivery.');
       }
@@ -1007,16 +1016,17 @@ function runRelease({ repoRoot, config, newVersion, newTag, isRCRelease, notes, 
         const tagTarget = resolveTagTarget(bumpCommitSHA, branch, newVersion, mergeSha, repoRoot);
         const tagMessage = notes || `Release ${newTag}`;
         withTmpFile(tagMessage, (tmpPath) => {
-          execOrThrow(`git tag -a "${newTag}" -F "${tmpPath}" "${tagTarget}"`, { cwd: repoRoot });
+          execOrThrow('git', ['tag', '-a', newTag, '-F', tmpPath, tagTarget], { cwd: repoRoot });
         });
-        execPushOrThrow(`git push origin "refs/tags/${newTag}"`, { cwd: repoRoot });
+        execPushOrThrow('git', ['push', 'origin', `refs/tags/${newTag}`], { cwd: repoRoot });
         console.log(`Tag ${newTag} created at ${tagTarget.slice(0, 8)} and pushed.`);
 
         if (!isRCRelease) {
           // Create GitHub Release only for final releases.
           withTmpFile(notes || `Release ${newTag}`, (tmpPath) => {
             execOrThrow(
-              `gh release create "${newTag}" --title "${newTag}" --notes-file "${tmpPath}"`,
+              'gh',
+              ['release', 'create', newTag, '--title', newTag, '--notes-file', tmpPath],
               { cwd: repoRoot }
             );
           });
@@ -1136,7 +1146,7 @@ function main() {
   const bumped = bumpSemver(currentVersion, level);
 
   // Capture merge SHA before any local commits change HEAD.
-  const mergeSha = exec('git rev-parse HEAD', { cwd: repoRoot });
+  const mergeSha = exec('git', ['rev-parse', 'HEAD'], { cwd: repoRoot });
 
   // RC: compute RC-specific version and tag.
   let newVersion, newTag;
@@ -1189,6 +1199,7 @@ module.exports = {
   changelogHeadingExists,
   findLastFinalTag,
   collectNotesSinceTag,
+  findNextRCNumber,
   aggregateNotesByCategory,
   classifyPushError,
   rulesetPushHint,

@@ -36,20 +36,25 @@
 
 'use strict';
 
-/** @version 4 — verify-release-intent script version. Bump when behavior changes. */
-const VERIFY_RELEASE_INTENT_SCRIPT_VERSION = 4;
+/** @version 5 — verify-release-intent script version. Bump when behavior changes. */
+const VERIFY_RELEASE_INTENT_SCRIPT_VERSION = 5;
 
 const fs   = require('node:fs');
 const path = require('node:path');
-const { execSync } = require('node:child_process');
+const { execFileSync } = require('node:child_process');
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
-function exec(cmd, opts = {}) {
+/**
+ * Run a program with an argument list and no shell, so a tag name, a tag
+ * prefix or a path is never read as command text. Returns trimmed stdout,
+ * or null when the program fails.
+ */
+function exec(file, args, opts = {}) {
   try {
-    return execSync(cmd, { encoding: 'utf8', ...opts }).trim();
+    return execFileSync(file, args, { encoding: 'utf8', ...opts }).trim();
   } catch (_) {
     return null;
   }
@@ -286,7 +291,7 @@ function readVersionFromFile(config, repoRoot) {
 }
 
 function highestSemverTag(repoRoot, tagPrefix) {
-  const out = exec('git tag --list --sort=-v:refname', { cwd: repoRoot });
+  const out = exec('git', ['tag', '--list', '--sort=-v:refname'], { cwd: repoRoot });
   if (!out) return null;
 
   for (const t of out.split('\n')) {
@@ -326,9 +331,11 @@ function bumpSemver(version, level) {
 /**
  * Find the next RC number for a given base version by scanning existing
  * tags. Format: <prefix><base>-rc<N> (no dot), e.g. v1.3.0-rc1, v1.3.0-rc2.
+ * Only an exact tag counts: the text after "-rc" must be digits only, so
+ * v1.3.0-rc7-test and v1.3.0-rc are ignored.
  */
 function findNextRCNumber(repoRoot, tagPrefix, targetBase) {
-  const out = exec('git tag --list', { cwd: repoRoot });
+  const out = exec('git', ['tag', '--list'], { cwd: repoRoot });
   if (!out) return 1;
 
   const needle = `${tagPrefix}${targetBase}-rc`;
@@ -336,8 +343,9 @@ function findNextRCNumber(repoRoot, tagPrefix, targetBase) {
   for (const t of out.split('\n')) {
     if (!t.startsWith(needle)) continue;
     const suffix = t.slice(needle.length);
+    if (!/^\d+$/.test(suffix)) continue;
     const n = parseInt(suffix, 10);
-    if (!isNaN(n) && n > maxRC) maxRC = n;
+    if (n > maxRC) maxRC = n;
   }
   return maxRC + 1;
 }
@@ -346,13 +354,15 @@ function findNextRCNumber(repoRoot, tagPrefix, targetBase) {
  * Exact tag-existence check (mirrors gitx.TagExists's
  * `git rev-parse --verify refs/tags/<name>`), not a glob-matching
  * `git tag --list <pattern>` which could partial-match unrelated tags.
- * Stderr is redirected to /dev/null because "tag not found" is the
- * expected, common-case result (the target version usually isn't
- * released yet) — without this, every passing run would print a spurious
- * "fatal: ..." line to the CI log.
+ * Stderr is ignored because "tag not found" is the expected, common-case
+ * result (the target version usually isn't released yet) — without this,
+ * every passing run would print a spurious "fatal: ..." line to the CI log.
  */
 function tagExists(repoRoot, tag) {
-  return exec(`git rev-parse --verify "refs/tags/${tag}" 2>/dev/null`, { cwd: repoRoot }) !== null;
+  return exec('git', ['rev-parse', '--verify', `refs/tags/${tag}`], {
+    cwd: repoRoot,
+    stdio: ['ignore', 'pipe', 'ignore'],
+  }) !== null;
 }
 
 // ---------------------------------------------------------------------------
@@ -382,7 +392,7 @@ function main() {
   }
 
   // Step 1: Read PR labels.
-  const labelsRaw = exec(`gh pr view ${prNumber} --json labels`, { cwd: repoRoot });
+  const labelsRaw = exec('gh', ['pr', 'view', String(prNumber), '--json', 'labels'], { cwd: repoRoot });
   if (labelsRaw === null) {
     process.stderr.write(`Could not read labels for PR #${prNumber} via gh pr view.\n`);
     process.exit(1);
@@ -406,7 +416,7 @@ function main() {
   console.log(`PR #${prNumber} carries label: ${releaseLabel.label}`);
 
   // Step 3: Read PR body.
-  const bodyRaw = exec(`gh pr view ${prNumber} --json body`, { cwd: repoRoot });
+  const bodyRaw = exec('gh', ['pr', 'view', String(prNumber), '--json', 'body'], { cwd: repoRoot });
   if (bodyRaw === null) {
     process.stderr.write(`Could not read body for PR #${prNumber} via gh pr view.\n`);
     process.exit(1);
@@ -494,7 +504,7 @@ function main() {
   // isRCRelease mirrors release-on-main.cjs's own derivation exactly
   // (label OR marker) so the target tag predicted here matches what
   // release-on-main.cjs will actually compute post-merge.
-  exec('git fetch --tags --force', { cwd: repoRoot });
+  exec('git', ['fetch', '--tags', '--force'], { cwd: repoRoot });
 
   const isRCRelease = releaseLabel.isRC || hasPreReleaseMarker(body);
   let targetVersion = bumped;
@@ -517,11 +527,13 @@ function main() {
   reportAndExit();
 }
 
-try {
-  main();
-} catch (err) {
-  process.stderr.write(`Unexpected error in verify-release-intent.cjs: ${err.message}\n${err.stack}\n`);
-  process.exit(1);
-}
+module.exports = { VERIFY_RELEASE_INTENT_SCRIPT_VERSION, findNextRCNumber, tagExists };
 
-module.exports = { VERIFY_RELEASE_INTENT_SCRIPT_VERSION };
+if (require.main === module) {
+  try {
+    main();
+  } catch (err) {
+    process.stderr.write(`Unexpected error in verify-release-intent.cjs: ${err.message}\n${err.stack}\n`);
+    process.exit(1);
+  }
+}

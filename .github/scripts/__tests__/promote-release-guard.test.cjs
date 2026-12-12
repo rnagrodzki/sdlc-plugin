@@ -6,6 +6,8 @@
  *   - RELEASE_BRANCH / GITHUB_REF_NAME branch check and SAFE_REF allowlist.
  *   - Release workflow dispatch only when .github/workflows/release.yml exists.
  *   - LEVEL env as the level source, with the argv fallback.
+ *   - Only exact RC tags (<prefix>X.Y.Z-rc<digits>) count, and a tag name is
+ *     never read as command text (no shell).
  *
  * End-to-end cases run the real script in a temp clone of a real bare
  * remote. git is real; `gh` is a fake executable prepended to PATH that
@@ -18,7 +20,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execSync, spawnSync } = require('node:child_process');
+const { execSync, execFileSync, spawnSync } = require('node:child_process');
 
 const { resolvePromotionTarget, SAFE_REF } = require('../promote-release.cjs');
 
@@ -48,7 +50,7 @@ exit 0
  * v1.4.10-rc1 (both pushed). withReleaseYml adds a committed
  * .github/workflows/release.yml.
  */
-function setup({ withReleaseYml = false } = {}) {
+function setup({ withReleaseYml = false, prefix = 'v' } = {}) {
   const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promote-guard-'));
   const bareDir = path.join(baseDir, 'origin.git');
   const repoDir = path.join(baseDir, 'work');
@@ -63,7 +65,7 @@ function setup({ withReleaseYml = false } = {}) {
 
   fs.mkdirSync(path.join(repoDir, '.sdlc-v2'));
   fs.writeFileSync(path.join(repoDir, '.sdlc-v2', 'config.toml'),
-    '[version]\nmethod = "push"\n\n[version.tag]\nprefix = "v"\n\n' +
+    `[version]\nmethod = "push"\n\n[version.tag]\nprefix = "${prefix}"\n\n` +
     '[version.versionFile]\nenabled = true\npath = "package.json"\nfileType = "package.json"\n', 'utf8');
   fs.writeFileSync(path.join(repoDir, 'package.json'), '{\n  "version": "1.4.9"\n}\n', 'utf8');
   if (withReleaseYml) {
@@ -72,11 +74,11 @@ function setup({ withReleaseYml = false } = {}) {
   }
   git('add .', repoDir);
   git('commit -q -m "initial"', repoDir);
-  git('tag -a v1.4.9 -m "v1.4.9"', repoDir);
+  execFileSync('git', ['tag', '-a', `${prefix}1.4.9`, '-m', `${prefix}1.4.9`], { cwd: repoDir });
   fs.writeFileSync(path.join(repoDir, 'feature.txt'), 'x', 'utf8');
   git('add feature.txt', repoDir);
   git('commit -q -m "fix: x"', repoDir);
-  git('tag -a v1.4.10-rc1 -m "rc notes"', repoDir);
+  execFileSync('git', ['tag', '-a', `${prefix}1.4.10-rc1`, '-m', 'rc notes'], { cwd: repoDir });
   git('push -q origin main --tags', repoDir);
 
   const rcSha = git('rev-parse HEAD', repoDir);
@@ -105,7 +107,7 @@ function runPromote(ctx, args, extraEnv = {}) {
 
 function remoteRef(bareDir, ref) {
   try {
-    return git(`rev-parse --verify -q "${ref}^{commit}"`, bareDir);
+    return execFileSync('git', ['rev-parse', '--verify', '-q', `${ref}^{commit}`], { cwd: bareDir, encoding: 'utf8' }).trim();
   } catch (_) {
     return null;
   }
@@ -281,5 +283,105 @@ describe('promote-release — level source', () => {
     const r = runPromote(ctx, []);
     assert.equal(r.status, 1);
     assert.match(r.stderr, /Usage: node promote-release\.cjs <level>/);
+  });
+});
+
+/** Commit a new file on main, push main, create + push annotated tag `tag`; return the SHA. */
+function addRcTag(ctx, tag, message) {
+  const file = `f-${tag.replace(/[^A-Za-z0-9]/g, '_')}.txt`;
+  fs.writeFileSync(path.join(ctx.repoDir, file), tag, 'utf8');
+  git(`add "${file}"`, ctx.repoDir);
+  git(`commit -q -m "feat: ${file}"`, ctx.repoDir);
+  execFileSync('git', ['tag', '-a', tag, '-m', message], { cwd: ctx.repoDir });
+  git('push -q origin main', ctx.repoDir);
+  execFileSync('git', ['push', '-q', 'origin', `refs/tags/${tag}`], { cwd: ctx.repoDir });
+  return git('rev-parse HEAD', ctx.repoDir);
+}
+
+function tagMessage(bareDir, tag) {
+  return execFileSync('git', ['tag', '-l', '--format=%(contents)', tag], { cwd: bareDir, encoding: 'utf8' });
+}
+
+describe('promote-release - exact RC tags and no shell', () => {
+  test('text after the RC number is ignored: final tag at rc2, notes without rc7-test', () => {
+    const ctx = setup();
+    const rc2Sha = addRcTag(ctx, 'v1.4.10-rc2', 'notes of rc2');
+    addRcTag(ctx, 'v1.4.10-rc7-test', 'SECRET-RC7-NOTES');
+    const r = runPromote(ctx, ['patch']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(remoteRef(ctx.bareDir, 'refs/tags/v1.4.10'), rc2Sha);
+    const msg = tagMessage(ctx.bareDir, 'v1.4.10');
+    assert.match(msg, /notes of rc2/);
+    assert.doesNotMatch(msg, /SECRET-RC7-NOTES|rc7-test/);
+  });
+
+  test('two-digit RC numbers: rc10 is later than rc2', () => {
+    const ctx = setup();
+    addRcTag(ctx, 'v1.4.10-rc2', 'notes of rc2');
+    const rc10Sha = addRcTag(ctx, 'v1.4.10-rc10', 'notes of rc10');
+    const r = runPromote(ctx, ['patch']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(remoteRef(ctx.bareDir, 'refs/tags/v1.4.10'), rc10Sha);
+  });
+
+  test('command text in an RC tag name never runs', () => {
+    const ctx = setup();
+    addRcTag(ctx, 'v1.4.10-rc2$(touch${IFS}PWNED)', 'notes of the odd tag');
+    const r = runPromote(ctx, ['patch']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(remoteRef(ctx.bareDir, 'refs/tags/v1.4.10'), ctx.rcSha);
+    assert.equal(fs.existsSync(path.join(ctx.repoDir, 'PWNED')), false);
+    assert.equal(fs.existsSync(path.join(ctx.baseDir, 'PWNED')), false);
+  });
+
+  test('command text in a configured path never runs', () => {
+    const ctx = setup();
+    const odd = 'p$(touch PWNED).json';
+    fs.writeFileSync(path.join(ctx.repoDir, '.sdlc-v2', 'config.toml'),
+      '[version]\nmethod = "push"\n\n[version.tag]\nprefix = "v"\n\n' +
+      `[version.versionFile]\nenabled = true\npath = "${odd}"\nfileType = "package.json"\n`, 'utf8');
+    fs.writeFileSync(path.join(ctx.repoDir, odd), '{\n  "version": "1.4.9"\n}\n', 'utf8');
+    const r = runPromote(ctx, ['patch']);
+    assert.equal(r.status, 0, r.stderr);
+    const pushed = execFileSync('git', ['show', `main:${odd}`], { cwd: ctx.bareDir, encoding: 'utf8' });
+    assert.match(pushed, /"version":\s*"1\.4\.10"/);
+    assert.equal(fs.existsSync(path.join(ctx.repoDir, 'PWNED')), false);
+  });
+
+  test('command text in the tag prefix never runs', () => {
+    const prefix = 'v$(touch${IFS}PWNED)';
+    const ctx = setup({ prefix });
+    const r = runPromote(ctx, ['patch']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(remoteRef(ctx.bareDir, `refs/tags/${prefix}1.4.10`), ctx.rcSha);
+    assert.equal(fs.existsSync(path.join(ctx.repoDir, 'PWNED')), false);
+    assert.equal(fs.existsSync(path.join(ctx.baseDir, 'PWNED')), false);
+  });
+
+  test('rc1 and rc01 on two commits: the final tag is at the rc1 commit', () => {
+    const ctx = setup();
+    git('tag -d v1.4.10-rc1', ctx.repoDir);
+    git('push -q origin :refs/tags/v1.4.10-rc1', ctx.repoDir);
+    const rc01Sha = addRcTag(ctx, 'v1.4.10-rc01', 'notes of rc01');
+    const rc1Sha = addRcTag(ctx, 'v1.4.10-rc1', 'notes of rc1');
+    assert.notEqual(rc01Sha, rc1Sha);
+    const r = runPromote(ctx, ['patch']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(remoteRef(ctx.bareDir, 'refs/tags/v1.4.10'), rc1Sha);
+  });
+
+  test('only inexact RC tags: exit 1 with "No RC tags found", no tag pushed', () => {
+    const ctx = setup();
+    git('tag -d v1.4.10-rc1', ctx.repoDir);
+    git('push -q origin :refs/tags/v1.4.10-rc1', ctx.repoDir);
+    addRcTag(ctx, 'v1.4.10-rc2x', 'x');
+    addRcTag(ctx, 'v1.4.10-rc', 'y');
+    const mainBefore = remoteRef(ctx.bareDir, 'refs/heads/main');
+    const r = runPromote(ctx, ['patch']);
+    assert.equal(r.status, 1, r.stdout);
+    assert.match(r.stderr, /No RC tags found/);
+    assert.equal(remoteRef(ctx.bareDir, 'refs/tags/v1.4.10'), null);
+    assert.equal(remoteRef(ctx.bareDir, 'refs/heads/main'), mainBefore);
+    assert.equal(r.ghLog, '');
   });
 });
