@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -130,5 +131,57 @@ func TestPayloads_ContainsExpectedFiles(t *testing.T) {
 
 	if len(payloads) != len(expectedFiles) {
 		t.Errorf("Payloads() returned %d entries, expected %d", len(payloads), len(expectedFiles))
+	}
+}
+
+var templateCommand = regexp.MustCompile("exec(Sync|OrThrow)?\\(\\s*`")
+
+// cjsShellProblem returns why a payload script can pass untrusted text to a
+// shell, or "" when it cannot.
+func cjsShellProblem(name, content string) string {
+	switch name {
+	case "release-on-main.cjs", "promote-release.cjs", "verify-release-intent.cjs":
+		for _, banned := range []string{"execSync(", "shell:"} {
+			if strings.Contains(content, banned) {
+				return fmt.Sprintf("contains %q; use execFileSync with an argument array", banned)
+			}
+		}
+	case "check-changelog.cjs": // uses a shell, but only with fixed command text
+		if templateCommand.MatchString(content) {
+			return "builds a command from a template string; use execFileSync with an argument array"
+		}
+	default:
+		return "not classified; add it to cjsShellProblem"
+	}
+	return ""
+}
+
+func TestPayloads_CJSNoShell(t *testing.T) {
+	for name, data := range Payloads() {
+		if !strings.HasSuffix(name, ".cjs") {
+			continue
+		}
+		if p := cjsShellProblem(name, string(data)); p != "" {
+			t.Errorf("%s: %s", name, p)
+		}
+	}
+}
+
+func TestCJSShellProblem(t *testing.T) {
+	tests := []struct{ name, script, content, want string }{
+		{"argument list", "promote-release.cjs", "execFileSync('git', ['tag', t])", ""},
+		{"execSync", "promote-release.cjs", "execSync('git tag')", "execSync("},
+		{"shell option", "verify-release-intent.cjs", "execFileSync('git', [], { shell: true })", "shell:"},
+		{"fixed text", "check-changelog.cjs", "exec('git tag --list')", ""},
+		{"template text", "check-changelog.cjs", "exec(`git show ${tag}`)", "template string"},
+		{"new script", "other.cjs", "", "not classified"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := cjsShellProblem(tt.script, tt.content)
+			if (tt.want == "") != (got == "") || !strings.Contains(got, tt.want) {
+				t.Errorf("cjsShellProblem() = %q, want text %q", got, tt.want)
+			}
+		})
 	}
 }
