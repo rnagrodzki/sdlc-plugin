@@ -27,6 +27,7 @@ A run of `/sdlc:preplan auth flow` on a new topic goes like this:
   fields, config keys and message fields.
 - Before each question, the skill restates the facts that you need to answer.
 - Each question has a "done" option and a "cancel" option.
+- The skill shows a card of the topic when the dialogue starts and after each guardrail check. A card error prints one warning line, and the dialogue continues.
 - After each answer, the skill sends each changed section to the tool, then
   asks the next question.
 - The skill asks for the sections in this order:
@@ -106,7 +107,7 @@ The guardrail check also prunes `Contracts` (see
 - After the topic file exists, the skill sets the status `paused` and ends
   when you cancel, when the tool refuses the write of one answer, or of
   one guardrail check, three times, or when a tool call fails after the
-  first question. Run `/sdlc:preplan <topic>` to continue.
+  first question. It then shows the end card with the status `paused`. Run `/sdlc:preplan <topic>` to continue.
 - If the `paused` write itself fails, the skill prints the error and the
   status stays as it was.
 
@@ -149,7 +150,7 @@ When the file is complete, or you chose to go to the handoff, the status
 becomes `ready for plan`. If the `ready for plan` write fails, the skill
 prints the error and tries to set `paused`. Then it ends and asks no handoff
 question. Run `/sdlc:preplan <topic>` again after the fix. When the write
-succeeds, the skill asks you to choose:
+succeeds, the skill shows the end card and asks you to choose:
 
 - **Start plan now:** the skill runs `/sdlc:plan` in the same session. The
   plan skill reads the topic file as its requirements file. If other topic

@@ -50,6 +50,20 @@ What happens:
 | Asks the user | One question at a time, for the topic when it is absent and then for each gap in the topic file. |
 | Resume | Run `/sdlc:preplan <topic>` again. The topic file is the only state, so the skill continues from it. |
 
+### Topic card
+
+The chat shows a status card of the topic. A client that shows no cards prints the same data as text.
+
+| Moment | Card |
+|---|---|
+| The dialogue starts | start card |
+| A guardrail check ends | snapshot card |
+| The topic is ready or paused | end card |
+
+A card error prints one warning line. The dialogue continues. See [the card tool](../dashboard.md#the-dashboard_card-tool).
+
+No card shows when the skill ends before the dialogue starts. The skill prints one line that says so.
+
 ## More examples
 
 ### Start without a topic

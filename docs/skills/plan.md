@@ -54,6 +54,23 @@ A small change (2-3 files) gets a lightweight plan: no exploration and no review
 | Asks the user | When no requirements are given, at the OpenSpec gate check, at a scope split, when the plan is shown, and at the end. With `--auto`, a `CRITICAL` Gate A verdict still blocks, and the per-finding questions at the review-loop limit still ask. |
 | Resume | No resume flag. After a context compaction the skill reloads the run from its saved checkpoint and continues at the saved step. |
 
+### Run card
+
+The chat shows a status card of the run. A client that shows no cards prints the same data as text.
+
+| Moment | Card |
+|---|---|
+| The run starts | start card |
+| The draft is ready | snapshot card |
+| A review round ends | snapshot card |
+| The plan is ready, you stop it, or an error ends it after the start card | end card |
+
+The end card shows `Not finished` when the run ends with an error: you choose to fix the request after the first check, the request splits into several plans, the OpenSpec files fail, a resume fails, or another error stops the run.
+
+No end card shows when the run ends before the start card. The skill prints one line that says so. If the run state is gone and a new plan starts, the old run gets no end card, and the new run gets its own cards. After you reject the plan with feedback, the card does not change.
+
+A card error prints one warning line. The plan continues. See [the card tool](../dashboard.md#the-dashboard_card-tool).
+
 ## More examples
 
 **Describe the change in the chat**
