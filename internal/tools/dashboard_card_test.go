@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"syscall"
 	"testing"
@@ -25,10 +26,10 @@ import (
 const cardShipID = "ship-feat-x-20261116T175538Z"
 
 // cardBadRunIDSuggestion is the Suggestion of the bad runId error.
-const cardBadRunIDSuggestion = "Pass the state file name of a ship or execute run without .json, for example ship-feat-x-20261116T175538Z."
+const cardBadRunIDSuggestion = "Pass the state file name of a ship, execute or plan run without .json, for example plan-feat-x-20261212T091500Z."
 
 // cardNotFoundSuggestion is the Suggestion of the run-not-found DomainError.
-const cardNotFoundSuggestion = "Use the stateFile of ship_prepare or the filePath of execute_state init, without .json."
+const cardNotFoundSuggestion = "Use the stateFile of ship_prepare or the filePath of execute_state init, without .json, or the runId of plan_prepare."
 
 // cardRepo creates a git repo in a temp folder, makes it the current folder,
 // and returns its path with symlinks resolved.
@@ -161,7 +162,7 @@ func cardErrText(code, msg, suggestion string) string {
 
 // cardBadRunIDMsg is the Msg of the bad runId error for runID and n.
 func cardBadRunIDMsg(runID string, n int) string {
-	return fmt.Sprintf("runId %s is not a ship or execute run name: ship- or execute-, then 1 to %d characters of A-Z a-z 0-9 . _ - (got %d characters after the prefix)", runID, t3.MaxRunSlugLen, n)
+	return fmt.Sprintf("runId %s is not a ship, execute or plan run name: ship-, execute- or plan-, then 1 to %d characters of A-Z a-z 0-9 . _ - (got %d characters after the prefix)", runID, t3.MaxRunSlugLen, n)
 }
 
 // cardShipText is the text block of the cardShipState run for a client with
@@ -278,11 +279,11 @@ func TestDashboardCard_ErrorTable(t *testing.T) {
 		want    func(root string) string
 	}{
 		{
-			name:    "bad runId: plan- prefix",
-			runID:   "plan-feat-x-20261116T175538Z",
+			name:    "bad runId: plan- prefix, one character too many",
+			runID:   "plan-" + strings.Repeat("a", t3.MaxRunSlugLen+1),
 			isError: true,
 			want: func(string) string {
-				return cardErrText("domain", cardBadRunIDMsg("plan-feat-x-20261116T175538Z", 23), cardBadRunIDSuggestion)
+				return cardErrText("domain", cardBadRunIDMsg("plan-"+strings.Repeat("a", t3.MaxRunSlugLen+1), t3.MaxRunSlugLen+1), cardBadRunIDSuggestion)
 			},
 		},
 		{
@@ -407,12 +408,12 @@ func TestDashboardCard_ErrorTable(t *testing.T) {
 func TestDashboardCard_ErrorClassAndCause(t *testing.T) {
 	t.Run("bad runId is a DomainError with no cause", func(t *testing.T) {
 		dashboardCardStubServer(t, "", false)
-		_, err := dashboardCard(t.TempDir(), "", false, DashboardCardIn{RunID: "plan-x"})
+		_, err := dashboardCard(t.TempDir(), "", false, DashboardCardIn{RunID: "commit-x"})
 		var de *mcpserver.DomainError
 		if !errors.As(err, &de) {
 			t.Fatalf("err = %T %v, want *DomainError", err, err)
 		}
-		if de.Msg != cardBadRunIDMsg("plan-x", 1) || de.Suggestion != cardBadRunIDSuggestion || de.Cause != nil {
+		if de.Msg != cardBadRunIDMsg("commit-x", 8) || de.Suggestion != cardBadRunIDSuggestion || de.Cause != nil {
 			t.Errorf("got %+v", de)
 		}
 	})
@@ -1401,9 +1402,10 @@ func cardTree(t *testing.T, root string) map[string]string {
 	return tree
 }
 
-// TestDashboardCard_WritesNoFile calls the registered tool for a ship run and
-// for an execute run whose wave names a progress folder, and asserts that no
-// file under the repo was added, removed or changed.
+// TestDashboardCard_WritesNoFile calls the registered tool for a ship run, for
+// an execute run whose wave names a progress folder, and for a plan run with an
+// evidence folder, and asserts that no file under the repo was added, removed
+// or changed.
 func TestDashboardCard_WritesNoFile(t *testing.T) {
 	root := cardRepo(t)
 	t.Setenv(t3.EnvThreadID, "thread-a")
@@ -1419,9 +1421,15 @@ func TestDashboardCard_WritesNoFile(t *testing.T) {
 		t.Fatalf("MkdirAll: %v", err)
 	}
 	writeFile(t, filepath.Join(progress, "1.json"), "{}")
+	writeCardRun(t, root, cardPlanID, cardPlanState())
+	evidence := state.EvidenceDir(root, cardPlanID)
+	if err := os.MkdirAll(evidence, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	writeFile(t, filepath.Join(evidence, "explorer-a.json"), "{}")
 
 	before := cardTree(t, root)
-	for _, runID := range []string{cardShipID, execID} {
+	for _, runID := range []string{cardShipID, execID, cardPlanID} {
 		res, _ := callRegisteredDashboardCard(t, map[string]any{"runId": runID})
 		if res.IsError {
 			t.Fatalf("%s: isError = true, want a card", runID)
@@ -1615,7 +1623,7 @@ func TestDashboardCard_Registration(t *testing.T) {
 		t.Fatalf("tools = %v, want only dashboard_card", resp.Tools)
 	}
 	tool := resp.Tools[0]
-	wantDesc := "Show one ship or execute run as an MCP App card (view ui://sdlc/dashboard-card) in a client that supports MCP Apps. A process in a T3 Code thread (T3CODE_THREAD_ID set) also counts as such a client, whatever capabilities the client announces. Other clients get the card as a text block, plus the dashboard link of the run when the dashboard runs. Requires: runId. Optional: final (end card), snapshot (middle card, no refresh). Reads the run state files in <main-worktree>/.sdlc-v2/runs and the dashboard server record, probes that server over loopback HTTP, and writes nothing. Call it at each card point of a top-level ship run or a standalone execute run. Errors: DomainError for a bad runId, a missing run, or a run of another T3 thread. DataError when the run is not found and some run files could not be read, or, in a T3 Code thread, when the run stores a t3ThreadId that is not a string. InfraError when the runs folder cannot be listed. A dashboard server record that cannot be read is not an error: the text card says that the link is unavailable."
+	wantDesc := "Show one ship, execute or plan run as an MCP App card (view ui://sdlc/dashboard-card) in a client that supports MCP Apps. A process in a T3 Code thread (T3CODE_THREAD_ID set) also counts as such a client, whatever capabilities the client announces. Other clients get the card as a text block, plus the dashboard link of the run when the dashboard runs. Requires: runId. Optional: final (end card), snapshot (middle card, no refresh). A plan run also gives planFile, guardrails and findings, durationMs on each finished step, and rounds on the review step. Reads the run state files in <main-worktree>/.sdlc-v2/runs, the evidence folder of a plan run and the dashboard server record, probes that server over loopback HTTP, and writes nothing. Call it at each card point of a top-level ship run, a standalone execute run or a plan run. Errors: DomainError for a bad runId, a missing run, or a run of another T3 thread. DataError when the run is not found and some run files could not be read, or, in a T3 Code thread, when the run stores a t3ThreadId that is not a string. InfraError when the runs folder cannot be listed. A dashboard server record that cannot be read is not an error: the text card says that the link is unavailable."
 	if tool.Description != wantDesc {
 		t.Errorf("Description = %q, want %q", tool.Description, wantDesc)
 	}
@@ -1624,7 +1632,7 @@ func TestDashboardCard_Registration(t *testing.T) {
 	schema, _ := tool.InputSchema.(map[string]any)
 	props, _ := schema["properties"].(map[string]any)
 	runIDProp, _ := props["runId"].(map[string]any)
-	wantRunID := fmt.Sprintf("Plain text: the state file name of a ship or execute run, without .json: ship- or execute-, then 1 to %d characters of A-Z a-z 0-9 . _ -. A plan- run id is refused. Example: ship-feat-x-20261116T175538Z", t3.MaxRunSlugLen)
+	wantRunID := fmt.Sprintf("Plain text: the state file name of a ship, execute or plan run, without .json: ship-, execute- or plan-, then 1 to %d characters of A-Z a-z 0-9 . _ -. Example: ship-feat-x-20261116T175538Z", t3.MaxRunSlugLen)
 	if got := runIDProp["description"]; got != wantRunID {
 		t.Errorf("runId description = %v, want %q", got, wantRunID)
 	}
@@ -1979,6 +1987,562 @@ func TestDashboardCardServerStatus_Default(t *testing.T) {
 			url, server := dashboardCardServerURL()
 			if url != "" || server != r.wantServer {
 				t.Errorf("got %q, %v, want \"\", %v", url, server, r.wantServer)
+			}
+		})
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Plan run
+// ---------------------------------------------------------------------------
+
+// cardPlanID is the run id of the plan run that the plan card tests read.
+const cardPlanID = "plan-feat-x-20261212T091500Z"
+
+// cardStepTime returns one stepTimes entry of a plan state.
+func cardStepTime(step string, iteration int, at string) map[string]any {
+	return map[string]any{"step": step, "iteration": iteration, "at": at}
+}
+
+// cardReviewRound returns one stored review round of a plan state.
+func cardReviewRound(n int, status string, found, fixed int) map[string]any {
+	return map[string]any{"round": n, "mergedStatus": status, "found": found, "fixed": fixed, "lenses": []any{}}
+}
+
+// cardPlanState returns a finished plan state: 5 stations with times, 2 review
+// rounds, 66 guardrails and a plan file path.
+func cardPlanState() map[string]any {
+	return map[string]any{
+		"branch":       "feat/x",
+		"planFilePath": "/home/u/.claude/plans/2026-12-12-feat-x.md",
+		"planIntegrity": map[string]any{
+			"skillInvoked": "2026-12-12T09:15:00Z",
+			"done":         "2026-12-12T09:32:32Z",
+		},
+		"checkpoint":      map[string]any{"step": "7", "iteration": 2},
+		"guardrailCounts": map[string]any{"total": 66, "error": 45, "warning": 21},
+		"reviewRounds": []any{
+			cardReviewRound(1, planStatusIssuesFound, 5, 5),
+			cardReviewRound(2, planStatusApproved, 0, 0),
+		},
+		"stepTimes": []any{
+			cardStepTime("0", 0, "2026-12-12T09:16:10Z"),
+			cardStepTime("1", 0, "2026-12-12T09:16:10Z"),
+			cardStepTime("2", 0, "2026-12-12T09:20:42Z"),
+			cardStepTime("3", 0, "2026-12-12T09:23:47Z"),
+			cardStepTime("5", 1, "2026-12-12T09:27:00Z"),
+			cardStepTime("6", 1, "2026-12-12T09:29:00Z"),
+			cardStepTime("5", 2, "2026-12-12T09:30:00Z"),
+			cardStepTime("6.5", 2, "2026-12-12T09:32:12Z"),
+			cardStepTime("7", 2, "2026-12-12T09:32:20Z"),
+		},
+	}
+}
+
+// cardPlanRunning returns cardPlanState as a run in review: no done marker, the
+// checkpoint at step 5, and rounds as its stored review rounds.
+func cardPlanRunning(rounds ...any) map[string]any {
+	st := cardPlanState()
+	delete(st["planIntegrity"].(map[string]any), "done")
+	st["checkpoint"] = map[string]any{"step": "5", "iteration": len(rounds) + 1}
+	st["reviewRounds"] = rounds
+	return st
+}
+
+// cardPlanOut writes data as the run cardPlanID and returns its card for a
+// client with no card, with no dashboard server.
+func cardPlanOut(t *testing.T, data map[string]any, in DashboardCardIn) DashboardCardOut {
+	t.Helper()
+	root := t.TempDir()
+	writeCardRun(t, root, cardPlanID, data)
+	dashboardCardStubServer(t, "", false)
+	in.RunID = cardPlanID
+	out, err := dashboardCard(root, "", false, in)
+	if err != nil {
+		t.Fatalf("dashboardCard: %v", err)
+	}
+	return out
+}
+
+// cardJSON returns out as JSON-decoded values, so a test can assert that a key
+// is absent.
+func cardJSON(t *testing.T, out DashboardCardOut) map[string]any {
+	t.Helper()
+	b, err := json.Marshal(out)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	return got
+}
+
+// cardStepJSON returns the step named name of the JSON card got.
+func cardStepJSON(t *testing.T, got map[string]any, name string) map[string]any {
+	t.Helper()
+	for _, s := range got["steps"].([]any) {
+		if step := s.(map[string]any); step["name"] == name {
+			return step
+		}
+	}
+	t.Fatalf("card has no step %s: %v", name, got["steps"])
+	return nil
+}
+
+// TestDashboardCard_PlanRun pins the whole structuredContent of the end card
+// of a finished plan run, over the registered tool.
+func TestDashboardCard_PlanRun(t *testing.T) {
+	root := cardRepo(t)
+	t.Setenv(t3.EnvThreadID, "")
+	writeCardRun(t, root, cardPlanID, cardPlanState())
+	res, text := callDashboardCardOn(t, connectDashboardCardWith(t, mcpAppsClient()), map[string]any{"runId": cardPlanID, "final": true})
+	if res.IsError {
+		t.Fatalf("isError = true:\n%s", text)
+	}
+	step := func(name string, ms int) map[string]any {
+		return map[string]any{"name": name, "status": "completed", "durationMs": float64(ms)}
+	}
+	review := step("review", 505000)
+	review["rounds"] = []any{
+		map[string]any{"round": float64(1), "status": "Issues Found", "found": float64(5), "fixed": float64(5)},
+		map[string]any{"round": float64(2), "status": "Approved", "found": float64(0), "fixed": float64(0)},
+	}
+	want := map[string]any{
+		"summary":     "plan run " + cardPlanID + " on branch feat/x is completed.",
+		"runId":       cardPlanID,
+		"kind":        "plan",
+		"branch":      "feat/x",
+		"status":      "completed",
+		"final":       true,
+		"startedAt":   "2026-12-12T09:15:00Z",
+		"completedAt": "2026-12-12T09:32:32Z",
+		"planFile":    "2026-12-12-feat-x.md",
+		"steps":       []any{step("setup", 70000), step("explore", 272000), step("draft", 185000), review, step("finalize", 20000)},
+		"guardrails":  map[string]any{"total": float64(66), "error": float64(45), "warning": float64(21)},
+		"findings":    map[string]any{"found": float64(5), "fixed": float64(5)},
+		"issues":      map[string]any{},
+		"next":        cardViewNext(cardPlanID, "completed"),
+	}
+	if got := cardStructured(t, res); !reflect.DeepEqual(got, want) {
+		t.Errorf("structuredContent =\n%#v\nwant\n%#v", got, want)
+	}
+}
+
+// TestDashboardCard_PlanTextGolden pins the text block of a finished plan run
+// while a dashboard server runs. The golden file holds the block with one
+// trailing newline.
+func TestDashboardCard_PlanTextGolden(t *testing.T) {
+	root := t.TempDir()
+	writeCardRun(t, root, cardPlanID, cardPlanState())
+	dashboardCardStubServer(t, "http://127.0.0.1:55551", true)
+	out, err := dashboardCard(root, "", false, DashboardCardIn{RunID: cardPlanID, Final: true})
+	if err != nil {
+		t.Fatalf("dashboardCard: %v", err)
+	}
+	golden, err := os.ReadFile(filepath.Join("testdata", "dashboard_card_text_plan.golden"))
+	if err != nil {
+		t.Fatalf("read golden: %v", err)
+	}
+	if got := out.Text + "\n"; got != string(golden) {
+		t.Errorf("text =\n%s\nwant golden\n%s", got, golden)
+	}
+}
+
+// TestDashboardCard_PlanStatus has one case for each stored state of a plan
+// run, with final true and false.
+func TestDashboardCard_PlanStatus(t *testing.T) {
+	stopped := cardPlanRunning()
+	stopped["planIntegrity"].(map[string]any)["stopped"] = "2026-12-12T09:31:00Z"
+	for _, tc := range []struct {
+		name              string
+		data              map[string]any
+		status            string
+		label, finalLabel string
+	}{
+		{"no done, no stopped", cardPlanRunning(), "running", "running", "not finished"},
+		{"stopped", stopped, "stopped", "stopped", "stopped"},
+		{"done", cardPlanState(), "completed", "completed", "completed"},
+	} {
+		for _, final := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, final=%v", tc.name, final), func(t *testing.T) {
+				out := cardPlanOut(t, tc.data, DashboardCardIn{Final: final})
+				label := tc.label
+				if final {
+					label = tc.finalLabel
+				}
+				if out.Status != tc.status || !strings.HasPrefix(out.Text, "PLAN  ["+label+"]\n") {
+					t.Errorf("status = %q, want %q; want label %q in\n%s", out.Status, tc.status, label, out.Text)
+				}
+				if want := "plan run " + cardPlanID + " on branch feat/x is " + tc.status + "."; out.Summary != want {
+					t.Errorf("Summary = %q, want %q", out.Summary, want)
+				}
+				if issues := cardJSON(t, out)["issues"]; !reflect.DeepEqual(issues, map[string]any{}) {
+					t.Errorf("issues = %v, want {}", issues)
+				}
+			})
+		}
+	}
+	t.Run("card client, stopped", func(t *testing.T) {
+		root := t.TempDir()
+		writeCardRun(t, root, cardPlanID, stopped)
+		out, err := dashboardCard(root, "", true, DashboardCardIn{RunID: cardPlanID, Final: true})
+		if err != nil {
+			t.Fatalf("dashboardCard: %v", err)
+		}
+		if want := cardViewNext(cardPlanID, "stopped"); out.Next != want {
+			t.Errorf("Next = %q, want %q", out.Next, want)
+		}
+		if out.CompletedAt == nil || *out.CompletedAt != "2026-12-12T09:31:00Z" {
+			t.Errorf("CompletedAt = %v, want the stop time", out.CompletedAt)
+		}
+	})
+}
+
+// TestDashboardCard_PlanAbsentValues covers each row of the absent value table
+// for guardrails, rounds, the plan file and the end time: the JSON key is
+// absent (or null), and the text says so.
+func TestDashboardCard_PlanAbsentValues(t *testing.T) {
+	for _, tc := range []struct {
+		name, key, text string
+		set             func(st map[string]any)
+	}{
+		{"no round stored", "findings", "\nFINDINGS    none yet", func(st map[string]any) { delete(st, "reviewRounds") }},
+		{"rounds of the wrong type", "findings", "\nFINDINGS    none yet", func(st map[string]any) { st["reviewRounds"] = "x" }},
+		{"no guardrail counts", "guardrails", "\nGUARDRAILS  not recorded\n", func(st map[string]any) { delete(st, "guardrailCounts") }},
+		{"guardrail count not whole", "guardrails", "\nGUARDRAILS  not recorded\n", func(st map[string]any) {
+			st["guardrailCounts"] = map[string]any{"total": 66, "error": 45.5, "warning": 21}
+		}},
+		{"no plan file path", "planFile", "\nPlan:      not recorded\n", func(st map[string]any) { delete(st, "planFilePath") }},
+		{"empty plan file path", "planFile", "\nPlan:      not recorded\n", func(st map[string]any) { st["planFilePath"] = "" }},
+		{"plan file path of the wrong type", "planFile", "\nPlan:      not recorded\n", func(st map[string]any) { st["planFilePath"] = 4 }},
+		{"stop time is not a string", "completedAt", "\nCompleted: not recorded\n", func(st map[string]any) {
+			st["planIntegrity"] = map[string]any{"skillInvoked": "2026-12-12T09:15:00Z", "stopped": true}
+		}},
+		{"stop time is not a timestamp", "completedAt", "\nCompleted: not recorded\n", func(st map[string]any) {
+			st["planIntegrity"] = map[string]any{"skillInvoked": "2026-12-12T09:15:00Z", "stopped": "yesterday"}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := cardPlanState()
+			tc.set(st)
+			out := cardPlanOut(t, st, DashboardCardIn{})
+			got := cardJSON(t, out)
+			value, has := got[tc.key]
+			if tc.key == "completedAt" {
+				if !has || value != nil {
+					t.Errorf("completedAt = %v (present %v), want null", value, has)
+				}
+			} else if has {
+				t.Errorf("%s = %v, want no key", tc.key, value)
+			}
+			if tc.key == "findings" {
+				if rounds, has := cardStepJSON(t, got, "review")["rounds"]; has {
+					t.Errorf("rounds = %v, want no key", rounds)
+				}
+			}
+			if !strings.Contains(out.Text, tc.text) {
+				t.Errorf("text has no %q:\n%s", tc.text, out.Text)
+			}
+		})
+	}
+}
+
+// TestDashboardCard_PlanDurations covers the time of a step when one of its
+// entries is absent or bad: the step has no durationMs and its row shows the
+// status only. The other rows keep their times.
+func TestDashboardCard_PlanDurations(t *testing.T) {
+	times := func(st map[string]any) []any { return st["stepTimes"].([]any) }
+	for _, tc := range []struct {
+		name  string
+		steps []string // steps with no time
+		set   func(st map[string]any)
+	}{
+		{"no list", []string{"setup", "explore", "draft", "review", "finalize"}, func(st map[string]any) { delete(st, "stepTimes") }},
+		{"list of the wrong type", []string{"setup", "explore", "draft", "review", "finalize"}, func(st map[string]any) { st["stepTimes"] = "x" }},
+		{"entry absent", []string{"draft"}, func(st map[string]any) {
+			st["stepTimes"] = append(times(st)[:2:2], times(st)[3:]...)
+		}},
+		{"entry in the wrong order", []string{"draft"}, func(st map[string]any) {
+			times(st)[2] = cardStepTime("2", 0, "2026-12-12T09:16:00Z")
+		}},
+		{"one of several entries not valid", []string{"review"}, func(st map[string]any) {
+			times(st)[4] = cardStepTime("5", 1, "soon")
+		}},
+		{"negative time: setup ends before the run starts", []string{"setup"}, func(st map[string]any) {
+			st["planIntegrity"].(map[string]any)["skillInvoked"] = "2026-12-12T10:00:00Z"
+		}},
+		{"done is not a timestamp", []string{"finalize"}, func(st map[string]any) {
+			st["planIntegrity"].(map[string]any)["done"] = "x"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := cardPlanState()
+			tc.set(st)
+			out := cardPlanOut(t, st, DashboardCardIn{})
+			got := cardJSON(t, out)
+			var none []string
+			for _, s := range out.Steps {
+				if _, has := cardStepJSON(t, got, s.Name)["durationMs"]; !has {
+					none = append(none, s.Name)
+				}
+			}
+			if !reflect.DeepEqual(none, tc.steps) {
+				t.Errorf("steps with no time = %v, want %v", none, tc.steps)
+			}
+			for _, name := range tc.steps {
+				if row := fmt.Sprintf("\n  [x] %-18s completed\n", name); !strings.Contains(out.Text, row) {
+					t.Errorf("text has no row %q:\n%s", row, out.Text)
+				}
+			}
+		})
+	}
+	t.Run("a step that is not completed has no time", func(t *testing.T) {
+		out := cardPlanOut(t, cardPlanRunning(), DashboardCardIn{})
+		for _, s := range out.Steps {
+			if has := s.DurationMs != nil; has != (s.Status == StepCompleted) {
+				t.Errorf("step %s (%s) has a time = %v", s.Name, s.Status, has)
+			}
+		}
+	})
+}
+
+// TestDashboardCard_PlanStepTimesLimit fills the stepTimes list to one entry
+// below its limit and to its limit: at the limit, later checkpoints were not
+// stored, so the step of the last entry has no time.
+func TestDashboardCard_PlanStepTimesLimit(t *testing.T) {
+	for _, tc := range []struct {
+		n        int
+		wantTime bool
+	}{{maxStepTimesStored - 1, true}, {maxStepTimesStored, false}} {
+		t.Run(fmt.Sprintf("%d entries", tc.n), func(t *testing.T) {
+			st := cardPlanState()
+			at := time.Date(2026, 12, 12, 9, 16, 0, 0, time.UTC)
+			var list []any
+			for i := range tc.n - 1 {
+				list = append(list, cardStepTime("5", i, at.Add(time.Duration(i)*time.Second).Format(time.RFC3339)))
+			}
+			st["stepTimes"] = append(list, cardStepTime("7", 0, "2026-12-12T09:32:00Z"))
+			got := cardJSON(t, cardPlanOut(t, st, DashboardCardIn{}))
+			if _, has := cardStepJSON(t, got, "finalize")["durationMs"]; has != tc.wantTime {
+				t.Errorf("finalize has a time = %v, want %v", has, tc.wantTime)
+			}
+			if _, has := cardStepJSON(t, got, "review")["durationMs"]; !has {
+				t.Error("review has no time, want one: only the last entry is unknown")
+			}
+		})
+	}
+}
+
+// TestDashboardCard_PlanRunningRound covers the round that runs now: one case
+// with each condition true, and one case for each condition false.
+func TestDashboardCard_PlanRunningRound(t *testing.T) {
+	runningRow := regexp.MustCompile(`round \d+  in_progress`)
+	stopped := cardPlanRunning(cardReviewRound(1, planStatusIssuesFound, 5, 4))
+	stopped["planIntegrity"].(map[string]any)["stopped"] = "2026-12-12T09:31:00Z"
+	notReview := cardPlanRunning(cardReviewRound(1, planStatusIssuesFound, 5, 4))
+	notReview["checkpoint"] = map[string]any{"step": "6.5", "iteration": 1}
+	for _, tc := range []struct {
+		name string
+		data map[string]any
+		want int // number of the round that runs now, 0 for none
+	}{
+		{"each condition true", cardPlanRunning(cardReviewRound(1, planStatusIssuesFound, 5, 4)), 2},
+		{"the run does not run", stopped, 0},
+		{"review is not in progress", notReview, 0},
+		{"no stored round", cardPlanRunning(), 0},
+		{"the last round is approved", cardPlanRunning(cardReviewRound(1, planStatusApproved, 0, 0)), 0},
+		{"one round below the limit", cardPlanRunning(cardReviewRound(maxReviewRounds-1, planStatusIssuesFound, 1, 1)), maxReviewRounds},
+		{"the last round is the limit", cardPlanRunning(cardReviewRound(maxReviewRounds, planStatusIssuesFound, 1, 1)), 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := cardPlanOut(t, tc.data, DashboardCardIn{})
+			rounds, _ := cardStepJSON(t, cardJSON(t, out), "review")["rounds"].([]any)
+			stored := len(tc.data["reviewRounds"].([]any))
+			if tc.want == 0 {
+				if len(rounds) != stored || runningRow.MatchString(out.Text) {
+					t.Errorf("rounds = %v, want only the %d stored", rounds, stored)
+				}
+				return
+			}
+			if len(rounds) != stored+1 {
+				t.Fatalf("rounds = %v, want the %d stored and one more", rounds, stored)
+			}
+			// DeepEqual also pins that found and fixed are absent.
+			if want := map[string]any{"round": float64(tc.want), "status": "in_progress"}; !reflect.DeepEqual(rounds[stored], want) {
+				t.Errorf("running round = %v, want %v", rounds[stored], want)
+			}
+			if row := fmt.Sprintf("\n        round %d  in_progress\n", tc.want); !strings.Contains(out.Text, row) {
+				t.Errorf("text has no %q:\n%s", row, out.Text)
+			}
+		})
+	}
+}
+
+// TestDashboardCard_PlanStepsMatchPipeline compares each step of the card with
+// dashboardStatePipeline for one state file, for each stored state.
+func TestDashboardCard_PlanStepsMatchPipeline(t *testing.T) {
+	stopped := cardPlanRunning(cardReviewRound(1, planStatusIssuesFound, 5, 4))
+	stopped["planIntegrity"].(map[string]any)["stopped"] = "2026-12-12T09:31:00Z"
+	for name, data := range map[string]map[string]any{"done": cardPlanState(), "running": cardPlanRunning(), "stopped": stopped} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			writeCardRun(t, root, cardPlanID, data)
+			dashboardCardStubServer(t, "", false)
+			out, err := dashboardCard(root, "", false, DashboardCardIn{RunID: cardPlanID})
+			if err != nil {
+				t.Fatalf("dashboardCard: %v", err)
+			}
+			st, _, err := dashboardCardFind(root, cardPlanID)
+			if err != nil {
+				t.Fatalf("dashboardCardFind: %v", err)
+			}
+			p, _, ok := dashboardStatePipeline(st, nil)
+			if !ok || len(p.Steps) != len(dashboardPlanStations) || len(out.Steps) != len(p.Steps) {
+				t.Fatalf("card has %d steps, pipeline %d (ok %v), want %d", len(out.Steps), len(p.Steps), ok, len(dashboardPlanStations))
+			}
+			for i, s := range p.Steps {
+				if out.Steps[i].Name != s.Name || out.Steps[i].Status != s.Status {
+					t.Errorf("step %d = %s %s, want %s %s", i, out.Steps[i].Name, out.Steps[i].Status, s.Name, s.Status)
+				}
+			}
+		})
+	}
+}
+
+// TestDashboardCard_PlanEvidenceUnreadable replaces the evidence folder of the
+// run with a file: the card is the same as with no evidence folder.
+func TestDashboardCard_PlanEvidenceUnreadable(t *testing.T) {
+	root := t.TempDir()
+	writeCardRun(t, root, cardPlanID, cardPlanState())
+	dashboardCardStubServer(t, "", false)
+	card := func() DashboardCardOut {
+		out, err := dashboardCard(root, "", false, DashboardCardIn{RunID: cardPlanID})
+		if err != nil {
+			t.Fatalf("dashboardCard: %v", err)
+		}
+		return out
+	}
+	want := card()
+	writeFile(t, state.EvidenceDir(root, cardPlanID), "x")
+	if got := card(); !reflect.DeepEqual(got, want) {
+		t.Errorf("card = %+v, want %+v", got, want)
+	}
+}
+
+// TestDashboardCard_PlanRunID covers the length limit of a plan run id.
+func TestDashboardCard_PlanRunID(t *testing.T) {
+	longest := "plan-" + strings.Repeat("a", t3.MaxRunSlugLen)
+	for _, tc := range []struct{ name, runID, msg, suggestion string }{
+		{"at the limit", longest, "run " + longest + " not found", cardNotFoundSuggestion},
+		{"over the limit", longest + "a", cardBadRunIDMsg(longest+"a", t3.MaxRunSlugLen+1), cardBadRunIDSuggestion},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := dashboardCard(t.TempDir(), "", true, DashboardCardIn{RunID: tc.runID})
+			var de *mcpserver.DomainError
+			if !errors.As(err, &de) || de.Msg != tc.msg || de.Suggestion != tc.suggestion {
+				t.Errorf("err = %#v, want DomainError %q", err, tc.msg)
+			}
+		})
+	}
+}
+
+// TestDashboardCard_PlanReadErrors covers the runs folder that is a file and
+// the run file that is not JSON.
+func TestDashboardCard_PlanReadErrors(t *testing.T) {
+	t.Run("runs folder is a file", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.MkdirAll(filepath.Dir(cardRunsDir(root)), 0o755); err != nil {
+			t.Fatalf("MkdirAll: %v", err)
+		}
+		writeFile(t, cardRunsDir(root), "x")
+		_, err := dashboardCard(root, "", true, DashboardCardIn{RunID: cardPlanID})
+		var ie *mcpserver.InfraError
+		if !errors.As(err, &ie) {
+			t.Errorf("err = %T %v, want *InfraError", err, err)
+		}
+	})
+	t.Run("run file is not JSON", func(t *testing.T) {
+		root := t.TempDir()
+		writeCardBadRun(t, root, cardPlanID+".json")
+		_, err := dashboardCard(root, "", true, DashboardCardIn{RunID: cardPlanID})
+		var de *mcpserver.DataError
+		if !errors.As(err, &de) {
+			t.Errorf("err = %T %v, want *DataError", err, err)
+		}
+	})
+}
+
+// TestDashboardCard_PlanFinalWins sends final and snapshot for a plan run.
+func TestDashboardCard_PlanFinalWins(t *testing.T) {
+	out := cardPlanOut(t, cardPlanState(), DashboardCardIn{Final: true, Snapshot: true})
+	got := cardJSON(t, out)
+	if _, has := got["snapshot"]; has || got["final"] != true {
+		t.Errorf("final, snapshot = %v, %v, want true and no key", got["final"], got["snapshot"])
+	}
+	if !strings.HasSuffix(out.Next, " snapshot was ignored because final is true.") {
+		t.Errorf("Next = %q, want the snapshot note", out.Next)
+	}
+}
+
+// TestDashboardCard_PlanOtherBranch calls the card in a repo on branch main
+// for a plan run of branch feat/x.
+func TestDashboardCard_PlanOtherBranch(t *testing.T) {
+	root := cardRepo(t) // the repo is on branch main
+	t.Setenv(t3.EnvThreadID, "")
+	writeCardRun(t, root, cardPlanID, cardPlanState())
+	res, text := callRegisteredDashboardCard(t, map[string]any{"runId": cardPlanID})
+	if res.IsError {
+		t.Fatalf("isError = true:\n%s", text)
+	}
+	if got := cardStructured(t, res)["branch"]; got != "feat/x" {
+		t.Errorf("branch = %v, want feat/x", got)
+	}
+}
+
+// TestDashboardCard_PlanOtherThread pins that the thread guard also holds for
+// a plan run that stores a thread id.
+func TestDashboardCard_PlanOtherThread(t *testing.T) {
+	root := t.TempDir()
+	st := cardPlanState()
+	st[t3.StateKey] = "thread-a"
+	writeCardRun(t, root, cardPlanID, st)
+	_, err := dashboardCard(root, "thread-b", true, DashboardCardIn{RunID: cardPlanID})
+	var de *mcpserver.DomainError
+	if !errors.As(err, &de) || de.Msg != "run "+cardPlanID+" belongs to another T3 thread" {
+		t.Errorf("err = %v, want the other-thread DomainError", err)
+	}
+}
+
+// TestDashboardCard_PlanServerCases covers the last line of the text block and
+// the Next text for each state of the dashboard server. A plan card never
+// orders a server start.
+func TestDashboardCard_PlanServerCases(t *testing.T) {
+	const url = "http://127.0.0.1:55551"
+	for _, tc := range []struct {
+		name                string
+		res                 dashboard.Result
+		err                 error
+		last, next, dashURL string
+	}{
+		{"runs", dashboard.Result{URL: url, Running: true}, nil, "Dashboard: " + url + "#" + cardPlanID, cardNoViewNextServer, url + "#" + cardPlanID},
+		{"does not run", dashboard.Result{}, nil, "FINDINGS    5 found, 5 fixed", cardNoViewNextServer, ""},
+		{"record cannot be read", dashboard.Result{}, errors.New("bad json"), "Dashboard: link unavailable", cardNoViewNextUnknown, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeCardRun(t, root, cardPlanID, cardPlanState())
+			dashboardCardStubStatus(t, tc.res, tc.err)
+			out, err := dashboardCard(root, "", false, DashboardCardIn{RunID: cardPlanID})
+			if err != nil {
+				t.Fatalf("dashboardCard: %v", err)
+			}
+			if !strings.HasSuffix(out.Text, "\n"+tc.last) || strings.Contains(out.Text, "ISSUES") {
+				t.Errorf("text does not end with %q, or has an ISSUES line:\n%s", tc.last, out.Text)
+			}
+			if out.Next != tc.next || out.DashboardURL != tc.dashURL {
+				t.Errorf("Next, DashboardURL = %q, %q, want %q, %q", out.Next, out.DashboardURL, tc.next, tc.dashURL)
 			}
 		})
 	}
