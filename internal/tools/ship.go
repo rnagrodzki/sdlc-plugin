@@ -82,7 +82,7 @@ type ShipPrepareIn struct {
 	OpenspecChange     string   `json:"openspecChange" jsonschema_description:"Name of the openspec change this ship run is associated with, when applicable."`
 	HookActivePipeline bool     `json:"hookActivePipeline" jsonschema_description:"Whether a hook reported an already-active pipeline for this session, recorded into the initialized state."`
 	PlanModeBlocked    bool     `json:"planModeBlocked" jsonschema_description:"Whether plan mode was blocked for this session, recorded into the initialized state."`
-	PlanFile           string   `json:"planFile" jsonschema_description:"Path to the plan file for this run. Required whenever hasPlan is true and the execute step is part of the resolved pipeline."`
+	PlanFile           string   `json:"planFile" jsonschema_description:"Path to the implementation plan for this run. Required whenever hasPlan is true and the execute step is part of the resolved pipeline. A preplan topic file and a file with no \"### Task N: <title>\" heading are refused in errors. A relative path resolves against the active worktree."`
 
 	// Gc, when true, short-circuits shipPrepare into the --gc on-demand
 	// pruning branch (ship.js's R39 `if (cli.gc)` block): normal flag-merge/
@@ -146,7 +146,7 @@ const (
 
 // ShipPrepareOut is the output for the ship_prepare tool.
 type ShipPrepareOut struct {
-	Errors   []string `json:"errors" jsonschema_description:"Problems that stop the run; no state file is written when any is present. Includes a [pr] releaseIntent read error or bad value, and a --bump with the pr step under releaseIntent \"off\"."`
+	Errors   []string `json:"errors" jsonschema_description:"Problems that stop the run; no state file is written when any is present. Includes a [pr] releaseIntent read error or bad value, and a --bump with the pr step under releaseIntent \"off\". A planFile that is not an implementation plan gives two entries: the message, then the fix."`
 	Warnings []string `json:"warnings" jsonschema_description:"Problems that do not stop the run. Includes a local ship.bump that releaseIntent \"off\" ignored."`
 
 	// Action and Report are populated only on the --gc short-circuit path
@@ -386,11 +386,15 @@ func shipPrepare(cfgRoot, activeRoot string, in ShipPrepareIn) (ShipPrepareOut, 
 	// are then skipped.
 	var planContent string
 	if in.PlanFile != "" {
-		content, readErr := os.ReadFile(in.PlanFile)
-		if readErr != nil {
-			warnings = append(warnings, fmt.Sprintf("plan unreadable, openspec change detection and materialize skipped: %v", readErr))
-		} else {
-			planContent = string(content)
+		src := classifyPlanSource(cfgRoot, activeRoot, in.PlanFile)
+		switch refusal := src.refusal(); {
+		case refusal != nil:
+			// planContent stays empty: one refusal, no second OpenSpec error.
+			errors = append(errors, refusal.Msg, refusal.Suggestion)
+		case src.ReadErr != nil:
+			warnings = append(warnings, fmt.Sprintf("plan unreadable, openspec change detection and materialize skipped: %s", planSourceText(src.ReadErr.Error())))
+		default:
+			planContent = src.Content
 		}
 	}
 	// A plan that names an OpenSpec change whose artifacts are not authored
@@ -1794,7 +1798,7 @@ func shipBuildReportData(data map[string]any, now time.Time) ShipReportData {
 // tools.
 func RegisterShipTools(s *mcpserver.Server) {
 	mcpserver.Register(s, "ship_prepare",
-		"Merge ship CLI flags with ship config, validate the resolved pipeline (pure checks only — no gh-auth or openspec-aware step computation), and initialize ship execution state. The state file's steps[] holds one entry per configured step; when review is a configured step, it also holds a pending received-review entry with a condition key right after review. pipelineDisplay shows the same rows; flags.steps does not list received-review. ship.steps and ship.quick are tables of true/false per step; the plugin fixes the step order. An old list shape, a non-boolean value or a duplicate --steps name is reported in errors with the fix. Each state write deletes every older ship-<branch-slug>-*.json file of the branch that is not kept; prunedOrphans lists the files that this call deleted (a failed delete is not listed). Kept: a completed run that is not a dry-run, and a run that is not a dry-run whose sessionId differs from the sessionId of this call when both are non-empty. GC (state.gc.ttlDays) deletes a kept file later. When the planFile has an **OpenSpec-Staging:** header, it first creates and git-adds openspec/changes/<name>/ of the active worktree, before the state file is written; a failure is reported in errors and no state file is written. A plan with an **OpenSpec-Create:** line and no **OpenSpec-Staging:** or **OpenSpec-Saved:** line, or with such a line and an OpenSpec Appendix that starts with [TBD, is refused in errors before any write. A staging folder whose stage.json names another plan is refused in errors, and no file changes. When an OpenSpec change is named, it warns about each capability spec that another active or staged change also edits, and stores HEAD as openspecBaseHead in the state file (not on dryRun); a failed git rev-parse HEAD adds a warning and stores no key. "+materializeReadText("<name>")+" With dryRun it only reports the change in openspec with materialized \"dry-run\" and changes nothing. Reads the [instructions] section of the team, project local and user-level config. A config problem adds one errors entry. Seeds one pending record for each instruction of the run. Returns t3ThreadId (the T3 Code thread id of the server process) only in a T3 Code thread; the ship skill opens the run panel only when it is present. Reads [pr] releaseIntent of .sdlc-v2/config.toml and returns it as releaseIntentMode (\"ask\" when absent). With \"off\": a CLI --bump with the pr step is refused in errors; a local ship.bump is ignored with a warning; flags.bump is dropped; the state file stores releaseIntentMode for --resume. A read error or a value other than \"ask\"/\"off\" adds one errors entry.",
+		"Merge ship CLI flags with ship config, validate the resolved pipeline (pure checks only — no gh-auth or openspec-aware step computation), and initialize ship execution state. The state file's steps[] holds one entry per configured step; when review is a configured step, it also holds a pending received-review entry with a condition key right after review. pipelineDisplay shows the same rows; flags.steps does not list received-review. ship.steps and ship.quick are tables of true/false per step; the plugin fixes the step order. An old list shape, a non-boolean value or a duplicate --steps name is reported in errors with the fix. Each state write deletes every older ship-<branch-slug>-*.json file of the branch that is not kept; prunedOrphans lists the files that this call deleted (a failed delete is not listed). Kept: a completed run that is not a dry-run, and a run that is not a dry-run whose sessionId differs from the sessionId of this call when both are non-empty. GC (state.gc.ttlDays) deletes a kept file later. When the planFile has an **OpenSpec-Staging:** header, it first creates and git-adds openspec/changes/<name>/ of the active worktree, before the state file is written; a failure is reported in errors and no state file is written. A plan with an **OpenSpec-Create:** line and no **OpenSpec-Staging:** or **OpenSpec-Saved:** line, or with such a line and an OpenSpec Appendix that starts with [TBD, is refused in errors before any write. A planFile that is a preplan topic file, or that has no \"### Task N: <title>\" heading outside a code fence, gives two entries in the errors field (the message, then the fix), and the call writes nothing. A planFile that cannot be read, or that is over 8 MiB, gives one entry in the warnings field, and the call continues. A relative planFile resolves against the active worktree. A staging folder whose stage.json names another plan is refused in errors, and no file changes. When an OpenSpec change is named, it warns about each capability spec that another active or staged change also edits, and stores HEAD as openspecBaseHead in the state file (not on dryRun); a failed git rev-parse HEAD adds a warning and stores no key. "+materializeReadText("<name>")+" With dryRun it only reports the change in openspec with materialized \"dry-run\" and changes nothing. Reads the [instructions] section of the team, project local and user-level config. A config problem adds one errors entry. Seeds one pending record for each instruction of the run. Returns t3ThreadId (the T3 Code thread id of the server process) only in a T3 Code thread; the ship skill opens the run panel only when it is present. Reads [pr] releaseIntent of .sdlc-v2/config.toml and returns it as releaseIntentMode (\"ask\" when absent). With \"off\": a CLI --bump with the pr step is refused in errors; a local ship.bump is ignored with a warning; flags.bump is dropped; the state file stores releaseIntentMode for --resume. A read error or a value other than \"ask\"/\"off\" adds one errors entry.",
 		mcpserver.Annotations{
 			Title:       "Prepare ship pipeline run",
 			ReadOnly:    false,

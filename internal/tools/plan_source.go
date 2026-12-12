@@ -144,3 +144,43 @@ func (s planSource) refusal() *mcpserver.DomainError {
 	f := s.finding()
 	return &mcpserver.DomainError{Msg: f.Message, Suggestion: f.Fix}
 }
+
+// planSourceMaxPathBytes is the longest absolute path that plan_source accepts.
+const planSourceMaxPathBytes = 4096
+
+// anchorPlanSourceFile makes a relative plan_source file absolute from the
+// active worktree. Every other action, an empty file and an absolute file pass
+// unchanged. An active worktree that cannot be resolved is an InfraError.
+func anchorPlanSourceFile(in ValidateIn, activeRoot func() (string, error)) (ValidateIn, error) {
+	if in.Action != "plan_source" || in.File == "" || filepath.IsAbs(in.File) {
+		return in, nil
+	}
+	root, err := activeRootOrInfraErr(activeRoot, "plan_source",
+		"Run validate from inside the active git working tree (not its .git directory), or pass an absolute file path, then retry plan_source.")
+	if err != nil {
+		return in, err
+	}
+	in.File = resolvePath(root, in.File)
+	return in, nil
+}
+
+// validatePlanSource checks file, then returns the finding of classifyPlanSource.
+// file is absolute here, so mainRoot goes to classifyPlanSource as both roots.
+func validatePlanSource(mainRoot, file string) ([]discovery.Finding, error) {
+	if file == "" {
+		return nil, &mcpserver.DomainError{
+			Msg:        "plan_source: file is required",
+			Suggestion: "Pass file: the path of the plan file, absolute or relative to the active worktree.",
+		}
+	}
+	if n := len(resolvePath(mainRoot, file)); n > planSourceMaxPathBytes {
+		return nil, &mcpserver.DomainError{
+			Msg:        fmt.Sprintf("plan_source: the absolute path of file is %d bytes, over the %d byte limit", n, planSourceMaxPathBytes),
+			Suggestion: "Pass the path of one plan file.",
+		}
+	}
+	if f := classifyPlanSource(mainRoot, mainRoot, file).finding(); f != nil {
+		return []discovery.Finding{*f}, nil
+	}
+	return nil, nil
+}

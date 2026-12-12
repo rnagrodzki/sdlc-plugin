@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"syscall"
 	"testing"
 
 	"github.com/rnagrodzki/sdlc-plugin/internal/discovery"
+	"github.com/rnagrodzki/sdlc-plugin/internal/mcpserver"
 	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
 )
 
@@ -304,5 +306,291 @@ func TestPlanSourceTextCauseMaskedAndCut(t *testing.T) {
 	want := "Cannot read /a.md: " + masked + strings.Repeat("a", planSourceTextCap-len(masked)) + "…. The plan check did not run on its content."
 	if f.Message != want {
 		t.Errorf("Message = %q, want %q", f.Message, want)
+	}
+}
+
+// planSourcePathOfLen returns a path under root of exactly n bytes. No file
+// exists at the path.
+func planSourcePathOfLen(t *testing.T, root string, n int) string {
+	t.Helper()
+	p := root
+	for len(p) < n {
+		part := n - len(p) - 1 // one byte for the separator
+		if part > 100 {
+			part = 100
+		}
+		if part < 1 {
+			t.Fatalf("cannot build a path of %d bytes under %q", n, root)
+		}
+		p += string(filepath.Separator) + strings.Repeat("d", part)
+	}
+	if len(p) != n {
+		t.Fatalf("path has %d bytes, want %d", len(p), n)
+	}
+	return p
+}
+
+// planSourceDomainError fails the test unless err is a DomainError, and returns it.
+func planSourceDomainError(t *testing.T, err error) *mcpserver.DomainError {
+	t.Helper()
+	var de *mcpserver.DomainError
+	if !errors.As(err, &de) {
+		t.Fatalf("err = %v (%T), want DomainError", err, err)
+	}
+	if de.Suggestion == "" {
+		t.Error("DomainError must carry a Suggestion")
+	}
+	return de
+}
+
+func TestPlanSource_Findings(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "plan.md"), planSourceTestPlan)
+	writeFile(t, filepath.Join(root, "notes.md"), "# Notes\n\nno task heading\n")
+	writeFile(t, filepath.Join(root, paths.DataDir, paths.PreplanSubdir, "topic.md"), planSourceTestPlan)
+
+	rows := []struct {
+		name string
+		file string
+		id   string // empty for no finding
+		sev  string
+	}{
+		{"plan", filepath.Join(root, "plan.md"), "", ""},
+		{"topic file", filepath.Join(root, paths.DataDir, paths.PreplanSubdir, "topic.md"), "PS1", "error"},
+		{"no task heading", filepath.Join(root, "notes.md"), "PS3", "error"},
+		{"absent", filepath.Join(root, "absent.md"), "PS2", "warning"},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			out, err := validate(root, ValidateIn{Action: "plan_source", File: row.file})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out.Findings == nil {
+				t.Fatal("Findings is nil, want a non-nil slice")
+			}
+			if row.id == "" {
+				if len(out.Findings) != 0 {
+					t.Fatalf("Findings = %v, want none", out.Findings)
+				}
+				return
+			}
+			if len(out.Findings) != 1 {
+				t.Fatalf("Findings = %v, want exactly one", out.Findings)
+			}
+			if f := out.Findings[0]; f.ID != row.id || f.Severity != row.sev || f.Path != row.file {
+				t.Errorf("finding = %+v, want id %s severity %s path %s", f, row.id, row.sev, row.file)
+			}
+		})
+	}
+}
+
+func TestPlanSource_InputErrors(t *testing.T) {
+	root := t.TempDir()
+
+	t.Run("file empty", func(t *testing.T) {
+		_, err := validate(root, ValidateIn{Action: "plan_source"})
+		if de := planSourceDomainError(t, err); de.Msg != "plan_source: file is required" {
+			t.Errorf("Msg = %q", de.Msg)
+		}
+	})
+
+	t.Run("path at the limit is a finding", func(t *testing.T) {
+		out, err := validate(root, ValidateIn{Action: "plan_source", File: planSourcePathOfLen(t, root, planSourceMaxPathBytes)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(out.Findings) != 1 || out.Findings[0].ID != "PS2" {
+			t.Errorf("Findings = %v, want one PS2", out.Findings)
+		}
+	})
+
+	t.Run("path over the limit", func(t *testing.T) {
+		_, err := validate(root, ValidateIn{Action: "plan_source", File: planSourcePathOfLen(t, root, planSourceMaxPathBytes+1)})
+		want := fmt.Sprintf("plan_source: the absolute path of file is %d bytes, over the %d byte limit", planSourceMaxPathBytes+1, planSourceMaxPathBytes)
+		if de := planSourceDomainError(t, err); de.Msg != want {
+			t.Errorf("Msg = %q, want %q", de.Msg, want)
+		}
+	})
+
+	t.Run("relative path counts after it is absolute", func(t *testing.T) {
+		rel := strings.Repeat("r", planSourceMaxPathBytes+1-len(root)-1)
+		in, err := anchorPlanSourceFile(ValidateIn{Action: "plan_source", File: rel}, func() (string, error) { return root, nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(in.File) != planSourceMaxPathBytes+1 {
+			t.Fatalf("anchored file has %d bytes, want %d", len(in.File), planSourceMaxPathBytes+1)
+		}
+		_, err = validate(root, in)
+		planSourceDomainError(t, err)
+	})
+}
+
+func TestAnchorPlanSourceFile(t *testing.T) {
+	active := func() (string, error) { return "/active", nil }
+	fail := func() (string, error) { return "", errors.New("boom") }
+
+	pass := []struct {
+		name string
+		in   ValidateIn
+	}{
+		{"other action, relative", ValidateIn{Action: "plan_gates", File: "a.md"}},
+		{"empty file", ValidateIn{Action: "plan_source"}},
+		{"absolute file", ValidateIn{Action: "plan_source", File: "/abs/a.md"}},
+	}
+	for _, row := range pass {
+		t.Run(row.name, func(t *testing.T) {
+			// A failed active root must not matter: the input passes unchanged.
+			got, err := anchorPlanSourceFile(row.in, fail)
+			if err != nil || got.File != row.in.File {
+				t.Errorf("got %+v, %v; want %+v unchanged", got, err, row.in)
+			}
+		})
+	}
+
+	t.Run("relative file", func(t *testing.T) {
+		got, err := anchorPlanSourceFile(ValidateIn{Action: "plan_source", File: "sub/a.md"}, active)
+		if err != nil || got.File != filepath.Join("/active", "sub", "a.md") {
+			t.Errorf("got %q, %v", got.File, err)
+		}
+	})
+
+	t.Run("active root fails", func(t *testing.T) {
+		cause := "Bearer abcdefghijklmnop " + strings.Repeat("a", planSourceTextCap)
+		failCause := func() (string, error) { return "", errors.New(cause) }
+		_, err := anchorPlanSourceFile(ValidateIn{Action: "plan_source", File: "a.md"}, failCause)
+		var ie *mcpserver.InfraError
+		if !errors.As(err, &ie) {
+			t.Fatalf("err = %v (%T), want InfraError", err, err)
+		}
+		masked := "Bearer [REDACTED] "
+		want := "resolve active worktree for plan_source: " + masked + strings.Repeat("a", planSourceTextCap-len(masked)) + "…"
+		if ie.Msg != want {
+			t.Errorf("Msg = %q, want %q", ie.Msg, want)
+		}
+		if ie.Suggestion == "" {
+			t.Error("InfraError must carry a Suggestion")
+		}
+	})
+}
+
+func TestPlanSource_InputStateParity(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "real.md"), gatePlan(gateTask{Num: 1}))
+	if err := os.Symlink(filepath.Join(root, "real.md"), filepath.Join(root, "link.md")); err != nil {
+		t.Skipf("symlink not available (%v)", err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "folder"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(root, "notes.md"), "# Notes\n\nno task heading\n")
+	writeFile(t, filepath.Join(root, "big.md"), planSourceSized(maxPlanFileBytes+1))
+
+	// Rows where both actions return the same DomainError text.
+	t.Run("file empty", func(t *testing.T) {
+		for _, action := range []string{"plan_gates", "plan_source"} {
+			_, err := validate(root, ValidateIn{Action: action})
+			if de := planSourceDomainError(t, err); de.Msg != action+": file is required" {
+				t.Errorf("%s: Msg = %q", action, de.Msg)
+			}
+		}
+	})
+
+	// Rows where plan_gates refuses and plan_source returns a finding.
+	findingRows := []struct {
+		name string
+		file string
+		id   string
+	}{
+		{"path absent", "absent.md", "PS2"},
+		{"path is a folder", "folder", "PS2"},
+		{"over 8 MiB", "big.md", "PS2"},
+		{"no task heading", "notes.md", "PS3"},
+	}
+	for _, row := range findingRows {
+		t.Run(row.name, func(t *testing.T) {
+			file := filepath.Join(root, row.file)
+			_, err := validate(root, ValidateIn{Action: "plan_gates", File: file})
+			planSourceDomainError(t, err)
+			out, err := validate(root, ValidateIn{Action: "plan_source", File: file})
+			if err != nil {
+				t.Fatalf("plan_source returned an error: %v", err)
+			}
+			if len(out.Findings) != 1 || out.Findings[0].ID != row.id {
+				t.Errorf("Findings = %v, want one %s", out.Findings, row.id)
+			}
+		})
+	}
+
+	// Rows where both accept the file.
+	for _, name := range []string{"real.md", "link.md"} {
+		t.Run("accepted "+name, func(t *testing.T) {
+			file := filepath.Join(root, name)
+			if _, err := validate(root, ValidateIn{Action: "plan_gates", File: file}); err != nil {
+				t.Fatalf("plan_gates: %v", err)
+			}
+			out, err := validate(root, ValidateIn{Action: "plan_source", File: file})
+			if err != nil || len(out.Findings) != 0 {
+				t.Errorf("plan_source = %v, %v; want no finding", out.Findings, err)
+			}
+		})
+	}
+}
+
+func TestPlanSource_OtherFields(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "notes.md"), "# Notes\n\nno task heading\n")
+	file := filepath.Join(root, "notes.md")
+
+	base, err := validate(root, ValidateIn{Action: "plan_source", File: file})
+	if err != nil || len(base.Findings) != 1 {
+		t.Fatalf("base = %v, %v", base.Findings, err)
+	}
+
+	t.Run("handoff", func(t *testing.T) {
+		_, err := validate(root, ValidateIn{Action: "plan_source", File: file, Handoff: true})
+		planSourceDomainError(t, err)
+	})
+
+	ignored := []struct {
+		name string
+		in   ValidateIn
+	}{
+		{"final", ValidateIn{Final: true}},
+		{"template", ValidateIn{Template: "t.md"}},
+		{"strict", ValidateIn{Strict: true}},
+		{"section", ValidateIn{Section: "s"}},
+		{"activeWorktree", ValidateIn{ActiveWorktree: true}},
+		{"candidatesJson", ValidateIn{CandidatesJSON: "[]"}},
+		{"scopeIds", ValidateIn{ScopeIDs: []string{"a"}}},
+		{"body", ValidateIn{Body: "b"}},
+	}
+	for _, row := range ignored {
+		t.Run(row.name, func(t *testing.T) {
+			in := row.in
+			in.Action, in.File = "plan_source", file
+			got, err := validate(root, in)
+			if err != nil || len(got.Findings) != 1 || got.Findings[0] != base.Findings[0] {
+				t.Errorf("got %v, %v; want %v", got.Findings, err, base.Findings)
+			}
+		})
+	}
+}
+
+func TestPlanSource_ActionWiring(t *testing.T) {
+	typ := reflect.TypeOf(ValidateIn{})
+	f, _ := typ.FieldByName("Action")
+	if !strings.Contains(f.Tag.Get("jsonschema"), "enum=plan_source") || !strings.Contains(f.Tag.Get("jsonschema_description"), "plan_source") {
+		t.Errorf("Action tag does not name plan_source: %q", f.Tag)
+	}
+	f, _ = typ.FieldByName("File")
+	if !strings.Contains(f.Tag.Get("jsonschema_description"), "plan_gates and plan_source actions") {
+		t.Errorf("File description does not name plan_source: %q", f.Tag.Get("jsonschema_description"))
+	}
+	_, err := validate(t.TempDir(), ValidateIn{Action: "nope"})
+	var de *mcpserver.DomainError
+	if !errors.As(err, &de) || !strings.Contains(de.Suggestion, "plan_gates, plan_source") {
+		t.Errorf("unknown action error must list plan_source: %v", err)
 	}
 }

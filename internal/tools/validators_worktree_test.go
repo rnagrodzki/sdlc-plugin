@@ -182,3 +182,34 @@ func TestValidate_PlanGates_ReadsActiveWorktree(t *testing.T) {
 		t.Errorf("plan_gates with no active worktree must be an error result naming the resolution:\n%s", text)
 	}
 }
+
+// plan_source anchors a relative file to the ACTIVE worktree and classifies it
+// there, while a topic file is still found by the preplan folder of the MAIN
+// worktree.
+func TestValidate_PlanSourceActiveRoot(t *testing.T) {
+	mainDir, linkedDir := validateWorktreeFixture(t)
+	writeFile(t, filepath.Join(linkedDir, "plan.md"), planSourceTestPlan)
+	writeFile(t, filepath.Join(mainDir, "plan.md"), "# Notes\n\nno task heading\n")
+
+	t.Chdir(linkedDir)
+	res, text := callRegisteredValidate(t, map[string]any{"action": "plan_source", "file": "plan.md"})
+	if res.IsError {
+		t.Fatalf("plan_source from the linked tree returned an error:\n%s", text)
+	}
+	if strings.Contains(text, "PS3") || !strings.Contains(text, "(none)") {
+		t.Errorf("a plan in the linked tree must give no finding, shown as (none):\n%s", text)
+	}
+
+	topic := filepath.Join(mainDir, paths.DataDir, paths.PreplanSubdir, "topic.md")
+	writeFile(t, topic, planSourceTestPlan)
+	res, text = callRegisteredValidate(t, map[string]any{"action": "plan_source", "file": topic})
+	if res.IsError || !strings.Contains(text, "PS1") {
+		t.Errorf("a file in the main preplan folder must give PS1:\n%s", text)
+	}
+
+	t.Chdir(filepath.Join(mainDir, ".git"))
+	res, text = callRegisteredValidate(t, map[string]any{"action": "plan_source", "file": "plan.md"})
+	if !res.IsError || !strings.Contains(text, "resolve active worktree for plan_source") {
+		t.Errorf("a relative file with no active worktree must be an error result naming the resolution:\n%s", text)
+	}
+}
