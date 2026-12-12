@@ -1623,7 +1623,7 @@ func TestDashboardCard_Registration(t *testing.T) {
 		t.Fatalf("tools = %v, want only dashboard_card", resp.Tools)
 	}
 	tool := resp.Tools[0]
-	wantDesc := "Show one ship, execute or plan run as an MCP App card (view ui://sdlc/dashboard-card) in a client that supports MCP Apps. A process in a T3 Code thread (T3CODE_THREAD_ID set) also counts as such a client, whatever capabilities the client announces. Other clients get the card as a text block, plus the dashboard link of the run when the dashboard runs. Requires: runId. Optional: final (end card), snapshot (middle card, no refresh). A plan run also gives planFile, guardrails and findings, durationMs on each finished step, and rounds on the review step. Reads the run state files in <main-worktree>/.sdlc-v2/runs, the evidence folder of a plan run and the dashboard server record, probes that server over loopback HTTP, and writes nothing. Call it at each card point of a top-level ship run, a standalone execute run or a plan run. Errors: DomainError for a bad runId, a missing run, or a run of another T3 thread. DataError when the run is not found and some run files could not be read, or, in a T3 Code thread, when the run stores a t3ThreadId that is not a string. InfraError when the runs folder cannot be listed. A dashboard server record that cannot be read is not an error: the text card says that the link is unavailable."
+	wantDesc := "Show one ship, execute or plan run, or one preplan topic, as an MCP App card (view ui://sdlc/dashboard-card) in a client that supports MCP Apps. A process in a T3 Code thread (T3CODE_THREAD_ID set) also counts as such a client, whatever capabilities the client announces. Other clients get the card as a text block, plus the dashboard link of the run when the dashboard runs. Requires: exactly one of runId, topic. Optional: final (end card), snapshot (middle card, no refresh). A plan run also gives planFile, guardrails and findings, durationMs on each finished step, and rounds on the review step. Reads the run state files in <main-worktree>/.sdlc-v2/runs, the evidence folder of a plan run and the dashboard server record, probes that server over loopback HTTP, and writes nothing. Call it at each card point of a top-level ship run, a standalone execute run, a plan run or a preplan dialogue: when the dialogue starts, after each guardrail check, and at the end. For a topic: reads the one topic file in <main-worktree>/.sdlc-v2/preplan, at most 8 MiB, and never creates one. A file that plan_support preplan_check refuses for a missing Status and Started line still gives a card, with status unknown. Errors for a topic: DomainError for a bad name, no file, or a file that is not regular. DataError for two matching files or a file over 8 MiB. InfraError when the folder or the file cannot be read. A code fence that is open at the end of the topic file is not an error: the last sentence of summary is the warning, and the sections after the fence have the status not read. Errors: DomainError for a bad runId, a missing run, or a run of another T3 thread. DataError when the run is not found and some run files could not be read, or, in a T3 Code thread, when the run stores a t3ThreadId that is not a string. InfraError when the runs folder cannot be listed. A dashboard server record that cannot be read is not an error: the text card says that the link is unavailable."
 	if tool.Description != wantDesc {
 		t.Errorf("Description = %q, want %q", tool.Description, wantDesc)
 	}
@@ -1632,12 +1632,23 @@ func TestDashboardCard_Registration(t *testing.T) {
 	schema, _ := tool.InputSchema.(map[string]any)
 	props, _ := schema["properties"].(map[string]any)
 	runIDProp, _ := props["runId"].(map[string]any)
-	wantRunID := fmt.Sprintf("Plain text: the state file name of a ship, execute or plan run, without .json: ship-, execute- or plan-, then 1 to %d characters of A-Z a-z 0-9 . _ -. Example: ship-feat-x-20261116T175538Z", t3.MaxRunSlugLen)
+	wantRunID := fmt.Sprintf("Plain text: the state file name of a ship, execute or plan run, without .json: ship-, execute- or plan-, then 1 to %d characters of A-Z a-z 0-9 . _ -. Send runId or topic, not both. Example: ship-feat-x-20261116T175538Z", t3.MaxRunSlugLen)
 	if got := runIDProp["description"]; got != wantRunID {
 		t.Errorf("runId description = %v, want %q", got, wantRunID)
 	}
+	// The topic description states the length limit as a literal; it must
+	// follow preplanTopicMaxChars.
+	topicProp, _ := props["topic"].(map[string]any)
+	wantTopic := fmt.Sprintf("Plain text: the name of a preplan topic, one line, 1 to %d characters, with at least one ASCII letter or digit. The topic file must exist. Send runId or topic, not both. Example: login code", preplanTopicMaxChars)
+	if got := topicProp["description"]; got != wantTopic {
+		t.Errorf("topic description = %v, want %q", got, wantTopic)
+	}
+	// The tool takes one of two subjects, so the schema requires neither.
+	if got, ok := schema["required"]; ok {
+		t.Errorf("required = %v, want no required property", got)
+	}
 	a := tool.Annotations
-	if a == nil || a.Title != "Show a run card" || !a.ReadOnlyHint || !a.IdempotentHint ||
+	if a == nil || a.Title != "Show a run or topic card" || !a.ReadOnlyHint || !a.IdempotentHint ||
 		a.DestructiveHint == nil || *a.DestructiveHint || a.OpenWorldHint == nil || *a.OpenWorldHint {
 		t.Errorf("annotations = %+v, want read-only, idempotent, not destructive, not open-world", a)
 	}

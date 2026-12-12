@@ -22,9 +22,11 @@ import (
 // dashboard_card tool
 // ---------------------------------------------------------------------------
 
-// DashboardCardIn is the input for the dashboard_card tool.
+// DashboardCardIn is the input for the dashboard_card tool. Exactly one of
+// RunID and Topic is set (dashboardCardCheckSubject).
 type DashboardCardIn struct {
-	RunID    string `json:"runId" jsonschema_description:"Plain text: the state file name of a ship, execute or plan run, without .json: ship-, execute- or plan-, then 1 to 200 characters of A-Z a-z 0-9 . _ -. Example: ship-feat-x-20261116T175538Z"`
+	RunID    string `json:"runId,omitempty" jsonschema_description:"Plain text: the state file name of a ship, execute or plan run, without .json: ship-, execute- or plan-, then 1 to 200 characters of A-Z a-z 0-9 . _ -. Send runId or topic, not both. Example: ship-feat-x-20261116T175538Z"`
+	Topic    string `json:"topic,omitempty" jsonschema_description:"Plain text: the name of a preplan topic, one line, 1 to 50 characters, with at least one ASCII letter or digit. The topic file must exist. Send runId or topic, not both. Example: login code"`
 	Final    bool   `json:"final,omitempty" jsonschema_description:"Plain JSON bool. true for the end card: the view does not refresh, and a ship or execute run whose state still says running shows as stopped, resumable, and such a plan run shows as not finished. Omitted: the start card, which refreshes while the run runs. Example: true"`
 	Snapshot bool   `json:"snapshot,omitempty" jsonschema_description:"Plain JSON bool. true for a middle card: the view draws the run once and does not refresh. final wins when both are true. Omitted: a live card. Example: true"`
 }
@@ -65,7 +67,8 @@ type DashboardCardWave struct {
 	TasksTotal int    `json:"tasksTotal" jsonschema_description:"Count of all tasks of the wave: the same value as tasksTotal of that wave step."`
 }
 
-// DashboardCardOut is the output of the dashboard_card tool. A tool
+// DashboardCardOut is the output of the dashboard_card tool for a run
+// (DashboardCardTopicOut is the output for a preplan topic). A tool
 // registered with RegisterUI also returns it as structuredContent.
 type DashboardCardOut struct {
 	Summary      string                    `json:"summary" jsonschema_description:"One line: the kind, run id, branch and status of the run."`
@@ -112,7 +115,7 @@ var dashboardCardHTML string
 var dashboardCardNetworkRe = regexp.MustCompile(`(?i)\bsrc\s*=|\bhref\s*=\s*["']?\s*(https?:|//)|\bfetch\s*\(|XMLHttpRequest`)
 
 // dashboardCardDescription is the MCP description of dashboard_card.
-const dashboardCardDescription = "Show one ship, execute or plan run as an MCP App card (view ui://sdlc/dashboard-card) in a client that supports MCP Apps. A process in a T3 Code thread (T3CODE_THREAD_ID set) also counts as such a client, whatever capabilities the client announces. Other clients get the card as a text block, plus the dashboard link of the run when the dashboard runs. Requires: runId. Optional: final (end card), snapshot (middle card, no refresh). A plan run also gives planFile, guardrails and findings, durationMs on each finished step, and rounds on the review step. Reads the run state files in <main-worktree>/.sdlc-v2/runs, the evidence folder of a plan run and the dashboard server record, probes that server over loopback HTTP, and writes nothing. Call it at each card point of a top-level ship run, a standalone execute run or a plan run. Errors: DomainError for a bad runId, a missing run, or a run of another T3 thread. DataError when the run is not found and some run files could not be read, or, in a T3 Code thread, when the run stores a t3ThreadId that is not a string. InfraError when the runs folder cannot be listed. A dashboard server record that cannot be read is not an error: the text card says that the link is unavailable."
+const dashboardCardDescription = "Show one ship, execute or plan run, or one preplan topic, as an MCP App card (view ui://sdlc/dashboard-card) in a client that supports MCP Apps. A process in a T3 Code thread (T3CODE_THREAD_ID set) also counts as such a client, whatever capabilities the client announces. Other clients get the card as a text block, plus the dashboard link of the run when the dashboard runs. Requires: exactly one of runId, topic. Optional: final (end card), snapshot (middle card, no refresh). A plan run also gives planFile, guardrails and findings, durationMs on each finished step, and rounds on the review step. Reads the run state files in <main-worktree>/.sdlc-v2/runs, the evidence folder of a plan run and the dashboard server record, probes that server over loopback HTTP, and writes nothing. Call it at each card point of a top-level ship run, a standalone execute run, a plan run or a preplan dialogue: when the dialogue starts, after each guardrail check, and at the end. For a topic: reads the one topic file in <main-worktree>/.sdlc-v2/preplan, at most 8 MiB, and never creates one. A file that plan_support preplan_check refuses for a missing Status and Started line still gives a card, with status unknown. Errors for a topic: DomainError for a bad name, no file, or a file that is not regular. DataError for two matching files or a file over 8 MiB. InfraError when the folder or the file cannot be read. A code fence that is open at the end of the topic file is not an error: the last sentence of summary is the warning, and the sections after the fence have the status not read. Errors: DomainError for a bad runId, a missing run, or a run of another T3 thread. DataError when the run is not found and some run files could not be read, or, in a T3 Code thread, when the run stores a t3ThreadId that is not a string. InfraError when the runs folder cannot be listed. A dashboard server record that cannot be read is not an error: the text card says that the link is unavailable."
 
 // dashboardCardCheckView returns an error when html is larger than
 // dashboardCardMaxHTML or has text that dashboardCardNetworkRe matches.
@@ -279,6 +282,34 @@ func dashboardCardServerFrom(res dashboard.Result) (string, dashboardCardServer)
 // point, in place of the card.
 func dashboardCardShowsView(ctx mcpserver.Ctx, threadID string) bool {
 	return ctx.SupportsMCPApps() || threadID != ""
+}
+
+// dashboardCardCheckSubject returns a DomainError unless exactly one of runId
+// and topic is set. A blank or whitespace value counts as not sent.
+func dashboardCardCheckSubject(in DashboardCardIn) error {
+	const suggestion = "Send runId for a ship, execute or plan run, or topic for a preplan topic."
+	hasRun, hasTopic := strings.TrimSpace(in.RunID) != "", strings.TrimSpace(in.Topic) != ""
+	switch {
+	case hasRun && hasTopic:
+		return &mcpserver.DomainError{Msg: "use runId or topic, not both", Suggestion: suggestion}
+	case !hasRun && !hasTopic:
+		return &mcpserver.DomainError{Msg: "runId or topic is required", Suggestion: suggestion}
+	}
+	return nil
+}
+
+// dashboardCardCall checks the subject of in and returns the card of that
+// subject: a DashboardCardOut for a run (dashboardCard) or a
+// DashboardCardTopicOut for a topic (dashboardCardTopic). threadID and
+// showsView are the same as in dashboardCard.
+func dashboardCardCall(root, threadID string, showsView bool, in DashboardCardIn) (any, error) {
+	if err := dashboardCardCheckSubject(in); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(in.Topic) != "" {
+		return dashboardCardTopic(root, showsView, in)
+	}
+	return dashboardCard(root, threadID, showsView, in)
 }
 
 // dashboardCard builds the card of run in.RunID under root. threadID is the
@@ -724,22 +755,24 @@ func RegisterDashboardCardTools(s *mcpserver.Server) {
 	mcpserver.RegisterUI(s, dashboardCardToolName,
 		dashboardCardDescription,
 		mcpserver.Annotations{
-			Title:       "Show a run card",
+			Title:       "Show a run or topic card",
 			ReadOnly:    true,
 			Destructive: false,
 			Idempotent:  true,
 			OpenWorld:   false, // the only HTTP call is the loopback health probe of the local dashboard server
 		},
 		mcpserver.UIResource{URI: dashboardCardViewURI, Name: "dashboard-card", HTML: dashboardCardHTML},
-		func(ctx mcpserver.Ctx, in DashboardCardIn) (DashboardCardOut, error) {
+		// The output type is any: a run and a topic have two shapes, and each
+		// result has only the fields of its own type.
+		func(ctx mcpserver.Ctx, in DashboardCardIn) (any, error) {
 			// Same root as the dashboard tool: the main worktree, so a
-			// linked worktree reads the runs of the main worktree.
+			// linked worktree reads the runs and topics of the main worktree.
 			root, err := dashboardRoot()
 			if err != nil {
-				return DashboardCardOut{}, err
+				return nil, err
 			}
 			threadID := t3.ThreadID()
-			return dashboardCard(root, threadID, dashboardCardShowsView(ctx, threadID), in)
+			return dashboardCardCall(root, threadID, dashboardCardShowsView(ctx, threadID), in)
 		},
 	)
 }
