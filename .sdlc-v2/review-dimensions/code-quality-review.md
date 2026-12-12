@@ -95,6 +95,7 @@ Review Go source changes for baseline code quality in this module
   finding. This extends the format-derived literal rule above, which names only
   values derived from a format. Example: doc comments that restated a size
   limit as a number beside the constant that holds it.
+- A number derived from the content of a list or a table (a column width from the longest name, the count of members, an offset after the last entry) is computed from that list in one place, never typed as a literal. A typed width or count passes until a longer name or a new member arrives, and then the output breaks with no compile error. For each numeric constant that the change adds beside a list of names, compare it with the longest member and with the length of the list, and derive it. A test adds a member longer than the current longest and asserts the layout. This extends the format-derived literal bullet above, which names a number derived from a format and not from a list. Example: a name width of 21 typed as a constant that matched the longest section name.
 - A string that is a value of a closed set (a phase, a status, a step name, a
   reason) is not typed inline where the package names that set with constants.
   Grep the package for the literal and for the constants of the set before
@@ -114,6 +115,7 @@ Review Go source changes for baseline code quality in this module
   bullet above, which asks that a literal is replaced by a constant and does not
   say where the constants of a set live. Example: section-name constants defined
   in three places, and an action list typed in four places.
+- A constant that names a value of one set (a status, a phase, a reason) is not used as display text. A label, a line of output or a placeholder that prints a status gets its own constant, or a helper that maps the status to its text. One constant with two meanings changes the output when the status is renamed, and changes the status check when the text is edited. For each status constant that the change adds, grep its uses and read whether each use compares it or prints it. This extends the name-states-its-value bullet below. Example: a section status constant that also served as display text on a summary line.
 - A constant that names one member of a family of literals of one kind (a set of prefixes, markers or separators) MUST NOT sit beside inline copies of the other members. Grep the package for the sibling literals before adding the constant. Define one constant for each member in the one block that holds the family, or build each member from one helper, and use them at every site. A one-member constant with its siblings typed inline is a finding: a reader takes the constant for the full set, and the inline copies drift when a prefix changes. This extends the closed-set constants bullet above, which covers values of a set and not a family that is only partly named. Example: an inline prefix literal beside a constant for the other prefix.
 - Naming is consistent with sibling files in the same package — check for
   drift before introducing a second convention.
