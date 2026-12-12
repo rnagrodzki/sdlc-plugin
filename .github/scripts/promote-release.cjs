@@ -21,7 +21,8 @@
  *      must be above the latest stable tag, and the target must not be below
  *      the series. A target above the series prints a NOTICE line.
  *   2. git fetch --tags --force.
- *   3. Find the latest RC tag matching <series>-rc* (highest RC number).
+ *   3. Take the latest RC tag of the series: the highest number among tags of
+ *      the exact form <prefix><series>-rc<digits>. Any other tag is ignored.
  *   4. Error if no RC exists, or if the final tag already exists.
  *   5. Resolve the RC tag's commit SHA — this exact commit becomes the
  *      final release. The final tag is created AT THE RC's SHA, not at
@@ -74,35 +75,44 @@
 
 'use strict';
 
-/** @version 10 — promote-release script version. Bump when behavior changes. */
-const PROMOTE_RELEASE_SCRIPT_VERSION = 10;
+/** @version 11 — promote-release script version. Bump when behavior changes. */
+const PROMOTE_RELEASE_SCRIPT_VERSION = 11;
 
 /**
  * Allowlist for a branch name taken from the environment (RELEASE_BRANCH).
- * The name is interpolated into git/gh shell commands, so anything outside
- * this set (spaces, quotes, $, `, ;, ...) is rejected before use.
+ * Every command runs as a program with an argument list and no shell, so the
+ * name is never read as command text. The allowlist still rejects anything
+ * outside this set (spaces, quotes, $, `, ;, ...) before the name reaches a
+ * push target.
  */
 const SAFE_REF = /^[A-Za-z0-9._\/-]+$/;
 
 const fs   = require('node:fs');
 const path = require('node:path');
 const os   = require('node:os');
-const { execSync } = require('node:child_process');
+const { execFileSync } = require('node:child_process');
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
-function exec(cmd, opts = {}) {
+/**
+ * Run `file` with an argument list. No shell starts, so no argument has a
+ * special meaning. Returns trimmed stdout. On failure prints the error (with
+ * the program's stderr) and returns null.
+ */
+function exec(file, args, opts = {}) {
   try {
-    return execSync(cmd, { encoding: 'utf8', ...opts }).trim();
-  } catch (_) {
+    return execFileSync(file, args, { encoding: 'utf8', stdio: 'pipe', ...opts }).trim();
+  } catch (err) {
+    process.stderr.write(`${err.message.trim()}\n`);
     return null;
   }
 }
 
-function execOrThrow(cmd, opts = {}) {
-  return execSync(cmd, { encoding: 'utf8', stdio: 'pipe', ...opts }).trim();
+/** Same as exec, but a failure throws (err.message holds the program's stderr). */
+function execOrThrow(file, args, opts = {}) {
+  return execFileSync(file, args, { encoding: 'utf8', stdio: 'pipe', ...opts }).trim();
 }
 
 /**
@@ -113,8 +123,11 @@ function execOrThrow(cmd, opts = {}) {
  *                scaffolded workflow actually reads (default RELEASE_TOKEN).
  *   tagPush    — true when the rejected ref is a tag. method = "pr" only
  *                reroutes the version-bump commit, so it is not offered then.
+ *   prBranchPush — true when the rejected ref is the release/<tag> branch of
+ *                method = "pr". That method is already in use, so it is not
+ *                offered then.
  */
-function rulesetPushHint({ secretName, tagPush } = {}) {
+function rulesetPushHint({ secretName, tagPush, prBranchPush } = {}) {
   const secret = secretName || 'RELEASE_TOKEN';
   const lines = [
     'Push rejected by a branch/tag ruleset: the pushing identity is not on its bypass list',
@@ -126,7 +139,7 @@ function rulesetPushHint({ secretName, tagPush } = {}) {
     '     that is on the ruleset bypass list.',
     `  2. Set secret ${secret} to a fine-grained PAT of a user on the bypass list.`,
   ];
-  if (!tagPush) lines.push('  3. Use version.method = "pr" (release commits go through a PR).');
+  if (!tagPush && !prBranchPush) lines.push('  3. Use version.method = "pr" (release commits go through a PR).');
   lines.push('Docs: https://github.com/rnagrodzki/sdlc-plugin/blob/main/docs/versioning.md#protected-branches-and-rulesets');
   return lines.join('\n');
 }
@@ -156,16 +169,18 @@ function readPushAuthSecretName(repoRoot) {
 }
 
 /**
- * Run a `git push` command in repoRoot. On a ruleset rejection, rethrow
+ * Run `git push <pushArgs>` in repoRoot. On a ruleset rejection, rethrow
  * with the ruleset hint leading the message; otherwise rethrow as-is.
+ * hintOpts is passed on to rulesetPushHint.
  */
-function pushOrExplain(cmd, repoRoot) {
+function pushOrExplain(pushArgs, repoRoot, hintOpts = {}) {
   try {
-    return execOrThrow(cmd, { cwd: repoRoot });
+    return execOrThrow('git', ['push', ...pushArgs], { cwd: repoRoot });
   } catch (err) {
     const hint = classifyPushError(err.stderr, {
       secretName: readPushAuthSecretName(repoRoot),
-      tagPush: /refs\/tags\//.test(cmd),
+      tagPush: pushArgs.some((a) => /refs\/tags\//.test(a)),
+      ...hintOpts,
     });
     if (hint) throw new Error(`${hint}\n\n${String(err.stderr).trim()}`);
     throw err;
@@ -183,29 +198,30 @@ function pushOrExplain(cmd, repoRoot) {
 function deliverBump({ repoRoot, method, branch, targetTag }) {
   if (method === 'pr') {
     const prBranch = `release/${targetTag}`;
-    pushOrExplain(`git push origin "HEAD:refs/heads/${prBranch}"`, repoRoot);
-    const prUrl = execOrThrow(
-      `gh pr create --base "${branch}" --head "${prBranch}" ` +
-      `--title "chore(release): promote ${targetTag}" ` +
-      `--body "Automated version bump for ${targetTag}." --label "no-release"`,
-      { cwd: repoRoot });
+    pushOrExplain(['origin', `HEAD:refs/heads/${prBranch}`], repoRoot, { prBranchPush: true });
+    const prUrl = execOrThrow('gh', [
+      'pr', 'create', '--base', branch, '--head', prBranch,
+      '--title', `chore(release): promote ${targetTag}`,
+      '--body', `Automated version bump for ${targetTag}.`,
+      '--label', 'no-release',
+    ], { cwd: repoRoot });
     const prRef = prUrl || prBranch;
     console.log(`Release PR opened: ${prRef} (${prBranch} -> ${branch})`);
     try {
-      execOrThrow(`gh pr merge "${prRef}" --auto --squash --delete-branch`, { cwd: repoRoot });
+      execOrThrow('gh', ['pr', 'merge', prRef, '--auto', '--squash', '--delete-branch'], { cwd: repoRoot });
       console.log(`Auto-merge enabled for ${prRef}.`);
     } catch (err) {
       console.log(`WARNING: auto-merge not enabled for ${prRef}: ${err.message}. Merge it manually.`);
     }
     return { delivered: 'pr', prUrl };
   }
-  pushOrExplain(`git push origin "HEAD:${branch}"`, repoRoot);
+  pushOrExplain(['origin', `HEAD:${branch}`], repoRoot);
   return { delivered: 'push' };
 }
 
 /**
  * Write content to a temp file, execute fn(tmpPath), then clean up.
- * Avoids shell injection by never interpolating user content into commands.
+ * Keeps free text (notes, commit message) out of the argument lists.
  */
 function withTmpFile(content, fn) {
   const tmp = path.join(os.tmpdir(), `promote-release-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`);
@@ -357,7 +373,7 @@ function bumpSemver(version, level) {
  * Returns the full tag string (with prefix), or null if none exists.
  */
 function findLatestStableTag(repoRoot, tagPrefix) {
-  const out = execOrThrow('git tag --list --sort=-v:refname', { cwd: repoRoot });
+  const out = execOrThrow('git', ['tag', '--list', '--sort=-v:refname'], { cwd: repoRoot });
   if (!out) return null;
   for (const t of out.split('\n')) {
     if (!t.trim() || t.includes('-rc')) continue;
@@ -373,15 +389,19 @@ function findLatestStableTag(repoRoot, tagPrefix) {
 }
 
 /**
- * Find the active RC series: groups all "<prefix>X.Y.Z-rcN" tags by their
- * base version and returns the tags for the highest base version.
- * Returns { baseVersion, tags } (tags sorted ascending by RC number), or
- * null if no RC tags exist at all.
+ * Find the active RC series: groups all "<prefix>X.Y.Z-rc<digits>" tags by
+ * their base version and returns the tags for the highest base version. A tag
+ * with any other form (text after the number, no number) is not an RC: it is
+ * ignored and named in the log. This is the only RC list of the script.
+ * Returns { baseVersion, tags } (tags sorted ascending by RC number; two tags
+ * with one number, such as rc1 and rc01, keep git name order, so the last one
+ * is the latest), or null if no RC tags exist at all.
  */
 function findActiveRCSeries(repoRoot, tagPrefix) {
-  const out = execOrThrow('git tag --list', { cwd: repoRoot });
+  const out = execOrThrow('git', ['tag', '--list'], { cwd: repoRoot });
   if (!out) return null;
-  const rcPattern = /-rc(\d+)$/;
+  const rcPattern = /^(\d+\.\d+\.\d+)-rc(.*)$/;
+  const ignored = [];
   const series = {};  // baseVersion -> [{tag, num}]
   for (const t of out.split('\n')) {
     if (!t.trim()) continue;
@@ -393,11 +413,15 @@ function findActiveRCSeries(repoRoot, tagPrefix) {
     }
     const m = rcPattern.exec(v);
     if (!m) continue;
-    const base = v.slice(0, v.length - m[0].length);
-    if (!/^\d+\.\d+\.\d+$/.test(base)) continue;
+    const [, base, suffix] = m;
+    if (!/^\d+$/.test(suffix)) {
+      ignored.push(t);
+      continue;
+    }
     if (!series[base]) series[base] = [];
-    series[base].push({ tag: t, num: parseInt(m[1], 10) });
+    series[base].push({ tag: t, num: parseInt(suffix, 10) });
   }
+  if (ignored.length > 0) console.log(`Ignored tags (not an exact RC tag): ${ignored.join(', ')}`);
   let best = null;
   for (const [base, tags] of Object.entries(series)) {
     if (!best || semverGreater(base, best.baseVersion)) {
@@ -580,51 +604,16 @@ function stripRCEntries(repoRoot, changelogFile, tagPrefix, targetBase) {
 // ---------------------------------------------------------------------------
 
 /**
- * Find the latest RC tag for a target base version by scanning existing
- * tags for <prefix><base>-rc<N> and returning the one with the highest N.
- * Returns null if no RC tag exists.
+ * Resolve a tag to its commit SHA. Returns null when the tag is absent (git
+ * exit status 1). Any other git failure throws, so it never reads as "absent".
  */
-function findLatestRCTag(repoRoot, tagPrefix, targetBase) {
-  const out = exec('git tag --list', { cwd: repoRoot });
-  if (!out) return null;
-
-  const needle = `${tagPrefix}${targetBase}-rc`;
-  let bestTag = null;
-  let bestNum = -1;
-  for (const t of out.split('\n')) {
-    if (!t.startsWith(needle)) continue;
-    const n = parseInt(t.slice(needle.length), 10);
-    if (!isNaN(n) && n > bestNum) {
-      bestNum = n;
-      bestTag = t;
-    }
-  }
-  return bestTag;
-}
-
-/**
- * Find ALL RC tags for a target base version by scanning existing tags for
- * <prefix><base>-rc<N>, sorted ascending by RC number.
- * Returns [] if no RC tag exists.
- */
-function findAllRCTags(repoRoot, tagPrefix, targetBase) {
-  let out;
+function tagCommit(tag, repoRoot) {
   try {
-    out = execSync('git tag --list', { encoding: 'utf8', cwd: repoRoot, stdio: 'pipe' }).trim();
+    return execOrThrow('git', ['rev-parse', '--verify', '--quiet', `${tag}^{commit}`], { cwd: repoRoot });
   } catch (err) {
-    fail(`git tag --list failed (exit ${err.status}): ${err.message}`);
+    if (err.status === 1) return null;
+    throw err;
   }
-  if (!out) return [];
-
-  const needle = `${tagPrefix}${targetBase}-rc`;
-  const tags = [];
-  for (const t of out.split('\n')) {
-    if (!t.startsWith(needle)) continue;
-    const n = parseInt(t.slice(needle.length), 10);
-    if (!isNaN(n)) tags.push({ tag: t, num: n });
-  }
-  tags.sort((a, b) => a.num - b.num);
-  return tags.map((t) => t.tag);
 }
 
 /**
@@ -632,7 +621,7 @@ function findAllRCTags(repoRoot, tagPrefix, targetBase) {
  * Returns null if the tag doesn't exist or has no message.
  */
 function getTagMessage(tag, repoRoot) {
-  const msg = exec(`git tag -l --format='%(contents)' "${tag}"`, { cwd: repoRoot, shell: true });
+  const msg = exec('git', ['tag', '-l', '--format=%(contents)', tag], { cwd: repoRoot });
   return msg ? msg.trim() : null;
 }
 
@@ -640,10 +629,16 @@ function getTagMessage(tag, repoRoot) {
  * Read release notes for the RC tag: prefer the RC's GitHub Release body,
  * fall back to the annotated tag's message, fall back to a generic note.
  * Strips a stale "## [version]" heading if present (we recompute it).
+ * release-on-main.cjs creates no GitHub Release for an RC, so "release not
+ * found" is the normal case and prints nothing. Any other gh error is printed.
  */
 function readRCNotes(rcTag, repoRoot) {
-  const body = exec(`gh release view "${rcTag}" --json body --jq .body`, { cwd: repoRoot });
-  let notes = body;
+  let notes = null;
+  try {
+    notes = execOrThrow('gh', ['release', 'view', rcTag, '--json', 'body', '--jq', '.body'], { cwd: repoRoot });
+  } catch (err) {
+    if (!/release not found/i.test(err.message)) process.stderr.write(`${err.message.trim()}\n`);
+  }
   if (!notes) {
     notes = getTagMessage(rcTag, repoRoot);
   }
@@ -707,7 +702,7 @@ function main() {
   const tagPrefix = config.tag?.prefix || '';
 
   // Step 2: Fetch tags.
-  execOrThrow('git fetch --tags --force', { cwd: repoRoot });
+  execOrThrow('git', ['fetch', '--tags', '--force'], { cwd: repoRoot });
 
   // Step 3/4: Discover the active RC series, then auto-resolve the target
   // version by bumping the latest stable tag by the requested level.
@@ -734,20 +729,17 @@ function main() {
   console.log(`Latest stable: ${stableTag || '(none)'}`);
   console.log(`Target version: ${targetTag}`);
 
-  const rcTag = findLatestRCTag(repoRoot, tagPrefix, series.baseVersion);
-  if (!rcTag) {
-    fail(`No RC tags found for ${tagPrefix}${series.baseVersion}`);
-  }
+  // series.tags is sorted ascending by RC number: the last tag is the latest.
+  const rcTag = series.tags[series.tags.length - 1];
   console.log(`Latest RC for ${tagPrefix}${series.baseVersion}: ${rcTag}`);
 
   // Step 5: Error if the final tag already exists.
-  const existing = exec(`git rev-parse "${targetTag}^{commit}" 2>/dev/null`, { cwd: repoRoot, shell: true });
-  if (existing) {
+  if (tagCommit(targetTag, repoRoot)) {
     fail('Final tag already exists');
   }
 
   // Step 6: Resolve the RC tag's commit SHA — the final tag will point here.
-  const rcSha = exec(`git rev-parse "${rcTag}^{commit}" 2>/dev/null`, { cwd: repoRoot, shell: true });
+  const rcSha = tagCommit(rcTag, repoRoot);
   if (!rcSha) {
     fail(`Could not resolve commit for RC tag ${rcTag}`);
   }
@@ -758,9 +750,8 @@ function main() {
   // lose notes. Uses series.baseVersion (the RC series' own version), not
   // targetBase, since RC tags/notes/changelog entries are keyed to the RC
   // series, which may differ from the auto-resolved target version.
-  const allRCTags = findAllRCTags(repoRoot, tagPrefix, series.baseVersion);
-  const notes = readAllRCNotes(allRCTags, repoRoot);
-  console.log(`Aggregated notes from ${allRCTags.length} RC tag(s).`);
+  const notes = readAllRCNotes(series.tags, repoRoot);
+  console.log(`Aggregated notes from ${series.tags.length} RC tag(s).`);
 
   // Step 7: Bump version file (format-preserving), on current branch HEAD.
   // Gate matches release-on-main.cjs: skip in tag-only mode (no version file
@@ -779,8 +770,15 @@ function main() {
     const changelogFile = config.changelog.file || 'CHANGELOG.md';
     stripRCEntries(repoRoot, changelogFile, tagPrefix, series.baseVersion);
     if (prependChangelogIfMissing(repoRoot, changelogFile, targetBase, notes)) {
-      filesToAdd.push(changelogFile);
       console.log(`Changelog updated: ${changelogFile} (RC entries collapsed)`);
+    }
+    // Stage the changelog on every promotion, not only when the final entry
+    // was prepended: stripRCEntries may have removed RC sections from a
+    // changelog that already has the final entry, and that edit must land in
+    // the promotion commit. The staged-changes check below skips the commit
+    // when nothing changed.
+    if (fs.existsSync(path.join(repoRoot, changelogFile))) {
+      filesToAdd.push(changelogFile);
     }
   }
 
@@ -789,12 +787,12 @@ function main() {
   // irreversible happens).
   if (filesToAdd.length > 0) {
     for (const f of filesToAdd) {
-      execOrThrow(`git add "${f}"`, { cwd: repoRoot });
+      execOrThrow('git', ['add', '--', f], { cwd: repoRoot });
     }
 
     let hasStagedChanges;
     try {
-      execSync('git diff --cached --quiet', { cwd: repoRoot, stdio: 'pipe' });
+      execFileSync('git', ['diff', '--cached', '--quiet'], { cwd: repoRoot, stdio: 'pipe' });
       hasStagedChanges = false;
     } catch (err) {
       if (err.status === 1) {
@@ -806,7 +804,7 @@ function main() {
     if (hasStagedChanges) {
       const commitMsg = `chore(release): promote ${targetTag}`;
       withTmpFile(commitMsg, (tmpPath) => {
-        execOrThrow(`git commit -F "${tmpPath}"`, { cwd: repoRoot });
+        execOrThrow('git', ['commit', '-F', tmpPath], { cwd: repoRoot });
       });
 
       const method = config.method === 'push-with-secret' ? 'push' : (config.method || 'push');
@@ -822,14 +820,14 @@ function main() {
   // Step 11: Create the final annotated tag AT THE RC'S SHA (not HEAD — see
   // DECISIONS in the file header) and push it.
   withTmpFile(notes, (tmpPath) => {
-    execOrThrow(`git tag -a "${targetTag}" -F "${tmpPath}" "${rcSha}"`, { cwd: repoRoot });
+    execOrThrow('git', ['tag', '-a', targetTag, '-F', tmpPath, rcSha], { cwd: repoRoot });
   });
   try {
-    pushOrExplain(`git push origin "refs/tags/${targetTag}"`, repoRoot);
+    pushOrExplain(['origin', `refs/tags/${targetTag}`], repoRoot);
   } catch (err) {
     // Drop the local tag so a re-run does not trip on a tag that never
     // reached the remote.
-    if (exec(`git tag -d "${targetTag}"`, { cwd: repoRoot, stdio: 'pipe' }) === null) {
+    if (exec('git', ['tag', '-d', targetTag], { cwd: repoRoot }) === null) {
       console.log(`WARNING: could not delete local tag ${targetTag} after the failed push. Delete it by hand before a re-run.`);
     }
     throw err;
@@ -838,7 +836,7 @@ function main() {
 
   // Step 12: Create the final (non-pre-release) GitHub Release.
   withTmpFile(notes, (tmpPath) => {
-    execOrThrow(`gh release create "${targetTag}" --title "${targetTag}" --notes-file "${tmpPath}"`, { cwd: repoRoot });
+    execOrThrow('gh', ['release', 'create', targetTag, '--title', targetTag, '--notes-file', tmpPath], { cwd: repoRoot });
   });
   console.log(`GitHub release created for ${targetTag}.`);
 
@@ -856,10 +854,7 @@ function main() {
     let dispatchOk = false;
     for (let attempt = 1; attempt <= 2; attempt++) {
       try {
-        execOrThrow(
-          `gh workflow run release.yml --ref "${targetTag}"`,
-          { cwd: repoRoot }
-        );
+        execOrThrow('gh', ['workflow', 'run', 'release.yml', '--ref', targetTag], { cwd: repoRoot });
         dispatchOk = true;
         break;
       } catch (err) {
@@ -894,12 +889,12 @@ if (require.main === module) {
 
 module.exports = {
   PROMOTE_RELEASE_SCRIPT_VERSION,
-  findAllRCTags,
   readAllRCNotes,
   stripRCEntries,
   prependChangelogIfMissing,
   findActiveRCSeries,
   findLatestStableTag,
+  tagCommit,
   bumpSemver,
   parseSemver,
   resolvePromotionTarget,

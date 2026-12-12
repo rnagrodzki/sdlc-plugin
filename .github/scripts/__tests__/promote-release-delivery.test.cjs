@@ -184,4 +184,14 @@ describe('deliverBump — GH013 ruleset rejection', () => {
     assert.equal(remoteRef(ctx.bareDir, 'refs/tags/v1.0.1'), null);
     assert.doesNotMatch(r.ghLog, /release create/);
   });
+
+  test('method "pr": a rejected release/<tag> push does not offer method = "pr"', () => {
+    const ctx = setup('pr');
+    installRulesetHook(ctx.bareDir);
+    const r = runPromote(ctx);
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /Push rejected by a branch\/tag ruleset/);
+    assert.doesNotMatch(r.stderr, /method = "pr"/);
+    assert.equal(remoteRef(ctx.bareDir, 'refs/tags/v1.0.1'), null);
+  });
 });

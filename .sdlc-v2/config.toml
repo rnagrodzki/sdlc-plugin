@@ -496,31 +496,11 @@ erroring."""
 
 [execute.guardrails.shell-command-error-handling]
 severity = "error"
-description = """
-Shell commands executed by tooling/scripts must check and propagate exit \
-codes (e.g. an execOrThrow-equivalent, not a bare exec that swallows \
-non-zero status) -- a silently-ignored non-zero exit produces a false \
-success signal to the caller. The same holds for a false negative: when an \
-error-swallowing helper returns null or empty, that value must not flow into \
-a condition where it reads as a real negative answer (e.g. "not a \
-release-bump commit"). Use the throwing helper when the command is expected \
-to succeed."""
+description = 'Shell commands executed by tooling/scripts must check and propagate exit codes (e.g. an execOrThrow-equivalent, not a bare exec that swallows non-zero status) -- a silently-ignored non-zero exit produces a false success signal to the caller. The same holds for a false negative: when an error-swallowing helper returns null or empty, that value must not flow into a condition where it reads as a real negative answer (e.g. "not a release-bump commit"). Use the throwing helper when the command is expected to succeed. A command run only for its effect (for example git fetch --tags --force before a tag read) is checked too: a non-zero exit stops the run, or the log names it with the trimmed stderr. The helper that runs a program pipes stderr (stdio set to pipe) and puts that text in the error or the log; an inherited stderr leaves a failure with no reason.'
 
 [execute.guardrails.sibling-payload-fix-parity]
 severity = "error"
-description = """
-Before marking done a task that modifies the copy-pasted CI payloads \
-(internal/tools/payloads/release-on-main.cjs, promote-release.cjs), \
-check the git diff: every cross-cutting fix, classifier, \
-hint or error branch must reach every sibling that shares the same push \
-helper or token chain, not just one or two. Also confirm each \
-.github/scripts/*.cjs mirror is byte-identical to its \
-internal/tools/payloads/ source. The same parity rule covers the sibling \
-workflow files (release workflows in .github/workflows/): concurrency group, \
-cancel-in-progress, permissions, and trigger filters are cross-cutting \
-settings; a change in one release workflow that pushes or tags a shared ref \
-must reach every sibling with the same push target, or the task must \
-explicitly document why they differ."""
+description = 'Before marking done a task that modifies the copy-pasted CI payloads (internal/tools/payloads/release-on-main.cjs, promote-release.cjs), check the git diff: every cross-cutting fix, classifier, hint or error branch must reach every sibling that shares the same push helper or token chain, not just one or two. Also confirm each .github/scripts/*.cjs mirror is byte-identical to its internal/tools/payloads/ source. The same parity rule covers the sibling workflow files (release workflows in .github/workflows/): concurrency group, cancel-in-progress, permissions, and trigger filters are cross-cutting settings; a change in one release workflow that pushes or tags a shared ref must reach every sibling with the same push target, or the task must explicitly document why they differ. A rule that decides one thing (the RC tag form) is written once per payload as a named helper that each site calls. Sibling copies accept and reject the same inputs; a test feeds each copy the same forms.'
 
 [execute.guardrails.test-body-execution-verified]
 severity = "error"
@@ -933,8 +913,8 @@ description = 'Before marking a task done that adds or changes a test for an out
 severity = 'error'
 
 [execute.guardrails.failed-call-error-keeps-reason]
-description = 'Before marking a task done that adds or changes a Go function that returns an error after a failed call, read each error it builds. The error wraps the cause with %w (or joins several with errors.Join) and names the operation. When the failed call runs a program such as git or gh, the error also carries the trimmed stderr text of that run, because a bare exit status does not tell the reader why the program refused. A fixed message that drops the cause or the stderr text fails the task. A function whose job is to classify or render an error is exempt. Add a test that makes the call fail (for example a missing ref in a temporary repository) and asserts that the returned error holds the reason and that errors.Is or errors.As reaches the cause. Record each error site checked and the test name in task verification.'
-severity = 'warning'
+description = 'Before marking a task done that adds or changes code that reports an error after a failed call, in a Go function or a CommonJS script (internal/tools/payloads/*.cjs), read each error it builds. A Go error wraps the cause with %w (or errors.Join) and names the operation. When the failed call runs a program such as git or gh, the error carries the trimmed stderr, because a bare exit status does not say why the program refused. A fixed message that drops the cause or the stderr fails the task. A helper never maps every failure to null, false or not found: only the documented absence text of the program (such as release not found) counts as absent, and any other failure is printed or thrown with its stderr. A function whose job is to classify or render an error is exempt. Add a test that makes the call fail and asserts the reason: errors.Is or errors.As reaches the cause in Go; for a script, a fake program prints the stderr. Record each site and test name in task verification.'
+severity = 'error'
 
 [execute.guardrails.repeated-work-written-once-2]
 description = 'Before marking a task done that adds or changes Go code that serves one request or one call, compare the functions it adds with each other and trace each source of a value through the call chain. (1) Two functions whose bodies differ only in one value or one called function (for example two handlers that load a record by a different key) are one function: write it once with that value or function as a parameter. (2) A source that can change between two reads (the clock, an environment variable, a config read, a file read) is read once at the entry of the chain and the value is passed down, so the parts of one answer agree (one timestamp for one record) and the work runs once. When two reads must differ, state why in task verification. For (2), add a test with a fake source that returns a new value on each call, and assert that the output holds one value. Record the functions compared, each source and the sites that read it in task verification.'
@@ -1134,4 +1114,16 @@ severity = 'warning'
 
 [execute.guardrails.stated-number-in-tag-pinned-by-test]
 description = "Before marking a task done that adds or changes a number or a count of members in a struct tag or in a registered description (for example 'first 4096 bytes' or '8 sections'), list each one and name the constant or the list that holds the real value. A tag must be a string literal and cannot be built from the constant, so add a test that reads the tag (by reflection or from the registered tool schema) and asserts that the text holds the number of the constant, or the length of the canonical list. A test that types the same number again does not count. A stated number with no such test fails the task. Record each tag, its constant and the test name in task verification."
+severity = 'error'
+
+[execute.guardrails.banned-construct-scan-covers-whole-family]
+description = 'Before marking a task done that adds or changes a test or check that scans source files for a banned construct (for example code that starts a shell, in a family of sibling scripts), list the files it reads and the spellings it bans. (1) One shared list names every file of the family, and every file gets the same ban list. A file with its own shorter list fails the task. (2) The ban list names each spelling the language allows, such as a call that runs a command string and an option that turns the shell on, not only the first spelling the task met. (3) The scan fails when it reads no file or when a named member of the family is missing from the files it read. A pass over an empty set is not a pass. (4) A table test of the detector has one row for each file of the family and one row for each banned spelling, and each row asserts that the detector reports it. Record each file, spelling and test name in task verification.'
+severity = 'error'
+
+[execute.guardrails.recovery-hint-options-fit-rejected-target]
+description = 'Before marking a task done that adds or changes a hint, a Next or an error text in a CommonJS payload (internal/tools/payloads/*.cjs) that offers the reader options to fix a rejected call, list each kind of target that the call can reject (a tag, a branch, the release/<tag> branch of a PR delivery) and each option the text can show. Read each option against each kind. The option changes the failing condition for that kind, and it is not a setting that the run already uses. An option that cannot help for a kind is left out of the text for that kind. One helper builds the text and takes the kind as input. Add a test that renders the text for each kind and asserts the whole text, including each option that must be absent. Record each kind, each option and the test names in task verification.'
+severity = 'error'
+
+[execute.guardrails.cross-language-value-rule-parity]
+description = 'Before marking a task done that adds or changes a rule that decides what a value is (the accepted form of a tag, a version, a branch name, a path or an id), grep the repo for each other place that decides the same thing: a Go function, a CommonJS payload under internal/tools/payloads and its .github/scripts mirror, a regex in a workflow, a doc example. List each place and its pattern. Every place accepts and rejects the same inputs, or task verification names the difference and its reason. Build the patterns from one source when the language allows it. When it does not, one shared table of accepted and rejected forms (for example a pre-release suffix, a leading v, trailing text, an empty string) is fed to each place by a test that asserts the same result from each. A place with its own typed-in pattern and no shared table fails the task. Record each place, its pattern and the test name in task verification.'
 severity = 'error'

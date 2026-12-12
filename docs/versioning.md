@@ -20,7 +20,7 @@ Each path is on or off independently — there is no single "mode" governing all
 
 **Which path determines the "current version"?** `versionFile.enabled` — not `tag.enabled` — decides where the current version is read from:
 - `versionFile.enabled: true` — the current version comes from the configured file (`versionSource.type` is `"file"`).
-- `versionFile.enabled: false` — the current version is derived from the highest semver git tag instead (`versionSource.type` is `"tag"`, `path` is empty). When no matching tags exist yet, the version defaults to `0.0.0`.
+- `versionFile.enabled: false` — the current version is derived from the highest semver git tag instead (`versionSource.type` is `"tag"`, `path` is empty). When no matching tags exist yet, the version defaults to `0.0.0`. When git cannot list the tags, the CI scripts stop with the git error. They do not use `0.0.0`.
 
 This holds regardless of whether `tag.enabled` is true — a project can read its version from a file while never creating tags, or derive its version from tags while never writing a file.
 
@@ -502,6 +502,19 @@ This creates:
 - Marker: `<!-- release-pre:rc -->`
 - On merge: CI creates tag `v1.3.0-rc1` (auto-incremented RC number) as a GitHub pre-release (when `tag.enabled`)
 
+The RC tag has this exact form:
+
+```
+<tag.prefix><X.Y.Z>-rc<N>
+```
+
+- `<tag.prefix>` is the `tag.prefix` value in `.sdlc-v2/config.toml`. The examples in this document use `v`.
+- `<X.Y.Z>` is the target version of the bump. It has no prefix and no suffix.
+- `<N>` is one or more digits. The scripts write `N` without a leading zero.
+- No text follows `<N>`. A tag such as `v1.3.0-rc7-test` or `v1.3.0-rc9x` is not counted as an RC tag. The scripts ignore it and name it in the log: `Ignored tags (not an exact RC tag): v1.3.0-rc7-test`.
+
+The script sets `N` to the highest existing RC number for the same `<X.Y.Z>`, plus 1. When no RC tag exists for that version, `N` is `1`.
+
 RC releases skip phase 2 (file writes) entirely — the `versionFile` and `changelog` paths are never touched for an RC, regardless of whether they're enabled. Only the `tag` path runs. The version file stays at the pre-bump value until the final release.
 
 ### Multiple RCs
@@ -521,10 +534,13 @@ When testing is complete, promote the latest RC to a final release without rebui
 2. Choose the bump level: `patch`, `minor`, or `major`. The workflow bumps the latest stable tag by this level to get the final version.
 3. The workflow (`promote-release.cjs`) will:
    - Run `git fetch --tags --force` to ensure all remote tags are present
-   - Find the latest RC tag of the active RC series (e.g., `v1.3.0-rc3` — the highest RC number)
+   - Find the latest RC tag of the active RC series (e.g., `v1.3.0-rc3` — the highest RC number). A tag with text after the RC number, such as `v1.3.0-rc7-test`, is ignored
    - Verify the final tag does not already exist (prevents duplicate promotions)
    - Create the final version tag at the **exact commit** where that RC tag points (no rebuild, no new commit at HEAD)
-   - Bump the version file (when `versionFile.enabled`) and prepend the changelog entry (when `changelog.enabled`) to the current branch HEAD as bookkeeping
+   - Bump the version file (when `versionFile.enabled`) and update the changelog (when `changelog.enabled`) on the current branch HEAD as bookkeeping. The changelog update:
+     - Removes each `## [<series base>-rcN]` section. `<series base>` is the base version of the RC series, for example `1.3.0`. A section ends at the next `## [` heading or at the end of the file.
+     - Prepends the final entry for the target version, when that entry is missing.
+     - Stages the changelog file on every promotion when the file exists. The promotion commit therefore includes the removed RC sections. When nothing changed, no commit is made.
    - Create a non-pre-release GitHub Release with notes aggregated from all RC releases, deduplicated and labeled per-RC
 
 | Final version compared to the RC series | Result |
@@ -640,9 +656,13 @@ Docs: https://github.com/rnagrodzki/sdlc-plugin/blob/main/docs/versioning.md#pro
 ```
 
 Option 2 names the configured `version.pushAuth.secretName` when one is set
-(the secret the scaffolded workflow actually reads). Option 3 is left out
-when the rejected ref is a tag — `method = "pr"` only reroutes the version
-bump commit, never the tag push.
+(the secret the scaffolded workflow actually reads). Option 3 is left out in
+two cases:
+
+- The rejected ref is a tag. `method = "pr"` only reroutes the version bump
+  commit, never the tag push.
+- The rejected ref is the `release/<tag>` branch. The run already uses
+  `method = "pr"`.
 
 Follow the "Per-repo setup checklist" under [Protected branches and
 rulesets](#protected-branches-and-rulesets) to configure one of the first
@@ -669,6 +689,8 @@ Expected behavior when `versionFile.enabled` is false. CI derives the current ve
 ### RC number unexpected
 
 RC numbers are determined by scanning existing tags. If `v1.3.0-rc1` and `v1.3.0-rc2` exist, the next RC is `v1.3.0-rc3`. Deleting tags can cause gaps but not collisions.
+
+Only tags of the exact form `<prefix>X.Y.Z-rc<number>` count. A tag with other text after the number, such as `v1.3.0-rc7-test`, is ignored.
 
 ### Tag prefix mismatch
 

@@ -246,6 +246,7 @@ describe('runRelease — ruleset-rejected branch push (push method)', () => {
     assert.equal(pathStatus.versionFile, 'failed', 'branch push is blocked by the ruleset hook');
     assert.equal(pathStatus.tag, 'ok', 'tag push targets a different ref and must still succeed');
     assert.match(captured, /Push rejected by a branch\/tag ruleset/);
+    assert.match(captured, /method = "pr"/, 'a direct push to main still offers the PR route');
     assert.match(captured, /docs\/versioning\.md#protected-branches-and-rulesets/);
   });
 });
@@ -325,7 +326,8 @@ describe('ruleset hint — configured pushAuth.secretName', () => {
         assert.match(err.message, /Set secret MY_BOT to a fine-grained PAT/);
         assert.doesNotMatch(err.message, /secret RELEASE_TOKEN/);
         assert.match(err.message, /already configured/);
-        assert.match(err.message, /method = "pr"/, 'branch push still offers the PR route');
+        // This push already runs under method = "pr", so it is no remedy.
+        assert.doesNotMatch(err.message, /method = "pr"/);
         return true;
       }
     );

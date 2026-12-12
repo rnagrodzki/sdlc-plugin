@@ -36,23 +36,34 @@
 
 'use strict';
 
-/** @version 4 — verify-release-intent script version. Bump when behavior changes. */
-const VERIFY_RELEASE_INTENT_SCRIPT_VERSION = 4;
+/** @version 5 — verify-release-intent script version. Bump when behavior changes. */
+const VERIFY_RELEASE_INTENT_SCRIPT_VERSION = 5;
 
 const fs   = require('node:fs');
 const path = require('node:path');
-const { execSync } = require('node:child_process');
+const { execFileSync } = require('node:child_process');
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
-function exec(cmd, opts = {}) {
+/**
+ * Run a program with an argument list and no shell, so a tag name, a tag
+ * prefix or a path is never read as command text. Returns trimmed stdout. On
+ * failure prints the error (with the program's stderr) and returns null.
+ */
+function exec(file, args, opts = {}) {
   try {
-    return execSync(cmd, { encoding: 'utf8', ...opts }).trim();
-  } catch (_) {
+    return execFileSync(file, args, { encoding: 'utf8', stdio: 'pipe', ...opts }).trim();
+  } catch (err) {
+    process.stderr.write(`${err.message.trim()}\n`);
     return null;
   }
+}
+
+/** Same as exec, but a failure throws (err.message holds the program's stderr). */
+function execOrThrow(file, args, opts = {}) {
+  return execFileSync(file, args, { encoding: 'utf8', stdio: 'pipe', ...opts }).trim();
 }
 
 // Collected validation failures, reported together at the end so a PR
@@ -285,8 +296,12 @@ function readVersionFromFile(config, repoRoot) {
   return { version };
 }
 
+/**
+ * Highest final X.Y.Z tag, without prefix, or null when the repo has none.
+ * A failed git call throws, so it never reads as "no tags".
+ */
 function highestSemverTag(repoRoot, tagPrefix) {
-  const out = exec('git tag --list --sort=-v:refname', { cwd: repoRoot });
+  const out = execOrThrow('git', ['tag', '--list', '--sort=-v:refname'], { cwd: repoRoot });
   if (!out) return null;
 
   for (const t of out.split('\n')) {
@@ -326,19 +341,26 @@ function bumpSemver(version, level) {
 /**
  * Find the next RC number for a given base version by scanning existing
  * tags. Format: <prefix><base>-rc<N> (no dot), e.g. v1.3.0-rc1, v1.3.0-rc2.
+ * Only an exact tag counts: the text after "-rc" must be digits only. Other
+ * tags of the base, such as v1.3.0-rc7-test, are ignored and named in the log.
+ * Kept identical to the copy in release-on-main.cjs.
  */
 function findNextRCNumber(repoRoot, tagPrefix, targetBase) {
-  const out = exec('git tag --list', { cwd: repoRoot });
-  if (!out) return 1;
-
+  const out = execOrThrow('git', ['tag', '--list'], { cwd: repoRoot });
   const needle = `${tagPrefix}${targetBase}-rc`;
+  const ignored = [];
   let maxRC = 0;
   for (const t of out.split('\n')) {
     if (!t.startsWith(needle)) continue;
     const suffix = t.slice(needle.length);
+    if (!/^\d+$/.test(suffix)) {
+      ignored.push(t);
+      continue;
+    }
     const n = parseInt(suffix, 10);
-    if (!isNaN(n) && n > maxRC) maxRC = n;
+    if (n > maxRC) maxRC = n;
   }
+  if (ignored.length > 0) console.log(`Ignored tags (not an exact RC tag): ${ignored.join(', ')}`);
   return maxRC + 1;
 }
 
@@ -346,13 +368,18 @@ function findNextRCNumber(repoRoot, tagPrefix, targetBase) {
  * Exact tag-existence check (mirrors gitx.TagExists's
  * `git rev-parse --verify refs/tags/<name>`), not a glob-matching
  * `git tag --list <pattern>` which could partial-match unrelated tags.
- * Stderr is redirected to /dev/null because "tag not found" is the
- * expected, common-case result (the target version usually isn't
- * released yet) — without this, every passing run would print a spurious
- * "fatal: ..." line to the CI log.
+ * With --quiet, git exits with status 1 and prints nothing when the tag is
+ * absent, the common case. Any other git failure throws, so it never reads as
+ * "absent".
  */
 function tagExists(repoRoot, tag) {
-  return exec(`git rev-parse --verify "refs/tags/${tag}" 2>/dev/null`, { cwd: repoRoot }) !== null;
+  try {
+    execOrThrow('git', ['rev-parse', '--verify', '--quiet', `refs/tags/${tag}`], { cwd: repoRoot });
+    return true;
+  } catch (err) {
+    if (err.status === 1) return false;
+    throw err;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -382,7 +409,7 @@ function main() {
   }
 
   // Step 1: Read PR labels.
-  const labelsRaw = exec(`gh pr view ${prNumber} --json labels`, { cwd: repoRoot });
+  const labelsRaw = exec('gh', ['pr', 'view', String(prNumber), '--json', 'labels'], { cwd: repoRoot });
   if (labelsRaw === null) {
     process.stderr.write(`Could not read labels for PR #${prNumber} via gh pr view.\n`);
     process.exit(1);
@@ -406,7 +433,7 @@ function main() {
   console.log(`PR #${prNumber} carries label: ${releaseLabel.label}`);
 
   // Step 3: Read PR body.
-  const bodyRaw = exec(`gh pr view ${prNumber} --json body`, { cwd: repoRoot });
+  const bodyRaw = exec('gh', ['pr', 'view', String(prNumber), '--json', 'body'], { cwd: repoRoot });
   if (bodyRaw === null) {
     process.stderr.write(`Could not read body for PR #${prNumber} via gh pr view.\n`);
     process.exit(1);
@@ -466,6 +493,17 @@ function main() {
     return;
   }
 
+  // Fetch before any tag is read: tag-only mode takes the current version from
+  // the tags, and Step 10 checks the target tag against them.
+  // A failed fetch leaves stale tags, so the check cannot give an answer.
+  try {
+    execOrThrow('git', ['fetch', '--tags', '--force'], { cwd: repoRoot });
+  } catch (err) {
+    fail(`Could not fetch tags, so the target tag cannot be checked: ${err.message.trim()}`);
+    reportAndExit();
+    return;
+  }
+
   const tagPrefix = config.tag?.prefix || '';
   let currentVersion;
   if (!config.versionFile?.enabled) {
@@ -490,12 +528,10 @@ function main() {
     return;
   }
 
-  // Step 10: fetch tags, then check the target tag doesn't already exist.
+  // Step 10: check the target tag doesn't already exist.
   // isRCRelease mirrors release-on-main.cjs's own derivation exactly
   // (label OR marker) so the target tag predicted here matches what
   // release-on-main.cjs will actually compute post-merge.
-  exec('git fetch --tags --force', { cwd: repoRoot });
-
   const isRCRelease = releaseLabel.isRC || hasPreReleaseMarker(body);
   let targetVersion = bumped;
   if (isRCRelease) {
@@ -517,11 +553,13 @@ function main() {
   reportAndExit();
 }
 
-try {
-  main();
-} catch (err) {
-  process.stderr.write(`Unexpected error in verify-release-intent.cjs: ${err.message}\n${err.stack}\n`);
-  process.exit(1);
-}
+module.exports = { VERIFY_RELEASE_INTENT_SCRIPT_VERSION, findNextRCNumber, tagExists };
 
-module.exports = { VERIFY_RELEASE_INTENT_SCRIPT_VERSION };
+if (require.main === module) {
+  try {
+    main();
+  } catch (err) {
+    process.stderr.write(`Unexpected error in verify-release-intent.cjs: ${err.message}\n${err.stack}\n`);
+    process.exit(1);
+  }
+}

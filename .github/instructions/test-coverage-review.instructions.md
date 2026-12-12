@@ -1,0 +1,33 @@
+---
+applyTo: "internal/**/*.go,cmd/**/*.go"
+---
+# test-coverage-review — Review Instructions
+
+New or changed Go source must ship with corresponding _test.go coverage, per this project's own plan.guardrails policy.
+
+Default severity: medium
+
+## Checks
+
+- A new or changed exported function, and an unexported helper with logic of its own, has a test that calls it with its edge inputs.
+- A new MCP tool handler has a unit test. A handler that writes files or git state also has an integration-tagged test.
+- Each fallible call has a test in which it fails. The test asserts the message and the cause with `errors.Is` or `errors.As`, not only a non-nil error.
+- Each rejection branch, each case of an error switch and its default arm has its own test.
+- A test reaches the code that its name claims. A name or comment that claims more than the assertions pin is a finding.
+- A new or changed output field is asserted through the registered tool, in its set form and its empty form. Null never appears where an empty list is expected.
+- Each value of a closed set (a mode, a kind, a config setting, a table entry) has a test. Count the values in the code and in the tests.
+- Two or more inputs that decide one result are tested in combination, not one at a time.
+- Code that handles sibling members (a plan list and an execute list, a user file and a project file) is tested for each member, with fixtures that differ.
+- A limit is tested at the limit and at limit+1. Both inputs come from the constant, not from a typed number.
+- A pattern or range is tested at its shortest and longest accepted form, one below, one above, and with a wrong character.
+- A negative test differs from a valid input only in the property under test.
+- A multi-step write is tested at each failure point, a failed restore included. The test asserts the files on disk.
+- An update of a stored row or table is tested with data that the update does not name. The test asserts that this data stays.
+- A parser of text has tests for damaged input: an indented row, CRLF line ends, a block that never closes, a wrong cell count.
+- Code that picks one item by a key is tested with a tie and with a missing or unreadable key.
+- Checks that run in a fixed order have a test that breaks two of them in one call and asserts which one wins.
+- A test checks the error of every call it uses to inspect state. A discarded error can pass for the wrong reason.
+- A skipped test has a linked follow-up. A test that skips as root gives no coverage in a root container.
+- A changed field type or JSON tag updates every existing test that asserts the old form.
+- A Node test file is wired into `.github/workflows/*.yml`.
+- A test that scans sibling files for a banned construct reads every file of the family from one shared list, applies the same ban list to each, and fails when it reads no file or misses a named member.

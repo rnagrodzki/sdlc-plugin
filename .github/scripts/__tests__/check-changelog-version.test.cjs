@@ -22,7 +22,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execSync } = require('node:child_process');
+const { execSync, spawnSync } = require('node:child_process');
 
 const { resolveVersionFromTags } = require('../check-changelog.cjs');
 
@@ -85,5 +85,24 @@ describe('resolveVersionFromTags', () => {
 
     const result = resolveVersionFromTags(dir, '');
     assert.equal(result, null);
+  });
+
+  test('throws when git cannot list the tags, and the script exits 2', () => {
+    const dir = mkTmpDir('check-changelog-not-a-repo-');
+    assert.throws(() => resolveVersionFromTags(dir, ''), /git tag --list failed/);
+
+    fs.mkdirSync(path.join(dir, '.sdlc-v2'));
+    fs.writeFileSync(
+      path.join(dir, '.sdlc-v2', 'config.toml'),
+      '[version]\n[version.changelog]\nenabled = true\n',
+    );
+    const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'check-changelog.cjs')], {
+      cwd: dir,
+      encoding: 'utf8',
+      env: { ...process.env, GITHUB_EVENT_NAME: 'push', GITHUB_REF_NAME: 'main' },
+    });
+    assert.equal(r.status, 2, r.stdout + r.stderr);
+    assert.match(r.stderr, /not a git repository/);
+    assert.match(r.stderr, /git tag --list failed/);
   });
 });

@@ -1,10 +1,12 @@
 package tools
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -969,9 +971,11 @@ func TestPrPrepare_IncludesVersionDiagnostics(t *testing.T) {
 		versionDetect: func(root, path, fileType string) (*version.VersionFile, error) {
 			return &version.VersionFile{Path: "version.txt", Type: "text", Version: "1.2.0"}, nil
 		},
-		gitFetchTags:     func(dir string) error { return nil },
-		gitTagList:       func(dir string) ([]string, error) { return []string{"v1.2.0"}, nil },
-		gitAllSemverTags: func(dir string) ([]string, error) { return []string{"v1.3.0-rc1", "v1.2.0"}, nil },
+		gitFetchTags: func(dir string) error { return nil },
+		gitTagList:   func(dir string) ([]string, error) { return []string{"v1.2.0"}, nil },
+		gitAllSemverTags: func(dir string) ([]string, error) {
+			return []string{"v1.3.0-rc7-test", "v1.3.0-rc1", "v1.2.1-rc7-test", "v1.2.0"}, nil
+		},
 		gitDefaultBranch: func(dir string) (string, error) { return "main", nil },
 		gitBaseBranch:    func(dir, configured string) (string, error) { return "main", nil },
 		gitTagsAtHead:    func(dir string) ([]string, error) { return nil, nil },
@@ -1022,12 +1026,17 @@ func TestPrPrepare_IncludesVersionDiagnostics(t *testing.T) {
 		t.Errorf("ConventionalSummary.Fix: got %d, want 1", out.ConventionalSummary.Fix)
 	}
 
-	// ExistingRCs — seeded with v1.3.0-rc1
-	if out.ExistingRCs == nil {
-		t.Fatal("expected ExistingRCs to be populated")
+	// ExistingRCs — only the exact tag v1.3.0-rc1 counts. The -rc7-test tags
+	// are no RC tags, so the patch base 1.2.1 has none and suggests none.
+	wantRCs := map[string][]string{"1.3.0": {"v1.3.0-rc1"}}
+	if !reflect.DeepEqual(out.ExistingRCs, wantRCs) {
+		t.Errorf("ExistingRCs: got %v, want %v", out.ExistingRCs, wantRCs)
 	}
-	if rcs, ok := out.ExistingRCs["1.3.0"]; !ok || len(rcs) == 0 {
-		t.Errorf("expected ExistingRCs[\"1.3.0\"] to contain rc tags, got %v", out.ExistingRCs)
+	wantSuggested := map[string]string{"major": "", "minor": "rc", "patch": ""}
+	for _, o := range out.BumpOptions {
+		if o.SuggestedPreRelease != wantSuggested[o.Level] {
+			t.Errorf("BumpOptions[%s].SuggestedPreRelease: got %q, want %q", o.Level, o.SuggestedPreRelease, wantSuggested[o.Level])
+		}
 	}
 
 	// VersionConfig
@@ -3892,5 +3901,32 @@ func TestPRApplyTrackingRefReadFails(t *testing.T) {
 	}
 	if want := "cannot read the remote-tracking ref of feat/x: boom"; ie.Msg != want {
 		t.Errorf("message: got %q, want %q", ie.Msg, want)
+	}
+}
+
+// TestPrReleaseFindNextRC runs the rows that release-scripts-rules.test.cjs
+// also runs against the release scripts, so both sides keep one RC tag rule.
+func TestPrReleaseFindNextRC(t *testing.T) {
+	data, err := os.ReadFile("testdata/rc-next.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []struct {
+		Name, Prefix, Base string
+		Tags               []string
+		Next               int
+	}
+	if err := json.Unmarshal(data, &rows); err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) == 0 {
+		t.Fatal("testdata/rc-next.json has no rows")
+	}
+	for _, row := range rows {
+		t.Run(row.Name, func(t *testing.T) {
+			if got := prReleaseFindNextRC(row.Tags, row.Prefix, row.Base); got != row.Next {
+				t.Errorf("prReleaseFindNextRC(%v) = %d, want %d", row.Tags, got, row.Next)
+			}
+		})
 	}
 }
