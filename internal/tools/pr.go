@@ -1683,7 +1683,9 @@ func prReleaseParseSemverNums(s string) (major, minor, patch int, ok bool) {
 }
 
 // prReleaseFindNextRC scans existing tags for the highest RC number matching
-// the target base version, and returns the next number. Format: -rc<N> (no dot).
+// the target base version, and returns the next number. Format: -rc<N> (no dot),
+// N is digits only (Atoi alone also accepts a sign). The release scripts apply
+// the same rule; testdata/rc-next.json pins both sides.
 func prReleaseFindNextRC(tags []string, tagPrefix, targetBase string) int {
 	maxRC := 0
 	needle := tagPrefix + targetBase + "-rc"
@@ -1692,6 +1694,9 @@ func prReleaseFindNextRC(tags []string, tagPrefix, targetBase string) int {
 			continue
 		}
 		suffix := t[len(needle):]
+		if strings.Trim(suffix, "0123456789") != "" {
+			continue
+		}
 		n, err := strconv.Atoi(suffix)
 		if err != nil {
 			continue

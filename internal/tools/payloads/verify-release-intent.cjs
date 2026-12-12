@@ -49,15 +49,21 @@ const { execFileSync } = require('node:child_process');
 
 /**
  * Run a program with an argument list and no shell, so a tag name, a tag
- * prefix or a path is never read as command text. Returns trimmed stdout,
- * or null when the program fails.
+ * prefix or a path is never read as command text. Returns trimmed stdout. On
+ * failure prints the error (with the program's stderr) and returns null.
  */
 function exec(file, args, opts = {}) {
   try {
-    return execFileSync(file, args, { encoding: 'utf8', ...opts }).trim();
-  } catch (_) {
+    return execFileSync(file, args, { encoding: 'utf8', stdio: 'pipe', ...opts }).trim();
+  } catch (err) {
+    process.stderr.write(`${err.message.trim()}\n`);
     return null;
   }
+}
+
+/** Same as exec, but a failure throws (err.message holds the program's stderr). */
+function execOrThrow(file, args, opts = {}) {
+  return execFileSync(file, args, { encoding: 'utf8', stdio: 'pipe', ...opts }).trim();
 }
 
 // Collected validation failures, reported together at the end so a PR
@@ -331,22 +337,26 @@ function bumpSemver(version, level) {
 /**
  * Find the next RC number for a given base version by scanning existing
  * tags. Format: <prefix><base>-rc<N> (no dot), e.g. v1.3.0-rc1, v1.3.0-rc2.
- * Only an exact tag counts: the text after "-rc" must be digits only, so
- * v1.3.0-rc7-test and v1.3.0-rc are ignored.
+ * Only an exact tag counts: the text after "-rc" must be digits only. Other
+ * tags of the base, such as v1.3.0-rc7-test, are ignored and named in the log.
+ * Kept identical to the copy in release-on-main.cjs.
  */
 function findNextRCNumber(repoRoot, tagPrefix, targetBase) {
-  const out = exec('git', ['tag', '--list'], { cwd: repoRoot });
-  if (!out) return 1;
-
+  const out = execOrThrow('git', ['tag', '--list'], { cwd: repoRoot });
   const needle = `${tagPrefix}${targetBase}-rc`;
+  const ignored = [];
   let maxRC = 0;
   for (const t of out.split('\n')) {
     if (!t.startsWith(needle)) continue;
     const suffix = t.slice(needle.length);
-    if (!/^\d+$/.test(suffix)) continue;
+    if (!/^\d+$/.test(suffix)) {
+      ignored.push(t);
+      continue;
+    }
     const n = parseInt(suffix, 10);
     if (n > maxRC) maxRC = n;
   }
+  if (ignored.length > 0) console.log(`Ignored tags (not an exact RC tag): ${ignored.join(', ')}`);
   return maxRC + 1;
 }
 
@@ -354,15 +364,18 @@ function findNextRCNumber(repoRoot, tagPrefix, targetBase) {
  * Exact tag-existence check (mirrors gitx.TagExists's
  * `git rev-parse --verify refs/tags/<name>`), not a glob-matching
  * `git tag --list <pattern>` which could partial-match unrelated tags.
- * Stderr is ignored because "tag not found" is the expected, common-case
- * result (the target version usually isn't released yet) — without this,
- * every passing run would print a spurious "fatal: ..." line to the CI log.
+ * With --quiet, git exits with status 1 and prints nothing when the tag is
+ * absent, the common case. Any other git failure throws, so it never reads as
+ * "absent".
  */
 function tagExists(repoRoot, tag) {
-  return exec('git', ['rev-parse', '--verify', `refs/tags/${tag}`], {
-    cwd: repoRoot,
-    stdio: ['ignore', 'pipe', 'ignore'],
-  }) !== null;
+  try {
+    execOrThrow('git', ['rev-parse', '--verify', '--quiet', `refs/tags/${tag}`], { cwd: repoRoot });
+    return true;
+  } catch (err) {
+    if (err.status === 1) return false;
+    throw err;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -504,7 +517,14 @@ function main() {
   // isRCRelease mirrors release-on-main.cjs's own derivation exactly
   // (label OR marker) so the target tag predicted here matches what
   // release-on-main.cjs will actually compute post-merge.
-  exec('git', ['fetch', '--tags', '--force'], { cwd: repoRoot });
+  // A failed fetch leaves stale tags, so the check cannot give an answer.
+  try {
+    execOrThrow('git', ['fetch', '--tags', '--force'], { cwd: repoRoot });
+  } catch (err) {
+    fail(`Could not fetch tags, so the target tag cannot be checked: ${err.message.trim()}`);
+    reportAndExit();
+    return;
+  }
 
   const isRCRelease = releaseLabel.isRC || hasPreReleaseMarker(body);
   let targetVersion = bumped;

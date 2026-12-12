@@ -511,7 +511,7 @@ The RC tag has this exact form:
 - `<tag.prefix>` is the `tag.prefix` value in `.sdlc-v2/config.toml`. The examples in this document use `v`.
 - `<X.Y.Z>` is the target version of the bump. It has no prefix and no suffix.
 - `<N>` is one or more digits. The scripts write `N` without a leading zero.
-- No text follows `<N>`. A tag such as `v1.3.0-rc7-test` or `v1.3.0-rc9x` is not counted as an RC tag.
+- No text follows `<N>`. A tag such as `v1.3.0-rc7-test` or `v1.3.0-rc9x` is not counted as an RC tag. The scripts ignore it and name it in the log: `Ignored tags (not an exact RC tag): v1.3.0-rc7-test`.
 
 The script sets `N` to the highest existing RC number for the same `<X.Y.Z>`, plus 1. When no RC tag exists for that version, `N` is `1`.
 
@@ -656,9 +656,13 @@ Docs: https://github.com/rnagrodzki/sdlc-plugin/blob/main/docs/versioning.md#pro
 ```
 
 Option 2 names the configured `version.pushAuth.secretName` when one is set
-(the secret the scaffolded workflow actually reads). Option 3 is left out
-when the rejected ref is a tag — `method = "pr"` only reroutes the version
-bump commit, never the tag push.
+(the secret the scaffolded workflow actually reads). Option 3 is left out in
+two cases:
+
+- The rejected ref is a tag. `method = "pr"` only reroutes the version bump
+  commit, never the tag push.
+- The rejected ref is the `release/<tag>` branch. The run already uses
+  `method = "pr"`.
 
 Follow the "Per-repo setup checklist" under [Protected branches and
 rulesets](#protected-branches-and-rulesets) to configure one of the first

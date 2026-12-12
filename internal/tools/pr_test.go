@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -3892,5 +3893,32 @@ func TestPRApplyTrackingRefReadFails(t *testing.T) {
 	}
 	if want := "cannot read the remote-tracking ref of feat/x: boom"; ie.Msg != want {
 		t.Errorf("message: got %q, want %q", ie.Msg, want)
+	}
+}
+
+// TestPrReleaseFindNextRC runs the rows that release-scripts-rules.test.cjs
+// also runs against the release scripts, so both sides keep one RC tag rule.
+func TestPrReleaseFindNextRC(t *testing.T) {
+	data, err := os.ReadFile("testdata/rc-next.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []struct {
+		Name, Prefix, Base string
+		Tags               []string
+		Next               int
+	}
+	if err := json.Unmarshal(data, &rows); err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) == 0 {
+		t.Fatal("testdata/rc-next.json has no rows")
+	}
+	for _, row := range rows {
+		t.Run(row.Name, func(t *testing.T) {
+			if got := prReleaseFindNextRC(row.Tags, row.Prefix, row.Base); got != row.Next {
+				t.Errorf("prReleaseFindNextRC(%v) = %d, want %d", row.Tags, got, row.Next)
+			}
+		})
 	}
 }

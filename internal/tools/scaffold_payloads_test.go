@@ -134,46 +134,105 @@ func TestPayloads_ContainsExpectedFiles(t *testing.T) {
 	}
 }
 
-var templateCommand = regexp.MustCompile("exec(Sync|OrThrow)?\\(\\s*`")
+var (
+	// childProcessUse finds each line that names the child_process module.
+	childProcessUse = regexp.MustCompile(`(?m)^.*child_process.*$`)
+	// shellOption finds the shell option of execFileSync as a key, a shorthand
+	// or an assignment. The word "shell" in a comment does not match.
+	shellOption = regexp.MustCompile(`[{,]\s*['"]?shell\b|\.shell\b|\[['"]shell`)
+	// execCall finds each call of exec, execSync or execOrThrow, with the start
+	// of its first argument.
+	execCall = regexp.MustCompile(`\bexec(?:Sync|OrThrow)?\(\s*('[^'\n]*'\s*[,)]|[^\n]*)`)
+	// fixedText is a first argument that is one plain string literal.
+	fixedText = regexp.MustCompile(`^'[^'\n]*'\s*[,)]$`)
+)
 
 // cjsShellProblem returns why a payload script can pass untrusted text to a
-// shell, or "" when it cannot.
+// shell, or "" when it cannot. Two rules apply:
+//   - The release scripts start no shell: execFileSync is the only
+//     child_process function they import, and no call sets the shell option.
+//   - check-changelog.cjs uses a shell through execSync, but each command is one
+//     plain string literal. A template, a concatenation or a variable fails.
 func cjsShellProblem(name, content string) string {
+	allowedImport := "const { execFileSync } = require('node:child_process');"
+	if name == "check-changelog.cjs" {
+		allowedImport = "const { execSync } = require('node:child_process');"
+	}
 	switch name {
-	case "release-on-main.cjs", "promote-release.cjs", "verify-release-intent.cjs":
-		for _, banned := range []string{"execSync(", "shell:"} {
-			if strings.Contains(content, banned) {
-				return fmt.Sprintf("contains %q; use execFileSync with an argument array", banned)
-			}
-		}
-	case "check-changelog.cjs": // uses a shell, but only with fixed command text
-		if templateCommand.MatchString(content) {
-			return "builds a command from a template string; use execFileSync with an argument array"
-		}
+	case "release-on-main.cjs", "promote-release.cjs", "verify-release-intent.cjs", "check-changelog.cjs":
 	default:
 		return "not classified; add it to cjsShellProblem"
+	}
+	for _, line := range childProcessUse.FindAllString(content, -1) {
+		if strings.TrimSpace(line) != allowedImport {
+			return fmt.Sprintf("child_process import %q is not allowed; use %q", strings.TrimSpace(line), allowedImport)
+		}
+	}
+	if m := shellOption.FindString(content); m != "" {
+		return fmt.Sprintf("sets the shell option (%q); use execFileSync with an argument array", m)
+	}
+	if name != "check-changelog.cjs" {
+		return ""
+	}
+	// Leave out the exec helper itself: its definition and its one execSync call.
+	content = strings.Replace(content, "function exec(cmd, opts = {})", "", 1)
+	content = strings.Replace(content, "execSync(cmd, { encoding: 'utf8', ...opts })", "", 1)
+	for _, m := range execCall.FindAllStringSubmatch(content, -1) {
+		if !fixedText.MatchString(m[1]) {
+			return fmt.Sprintf("command %q is not fixed text; use execFileSync with an argument array", m[0])
+		}
 	}
 	return ""
 }
 
 func TestPayloads_CJSNoShell(t *testing.T) {
+	checked := 0
 	for name, data := range Payloads() {
 		if !strings.HasSuffix(name, ".cjs") {
 			continue
+		}
+		checked++
+		if !strings.Contains(string(data), "child_process") {
+			t.Errorf("%s: has no child_process import, so the check proves nothing", name)
 		}
 		if p := cjsShellProblem(name, string(data)); p != "" {
 			t.Errorf("%s: %s", name, p)
 		}
 	}
+	if checked == 0 {
+		t.Fatal("no .cjs payload was checked")
+	}
 }
 
 func TestCJSShellProblem(t *testing.T) {
+	const (
+		release = "release-on-main.cjs"
+		promote = "promote-release.cjs"
+		verify  = "verify-release-intent.cjs"
+		check   = "check-changelog.cjs"
+	)
 	tests := []struct{ name, script, content, want string }{
-		{"argument list", "promote-release.cjs", "execFileSync('git', ['tag', t])", ""},
-		{"execSync", "promote-release.cjs", "execSync('git tag')", "execSync("},
-		{"shell option", "verify-release-intent.cjs", "execFileSync('git', [], { shell: true })", "shell:"},
-		{"fixed text", "check-changelog.cjs", "exec('git tag --list')", ""},
-		{"template text", "check-changelog.cjs", "exec(`git show ${tag}`)", "template string"},
+		{"release: argument list", release, "const { execFileSync } = require('node:child_process');\nexecFileSync('git', ['tag', t])", ""},
+		{"promote: argument list", promote, "execFileSync('git', ['tag', t])", ""},
+		{"verify: argument list", verify, "execFileSync('git', ['tag', t])", ""},
+		{"word shell in a comment", release, "// a program and no shell, so a tag stays text", ""},
+		{"execSync import", release, "const { execSync } = require('node:child_process');", "child_process import"},
+		{"spawn import", promote, "const { execFileSync, spawn } = require('node:child_process');", "child_process import"},
+		{"exec import", verify, "const { exec } = require('child_process');", "child_process import"},
+		{"whole module import", release, "const cp = require('node:child_process');", "child_process import"},
+		{"shell key", release, "execFileSync('git', [], { shell: true })", "shell option"},
+		{"shell key with a space", promote, "execFileSync('git', [], { cwd, shell : true })", "shell option"},
+		{"shell shorthand", verify, "execFileSync('git', [], { shell })", "shell option"},
+		{"quoted shell key", release, "execFileSync('git', [], { 'shell': true })", "shell option"},
+		{"shell assignment", promote, "opts.shell = true", "shell option"},
+		{"check: helper", check, "function exec(cmd, opts = {}) {\n  return execSync(cmd, { encoding: 'utf8', ...opts }).trim();\n}", ""},
+		{"check: fixed text", check, "exec('git tag --list', { cwd })", ""},
+		{"check: template in exec", check, "exec(`git show ${tag}`)", "not fixed text"},
+		{"check: template in execSync", check, "execSync(`git show ${tag}`)", "not fixed text"},
+		{"check: template in execOrThrow", check, "execOrThrow(\n  `git show ${tag}`)", "not fixed text"},
+		{"check: concatenation", check, "exec('git show ' + tag)", "not fixed text"},
+		{"check: variable", check, "exec(command)", "not fixed text"},
+		{"check: variable named cmd", check, "exec(cmd, { cwd })", "not fixed text"},
 		{"new script", "other.cjs", "", "not classified"},
 	}
 	for _, tt := range tests {

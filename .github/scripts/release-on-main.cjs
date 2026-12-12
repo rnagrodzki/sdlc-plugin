@@ -58,14 +58,17 @@ const { execFileSync } = require('node:child_process');
 
 // Every command runs as a program plus an argument list. No shell parses
 // the arguments, so a tag, branch, or path with shell syntax stays plain text.
+// On failure exec prints the error (with the program's stderr) and returns null.
 function exec(file, args, opts = {}) {
   try {
     return execFileSync(file, args, { encoding: 'utf8', stdio: 'pipe', ...opts }).trim();
-  } catch (_) {
+  } catch (err) {
+    process.stderr.write(`${err.message.trim()}\n`);
     return null;
   }
 }
 
+/** Same as exec, but a failure throws (err.message holds the program's stderr). */
 function execOrThrow(file, args, opts = {}) {
   return execFileSync(file, args, { encoding: 'utf8', stdio: 'pipe', ...opts }).trim();
 }
@@ -78,8 +81,11 @@ function execOrThrow(file, args, opts = {}) {
  *                scaffolded workflow actually reads (default RELEASE_TOKEN).
  *   tagPush    — true when the rejected ref is a tag. method = "pr" only
  *                reroutes the version-bump commit, so it is not offered then.
+ *   prBranchPush — true when the rejected ref is the release/<tag> branch of
+ *                method = "pr". That method is already in use, so it is not
+ *                offered then.
  */
-function rulesetPushHint({ secretName, tagPush } = {}) {
+function rulesetPushHint({ secretName, tagPush, prBranchPush } = {}) {
   const secret = secretName || 'RELEASE_TOKEN';
   const lines = [
     'Push rejected by a branch/tag ruleset: the pushing identity is not on its bypass list',
@@ -91,7 +97,7 @@ function rulesetPushHint({ secretName, tagPush } = {}) {
     '     that is on the ruleset bypass list.',
     `  2. Set secret ${secret} to a fine-grained PAT of a user on the bypass list.`,
   ];
-  if (!tagPush) lines.push('  3. Use version.method = "pr" (release commits go through a PR).');
+  if (!tagPush && !prBranchPush) lines.push('  3. Use version.method = "pr" (release commits go through a PR).');
   lines.push('Docs: https://github.com/rnagrodzki/sdlc-plugin/blob/main/docs/versioning.md#protected-branches-and-rulesets');
   return lines.join('\n');
 }
@@ -123,14 +129,16 @@ function readPushAuthSecretName(repoRoot) {
 /**
  * Like execOrThrow, but for `git push` calls: rewrites a ruleset-rejected
  * push's error message to lead with the ruleset hint before rethrowing.
+ * hintOpts is passed on to rulesetPushHint.
  */
-function execPushOrThrow(file, args, opts = {}) {
+function execPushOrThrow(file, args, opts = {}, hintOpts = {}) {
   try {
     return execOrThrow(file, args, opts);
   } catch (err) {
     const hint = classifyPushError(err.stderr, {
       secretName: readPushAuthSecretName(opts.cwd || process.cwd()),
       tagPush: args.some((a) => /refs\/tags\//.test(a)),
+      ...hintOpts,
     });
     if (hint) throw new Error(`${hint}\n\n${String(err.stderr).trim()}`);
     throw err;
@@ -289,7 +297,8 @@ function readVersionConfig(repoRoot) {
 
 /**
  * Find the merged PR that introduced HEAD, and extract its labels and body.
- * Returns null when no merged PR matches HEAD's SHA.
+ * Returns null when no merged PR matches HEAD's SHA. Throws when gh fails or
+ * prints invalid JSON: a skipped release must mean "no PR", never "gh failed".
  */
 function findMergedPR(repoRoot) {
   const headSha = exec('git', ['rev-parse', 'HEAD'], { cwd: repoRoot });
@@ -298,18 +307,15 @@ function findMergedPR(repoRoot) {
     process.exit(1);
   }
 
-  const raw = exec(
-    'gh',
-    ['pr', 'list', '--state', 'merged', '--search', headSha, '--json', 'number,body,labels', '--limit', '1'],
-    { cwd: repoRoot }
-  );
-  if (!raw) return null;
-
   let prs;
   try {
-    prs = JSON.parse(raw);
-  } catch (_) {
-    return null;
+    prs = JSON.parse(execOrThrow(
+      'gh',
+      ['pr', 'list', '--state', 'merged', '--search', headSha, '--json', 'number,body,labels', '--limit', '1'],
+      { cwd: repoRoot }
+    ));
+  } catch (err) {
+    throw new Error(`cannot look up the merged PR for ${headSha}: ${err.message.trim()}`);
   }
 
   return prs.length > 0 ? prs[0] : null;
@@ -736,7 +742,7 @@ function aggregateNotesByCategory(notesList) {
  * the given title. Auto-merge is requested; non-fatal if unavailable.
  */
 function pushFilesViaPR(repoRoot, baseBranch, prBranch, prTitle) {
-  execPushOrThrow('git', ['push', 'origin', `HEAD:${prBranch}`], { cwd: repoRoot });
+  execPushOrThrow('git', ['push', 'origin', `HEAD:${prBranch}`], { cwd: repoRoot }, { prBranchPush: true });
 
   const body = `Auto-generated file updates for ${prTitle}.\n\nThis PR was created by the release workflow.`;
   withTmpFile(body, (tmpPath) => {
@@ -752,8 +758,8 @@ function pushFilesViaPR(repoRoot, baseBranch, prBranch, prTitle) {
   try {
     execOrThrow('gh', ['pr', 'merge', prBranch, '--auto', '--squash', '--delete-branch'], { cwd: repoRoot });
     console.log('Auto-merge enabled for release PR.');
-  } catch (_) {
-    console.log('Auto-merge not available — release PR exists, merge manually.');
+  } catch (err) {
+    console.log(`WARNING: auto-merge not enabled for ${prBranch}: ${err.message.trim()}. Merge it manually.`);
   }
 }
 
@@ -762,24 +768,28 @@ function pushFilesViaPR(repoRoot, baseBranch, prBranch, prTitle) {
 // ---------------------------------------------------------------------------
 
 /**
- * Find the next RC number for a given base version by scanning existing tags.
- * Format: <prefix><base>-rc<N> (no dot), e.g. v1.3.0-rc1, v1.3.0-rc2.
+ * Find the next RC number for a given base version by scanning existing
+ * tags. Format: <prefix><base>-rc<N> (no dot), e.g. v1.3.0-rc1, v1.3.0-rc2.
+ * Only an exact tag counts: the text after "-rc" must be digits only. Other
+ * tags of the base, such as v1.3.0-rc7-test, are ignored and named in the log.
+ * Kept identical to the copy in verify-release-intent.cjs.
  */
 function findNextRCNumber(repoRoot, tagPrefix, targetBase) {
-  const out = exec('git', ['tag', '--list'], { cwd: repoRoot });
-  if (!out) return 1;
-
-  // Strict form: only <prefix><base>-rc<digits> counts. A tag such as
-  // v1.3.0-rc7-test or v1.3.0-rc2$(cmd) is not an RC tag of this release.
-  const escapeRe = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const rcTag = new RegExp(`^${escapeRe(tagPrefix + targetBase)}-rc(\\d+)$`);
+  const out = execOrThrow('git', ['tag', '--list'], { cwd: repoRoot });
+  const needle = `${tagPrefix}${targetBase}-rc`;
+  const ignored = [];
   let maxRC = 0;
   for (const t of out.split('\n')) {
-    const m = rcTag.exec(t.trim());
-    if (!m) continue;
-    const n = parseInt(m[1], 10);
+    if (!t.startsWith(needle)) continue;
+    const suffix = t.slice(needle.length);
+    if (!/^\d+$/.test(suffix)) {
+      ignored.push(t);
+      continue;
+    }
+    const n = parseInt(suffix, 10);
     if (n > maxRC) maxRC = n;
   }
+  if (ignored.length > 0) console.log(`Ignored tags (not an exact RC tag): ${ignored.join(', ')}`);
   return maxRC + 1;
 }
 
@@ -788,23 +798,36 @@ function findNextRCNumber(repoRoot, tagPrefix, targetBase) {
 // ---------------------------------------------------------------------------
 
 /**
+ * Resolve a tag to its commit SHA. Returns null when the tag is absent (git
+ * exit status 1). Any other git failure throws, so it never reads as "absent".
+ */
+function tagCommit(tag, repoRoot) {
+  try {
+    return execOrThrow('git', ['rev-parse', '--verify', '--quiet', `${tag}^{commit}`], { cwd: repoRoot });
+  } catch (err) {
+    if (err.status === 1) return null;
+    throw err;
+  }
+}
+
+/**
  * Check if a tag already exists and is reachable from HEAD (ancestor or equal).
- * Returns 'reachable' | 'unreachable' | 'missing'.
+ * Returns 'reachable' | 'unreachable' | 'missing'. Throws when git fails.
  */
 function checkTagState(tag, repoRoot) {
-  const tagCommit = exec('git', ['rev-parse', '--verify', '--quiet', `${tag}^{commit}`], { cwd: repoRoot });
-  if (!tagCommit) return 'missing';
+  const tagSha = tagCommit(tag, repoRoot);
+  if (!tagSha) return 'missing';
 
   // Check if tag commit is an ancestor of (or equal to) HEAD.
   try {
-    execFileSync('git', ['merge-base', '--is-ancestor', tagCommit, 'HEAD'], { cwd: repoRoot, stdio: 'pipe' });
+    execFileSync('git', ['merge-base', '--is-ancestor', tagSha, 'HEAD'], { cwd: repoRoot, stdio: 'pipe' });
     return 'reachable';
   } catch (_) {
     // Also check the reverse: HEAD is an ancestor of tag commit (re-run after
     // version-bump commit was made).
     try {
       const headSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot, encoding: 'utf8', stdio: 'pipe' }).trim();
-      execFileSync('git', ['merge-base', '--is-ancestor', headSha, tagCommit], { cwd: repoRoot, stdio: 'pipe' });
+      execFileSync('git', ['merge-base', '--is-ancestor', headSha, tagSha], { cwd: repoRoot, stdio: 'pipe' });
       return 'reachable';
     } catch (_) {
       return 'unreachable';
