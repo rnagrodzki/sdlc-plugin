@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.6.6] - 2026-12-12
+
+### RC 1
+
+- Dashboard card shows plan runs and preplan topics, with step times, review rounds, guardrail counts and topic section state
+- Plan and preplan skills print the card at start, draft, round and end moments, and a card error never stops a run
+- Card output masks secrets in errors, branch names and plan file names
+- Add guardrails for derived numbers, stated numbers pinned by test, and copied external text capped and masked
+- Raise the execute guardrail for copied external text from warning to error
+- Extend run-level output guardrails to end outputs, loop rounds and error exits
+- Document the plan and preplan cards and sync the card specs
+
 ## [0.6.5] - 2026-12-10
 
 ### RC 1
