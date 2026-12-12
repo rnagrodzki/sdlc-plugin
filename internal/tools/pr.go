@@ -510,7 +510,7 @@ func prVersionDiagnosticsWith(rt prRuntime, mainRoot, workDir, currentBranch str
 		needle := tagPrefix + result + "-rc"
 		var rcs []string
 		for _, t := range allTags {
-			if strings.HasPrefix(t, needle) {
+			if _, ok := prReleaseRCNumber(t, needle); ok {
 				rcs = append(rcs, t)
 			}
 		}
@@ -1682,26 +1682,26 @@ func prReleaseParseSemverNums(s string) (major, minor, patch int, ok bool) {
 	return major, minor, patch, true
 }
 
+// prReleaseRCNumber returns the RC number of tag, and false when tag is not an
+// exact RC tag: needle (<prefix><base>-rc) followed by digits only (Atoi alone
+// also accepts a sign). The release scripts apply the same rule;
+// testdata/rc-next.json pins both sides.
+func prReleaseRCNumber(tag, needle string) (int, bool) {
+	suffix, ok := strings.CutPrefix(tag, needle)
+	if !ok || strings.Trim(suffix, "0123456789") != "" {
+		return 0, false
+	}
+	n, err := strconv.Atoi(suffix)
+	return n, err == nil
+}
+
 // prReleaseFindNextRC scans existing tags for the highest RC number matching
-// the target base version, and returns the next number. Format: -rc<N> (no dot),
-// N is digits only (Atoi alone also accepts a sign). The release scripts apply
-// the same rule; testdata/rc-next.json pins both sides.
+// the target base version, and returns the next number. Format: -rc<N> (no dot).
 func prReleaseFindNextRC(tags []string, tagPrefix, targetBase string) int {
 	maxRC := 0
 	needle := tagPrefix + targetBase + "-rc"
 	for _, t := range tags {
-		if !strings.HasPrefix(t, needle) {
-			continue
-		}
-		suffix := t[len(needle):]
-		if strings.Trim(suffix, "0123456789") != "" {
-			continue
-		}
-		n, err := strconv.Atoi(suffix)
-		if err != nil {
-			continue
-		}
-		if n > maxRC {
+		if n, ok := prReleaseRCNumber(t, needle); ok && n > maxRC {
 			maxRC = n
 		}
 	}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -970,9 +971,11 @@ func TestPrPrepare_IncludesVersionDiagnostics(t *testing.T) {
 		versionDetect: func(root, path, fileType string) (*version.VersionFile, error) {
 			return &version.VersionFile{Path: "version.txt", Type: "text", Version: "1.2.0"}, nil
 		},
-		gitFetchTags:     func(dir string) error { return nil },
-		gitTagList:       func(dir string) ([]string, error) { return []string{"v1.2.0"}, nil },
-		gitAllSemverTags: func(dir string) ([]string, error) { return []string{"v1.3.0-rc1", "v1.2.0"}, nil },
+		gitFetchTags: func(dir string) error { return nil },
+		gitTagList:   func(dir string) ([]string, error) { return []string{"v1.2.0"}, nil },
+		gitAllSemverTags: func(dir string) ([]string, error) {
+			return []string{"v1.3.0-rc7-test", "v1.3.0-rc1", "v1.2.1-rc7-test", "v1.2.0"}, nil
+		},
 		gitDefaultBranch: func(dir string) (string, error) { return "main", nil },
 		gitBaseBranch:    func(dir, configured string) (string, error) { return "main", nil },
 		gitTagsAtHead:    func(dir string) ([]string, error) { return nil, nil },
@@ -1023,12 +1026,17 @@ func TestPrPrepare_IncludesVersionDiagnostics(t *testing.T) {
 		t.Errorf("ConventionalSummary.Fix: got %d, want 1", out.ConventionalSummary.Fix)
 	}
 
-	// ExistingRCs — seeded with v1.3.0-rc1
-	if out.ExistingRCs == nil {
-		t.Fatal("expected ExistingRCs to be populated")
+	// ExistingRCs — only the exact tag v1.3.0-rc1 counts. The -rc7-test tags
+	// are no RC tags, so the patch base 1.2.1 has none and suggests none.
+	wantRCs := map[string][]string{"1.3.0": {"v1.3.0-rc1"}}
+	if !reflect.DeepEqual(out.ExistingRCs, wantRCs) {
+		t.Errorf("ExistingRCs: got %v, want %v", out.ExistingRCs, wantRCs)
 	}
-	if rcs, ok := out.ExistingRCs["1.3.0"]; !ok || len(rcs) == 0 {
-		t.Errorf("expected ExistingRCs[\"1.3.0\"] to contain rc tags, got %v", out.ExistingRCs)
+	wantSuggested := map[string]string{"major": "", "minor": "rc", "patch": ""}
+	for _, o := range out.BumpOptions {
+		if o.SuggestedPreRelease != wantSuggested[o.Level] {
+			t.Errorf("BumpOptions[%s].SuggestedPreRelease: got %q, want %q", o.Level, o.SuggestedPreRelease, wantSuggested[o.Level])
+		}
 	}
 
 	// VersionConfig

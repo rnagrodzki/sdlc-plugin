@@ -128,6 +128,15 @@ describe('a git failure never reads as "tag absent"', () => {
     assert.throws(() => promote.tagCommit('v1.0.0', noRepo), /not a git repository/);
   });
 
+  test('checkTagState: an unrelated history is unreachable, a failed ancestor check throws', () => {
+    const dir = makeRepo(['v1.0.0']);
+    git(dir, 'checkout', '-q', '--orphan', 'other');
+    // HEAD has no commit yet, so git merge-base fails with status 128.
+    assert.throws(() => release.checkTagState('v1.0.0', dir), /Not a valid object name|not a valid object name/);
+    git(dir, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'other');
+    assert.equal(release.checkTagState('v1.0.0', dir), 'unreachable');
+  });
+
   test('findNextRCNumber throws when git tag --list fails', () => {
     const noRepo = mkTmpDir();
     assert.throws(() => release.findNextRCNumber(noRepo, 'v', '1.3.0'), /not a git repository/);

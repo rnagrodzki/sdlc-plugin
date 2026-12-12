@@ -812,6 +812,20 @@ function tagCommit(tag, repoRoot) {
 }
 
 /**
+ * Check if a commit is an ancestor of (or equal to) another. Git answers "no"
+ * with exit status 1. Any other git failure throws, so it never reads as "no".
+ */
+function isAncestor(ancestor, descendant, repoRoot) {
+  try {
+    execOrThrow('git', ['merge-base', '--is-ancestor', ancestor, descendant], { cwd: repoRoot });
+    return true;
+  } catch (err) {
+    if (err.status === 1) return false;
+    throw err;
+  }
+}
+
+/**
  * Check if a tag already exists and is reachable from HEAD (ancestor or equal).
  * Returns 'reachable' | 'unreachable' | 'missing'. Throws when git fails.
  */
@@ -819,21 +833,10 @@ function checkTagState(tag, repoRoot) {
   const tagSha = tagCommit(tag, repoRoot);
   if (!tagSha) return 'missing';
 
-  // Check if tag commit is an ancestor of (or equal to) HEAD.
-  try {
-    execFileSync('git', ['merge-base', '--is-ancestor', tagSha, 'HEAD'], { cwd: repoRoot, stdio: 'pipe' });
-    return 'reachable';
-  } catch (_) {
-    // Also check the reverse: HEAD is an ancestor of tag commit (re-run after
-    // version-bump commit was made).
-    try {
-      const headSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot, encoding: 'utf8', stdio: 'pipe' }).trim();
-      execFileSync('git', ['merge-base', '--is-ancestor', headSha, tagSha], { cwd: repoRoot, stdio: 'pipe' });
-      return 'reachable';
-    } catch (_) {
-      return 'unreachable';
-    }
-  }
+  if (isAncestor(tagSha, 'HEAD', repoRoot)) return 'reachable';
+  // Also check the reverse: HEAD is an ancestor of tag commit (re-run after
+  // version-bump commit was made).
+  return isAncestor('HEAD', tagSha, repoRoot) ? 'reachable' : 'unreachable';
 }
 
 // ---------------------------------------------------------------------------
