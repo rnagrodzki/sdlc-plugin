@@ -1,0 +1,146 @@
+package tools
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/rnagrodzki/sdlc-plugin/internal/discovery"
+	"github.com/rnagrodzki/sdlc-plugin/internal/mcpserver"
+	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
+	"github.com/rnagrodzki/sdlc-plugin/internal/telemetry"
+)
+
+// This file holds the one rule that tells whether a file is an implementation
+// plan. Every place that takes a plan file uses classifyPlanSource, so they
+// cannot give different answers for the same file.
+
+// planSourceTextCap is the largest number of runes of a path or a cause in a
+// message.
+const planSourceTextCap = 300
+
+// planSourceText masks secrets in s, then cuts it at planSourceTextCap runes.
+// The mask runs first: a cut can split a token so that no redactor matches it.
+func planSourceText(s string) string {
+	return telemetry.TruncateRunes(telemetry.Redact(s), planSourceTextCap)
+}
+
+// planSourceKind is the type that classifyPlanSource gives a file.
+type planSourceKind int
+
+const (
+	planSourcePlan planSourceKind = iota
+	planSourceTopicFile
+	planSourceNotAPlan
+	planSourceUnreadable
+)
+
+// planSource is the result of one classification. Content is empty for an
+// unreadable file and for a file that test T1 matched. ReadErr is set only for
+// planSourceUnreadable.
+type planSource struct {
+	Path    string // absolute
+	Kind    planSourceKind
+	Content string
+	ReadErr error
+}
+
+// classifyPlanSource tells whether file is an implementation plan. A relative
+// file resolves against activeRoot. The tests T1 to T5 run in order and the
+// first match wins. It writes nothing and reads no config.
+func classifyPlanSource(mainRoot, activeRoot, file string) planSource {
+	path := resolvePath(activeRoot, file)
+	if insidePreplanDir(mainRoot, path) { // T1
+		return planSource{Path: path, Kind: planSourceTopicFile}
+	}
+	content, err := readPlanSource(path)
+	if err != nil { // T2
+		return planSource{Path: path, Kind: planSourceUnreadable, ReadErr: err}
+	}
+	if strings.HasPrefix(strings.TrimPrefix(content, "\ufeff"), preplanTopicMarker) { // T3
+		return planSource{Path: path, Kind: planSourceTopicFile, Content: content}
+	}
+	if len(extractTasks(content)) > 0 { // T4
+		return planSource{Path: path, Kind: planSourcePlan, Content: content}
+	}
+	return planSource{Path: path, Kind: planSourceNotAPlan, Content: content} // T5
+}
+
+// insidePreplanDir reports whether path is inside the preplan folder of
+// mainRoot, at any depth. It resolves the links of both paths, then compares
+// whole path parts. The folder itself is not inside.
+func insidePreplanDir(mainRoot, path string) bool {
+	dir := filepath.Join(mainRoot, paths.DataDir, paths.PreplanSubdir)
+	rel, err := filepath.Rel(resolveBestEffort(dir), resolveBestEffort(path))
+	if err != nil {
+		return false
+	}
+	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// readPlanSource reads a regular file of at most maxPlanFileBytes. The type and
+// size checks run before the read, because a read of a pipe can block forever.
+// A failed os.Stat falls through to os.ReadFile, which returns the error.
+func readPlanSource(path string) (string, error) {
+	if fi, err := os.Stat(path); err == nil {
+		if !fi.Mode().IsRegular() {
+			return "", errors.New("not a regular file")
+		}
+		if fi.Size() > maxPlanFileBytes {
+			return "", fmt.Errorf("file is %d bytes, over the %s limit (%d bytes)", fi.Size(), maxPlanFileText, maxPlanFileBytes)
+		}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	return string(data), nil
+}
+
+// finding returns the PS1, PS2 or PS3 finding, and nil for a plan. Message
+// holds a masked and cut path. Path and Fix keep the full path, because a
+// changed path makes the printed command fail.
+func (s planSource) finding() *discovery.Finding {
+	shown := planSourceText(s.Path)
+	runPlan := fmt.Sprintf(`Run /sdlc:plan "%s" first. Then give the plan file that plan writes to /sdlc:ship --plan or /sdlc:execute.`, s.Path)
+	switch s.Kind {
+	case planSourceTopicFile:
+		return &discovery.Finding{
+			ID:       "PS1",
+			Severity: "error",
+			Message:  shown + " is a preplan topic file, not a plan. It does not lock all technical decisions.",
+			Path:     s.Path,
+			Fix:      runPlan,
+		}
+	case planSourceUnreadable:
+		return &discovery.Finding{
+			ID:       "PS2",
+			Severity: "warning",
+			Message:  fmt.Sprintf("Cannot read %s: %s. The plan check did not run on its content.", shown, planSourceText(verifyCause(s.ReadErr))),
+			Path:     s.Path,
+			Fix:      "Check the path of the plan file.",
+		}
+	case planSourceNotAPlan:
+		return &discovery.Finding{
+			ID:       "PS3",
+			Severity: "error",
+			Message:  shown + ` is not an implementation plan: it has no "### Task N: <title>" heading outside a code fence.`,
+			Path:     s.Path,
+			Fix:      runPlan + " Do not add task headings by hand.",
+		}
+	}
+	return nil
+}
+
+// refusal returns the PS1 or PS3 finding as a DomainError, and nil for a plan
+// and for an unreadable file. Check the result for nil before you return it as
+// an error: a nil *DomainError in an error value is not nil.
+func (s planSource) refusal() *mcpserver.DomainError {
+	if s.Kind != planSourceTopicFile && s.Kind != planSourceNotAPlan {
+		return nil
+	}
+	f := s.finding()
+	return &mcpserver.DomainError{Msg: f.Message, Suggestion: f.Fix}
+}

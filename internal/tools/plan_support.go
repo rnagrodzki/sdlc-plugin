@@ -1479,6 +1479,11 @@ const (
 // preplanTitlePrefix starts the title line of a topic file.
 const preplanTitlePrefix = "# "
 
+// preplanTopicMarker starts line 1 of each preplan topic file.
+// preplanSkeleton writes it, and classifyPlanSource and
+// dashboardPreplanTopicRe read it.
+const preplanTopicMarker = preplanTitlePrefix + "Preplan:"
+
 // preplanHeadingPrefix starts each section heading line of a topic file.
 const preplanHeadingPrefix = "## "
 
@@ -1990,7 +1995,7 @@ func preplanRunSkillAgain(action string) string {
 // preplanSkeleton returns the text of a new topic file: the heading, the
 // status line, the Started line (UTC, RFC 3339) and the empty sections.
 func preplanSkeleton(topic string, started time.Time) string {
-	return preplanTitlePrefix + "Preplan: " + topic + "\n\n**Status:** " + preplanStatusInProgress +
+	return preplanTopicMarker + " " + topic + "\n\n**Status:** " + preplanStatusInProgress +
 		"\n\n**Started:** " + started.UTC().Format(time.RFC3339) + "\n" + preplanSkeletonTail
 }
 

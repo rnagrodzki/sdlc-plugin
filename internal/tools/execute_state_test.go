@@ -591,7 +591,7 @@ func TestExecState_Init_MissingOpenspecTasksWarns(t *testing.T) {
 	root := t.TempDir()
 	seedInitConfig(t, root)
 	planPath := filepath.Join(root, "plan.md")
-	writeFile(t, planPath, "# Plan\n\n**Source:** openspec/changes/add-widget/\n")
+	writeFile(t, planPath, "# Plan\n\n**Source:** openspec/changes/add-widget/\n"+demoTask)
 
 	result, err := executeState(root, root, ExecuteStateIn{
 		Action:   "init",
@@ -616,7 +616,7 @@ func TestExecState_Init_StampsOpenspecTaskRefs(t *testing.T) {
 	root := t.TempDir()
 	seedInitConfig(t, root)
 	planPath := filepath.Join(root, "plan.md")
-	writeFile(t, planPath, "# Plan\n\n**Source:** openspec/changes/add-widget/\n")
+	writeFile(t, planPath, "# Plan\n\n**Source:** openspec/changes/add-widget/\n"+demoTask)
 	tasksPath := filepath.Join(root, "openspec", "changes", "add-widget", "tasks.md")
 	writeFile(t, tasksPath, "- [ ] First task\n")
 
@@ -875,13 +875,18 @@ func TestExecState_Init_PipelineAuto(t *testing.T) {
 // aborting init before any state file is written.
 // ---------------------------------------------------------------------------
 
+// demoTask is one task heading. A plan needs at least one task heading, or
+// ship_prepare, wave-compute and init refuse it. Append it to a test plan
+// that has only header lines.
+const demoTask = "\n### Task 1: Demo task\n"
+
 // matPlanHeaders returns a plan with both the **Source:** header (consumed by
 // the ref-stamp step) and the **OpenSpec-Staging:** header (consumed by
 // openspec.Materialize), naming the same change — the shape a real staged
 // plan has after openspec_instructions then openspec_stage.
 func matPlanHeaders(change string) string {
 	return "# Plan\n\n**Source:** openspec/changes/" + change + "/\n" +
-		"**OpenSpec-Staging:** .sdlc-v2/openspec-staging/" + change + "/\n\n## Tasks\n"
+		"**OpenSpec-Staging:** .sdlc-v2/openspec-staging/" + change + "/\n\n## Tasks\n" + demoTask
 }
 
 // writeMaterializeStaging writes files into
@@ -10515,7 +10520,7 @@ func TestExecuteInitOpenspecHeaders(t *testing.T) {
 		}{
 			{
 				name:           "create only",
-				plan:           "# Plan\n\n**Source:** openspec/changes/add-widget/\n**OpenSpec-Create:** add-widget\n",
+				plan:           "# Plan\n\n**Source:** openspec/changes/add-widget/\n**OpenSpec-Create:** add-widget\n" + demoTask,
 				wantMsg:        `names OpenSpec change "add-widget" (**OpenSpec-Create:**), but its artifacts are not authored`,
 				wantSuggestion: "Run /sdlc:plan on the plan again to finish the OpenSpec authoring, or remove the **OpenSpec-Create:** and **Source:** lines to ship without OpenSpec.",
 			},
@@ -10563,8 +10568,8 @@ func TestExecuteInitOpenspecHeaders(t *testing.T) {
 
 	t.Run("passes", func(t *testing.T) {
 		plans := map[string]string{
-			"saved":       "# Plan\n\n**OpenSpec-Create:** add-widget\n**OpenSpec-Saved:** openspec/changes/add-widget/ (branch feat/test)\n",
-			"source only": "# Plan\n\n**Source:** conversation context\n",
+			"saved":       "# Plan\n\n**OpenSpec-Create:** add-widget\n**OpenSpec-Saved:** openspec/changes/add-widget/ (branch feat/test)\n" + demoTask,
+			"source only": "# Plan\n\n**Source:** conversation context\n" + demoTask,
 		}
 		for name, plan := range plans {
 			t.Run(name, func(t *testing.T) {

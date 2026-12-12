@@ -3133,7 +3133,7 @@ func TestShipPrepareMaterialize_DryRun(t *testing.T) {
 // **OpenSpec-Staging:** header leaves Openspec nil, so the JSON output has
 // no "openspec" key.
 func TestShipPrepareMaterialize_NoStagingHeader(t *testing.T) {
-	dir, planPath := shipMaterializeFixture(t, "# Plan\n\n**Source:** conversation context\n")
+	dir, planPath := shipMaterializeFixture(t, "# Plan\n\n**Source:** conversation context\n"+demoTask)
 
 	out, err := shipPrepare(dir, dir, ShipPrepareIn{SkipConfigCheck: true, PlanFile: planPath})
 	if err != nil {
@@ -3155,7 +3155,7 @@ func TestShipPrepareMaterialize_NoStagingHeader(t *testing.T) {
 // plan Source fills it when no input is given; an explicit input wins and
 // warns when it differs; no input and no Source leaves it nil.
 func TestShipPrepareOpenspecChangeFromPlan(t *testing.T) {
-	sourceOnly := "# Plan\n\n**Source:** openspec/changes/add-widget/\n"
+	sourceOnly := "# Plan\n\n**Source:** openspec/changes/add-widget/\n" + demoTask
 	mismatchWarning := `openspecChange "other-change" differs from plan Source "add-widget"; using "other-change"`
 
 	cases := []struct {
@@ -3169,8 +3169,8 @@ func TestShipPrepareOpenspecChangeFromPlan(t *testing.T) {
 		{name: "plan source", plan: sourceOnly, wantChange: "add-widget", wantSource: "plan"},
 		{name: "input wins and warns", plan: sourceOnly, input: "other-change", wantChange: "other-change", wantSource: "cli", wantWarning: true},
 		{name: "input matches plan", plan: sourceOnly, input: "add-widget", wantChange: "add-widget", wantSource: "cli"},
-		{name: "no input no source", plan: "# Plan\n", wantChange: nil},
-		{name: "unsafe plan source ignored", plan: "# Plan\n\n**Source:** openspec/changes/../\n", wantChange: nil},
+		{name: "no input no source", plan: "# Plan\n" + demoTask, wantChange: nil},
+		{name: "unsafe plan source ignored", plan: "# Plan\n\n**Source:** openspec/changes/../\n" + demoTask, wantChange: nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -3213,7 +3213,7 @@ func TestShipPrepareOpenspecHeaders(t *testing.T) {
 	}{
 		{
 			name: "create only is refused",
-			plan: "# Plan\n\n**Source:** openspec/changes/add-widget/\n**OpenSpec-Create:** add-widget\n",
+			plan: "# Plan\n\n**Source:** openspec/changes/add-widget/\n**OpenSpec-Create:** add-widget\n" + demoTask,
 			wantError: []string{
 				`plan <plan> names OpenSpec change "add-widget" (**OpenSpec-Create:**), but its artifacts are not authored: the plan has no **OpenSpec-Staging:** or **OpenSpec-Saved:** line`,
 				"Run /sdlc:plan on the plan again to finish the OpenSpec authoring, or remove the **OpenSpec-Create:** and **Source:** lines to ship without OpenSpec.",
@@ -3229,11 +3229,11 @@ func TestShipPrepareOpenspecHeaders(t *testing.T) {
 		},
 		{
 			name: "saved line passes",
-			plan: "# Plan\n\n**OpenSpec-Create:** add-widget\n**OpenSpec-Saved:** openspec/changes/add-widget/ (branch feat/openspec)\n",
+			plan: "# Plan\n\n**OpenSpec-Create:** add-widget\n**OpenSpec-Saved:** openspec/changes/add-widget/ (branch feat/openspec)\n" + demoTask,
 		},
 		{
 			name: "source only passes",
-			plan: "# Plan\n\n**Source:** conversation context\n",
+			plan: "# Plan\n\n**Source:** conversation context\n" + demoTask,
 		},
 	}
 	for _, tc := range cases {
@@ -3402,7 +3402,7 @@ func TestShipPrepareOverlap_DryRun(t *testing.T) {
 
 // TestShipPrepareOverlap_NoChangeNamed: no named change stores no key.
 func TestShipPrepareOverlap_NoChangeNamed(t *testing.T) {
-	dir, planPath := shipMaterializeFixture(t, "# Plan\n\n**Source:** conversation context\n")
+	dir, planPath := shipMaterializeFixture(t, "# Plan\n\n**Source:** conversation context\n"+demoTask)
 
 	if _, err := shipPrepare(dir, dir, ShipPrepareIn{SkipConfigCheck: true, PlanFile: planPath}); err != nil {
 		t.Fatalf("shipPrepare: %v", err)

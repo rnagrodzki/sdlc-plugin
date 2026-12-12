@@ -791,7 +791,7 @@ func TestPlanPrepare_FromOpenspec_ValidChange(t *testing.T) {
 	// Step 2: execute_state({action:"init"}) is what actually stamps the
 	// file, keyed off the plan document's "**Source:**" header.
 	planPath := filepath.Join(dir, "plan.md")
-	planContent := "# Widget Implementation Plan\n\n**Goal:** Add a widget\n**Source:** openspec/changes/add-widget/\n"
+	planContent := "# Widget Implementation Plan\n\n**Goal:** Add a widget\n**Source:** openspec/changes/add-widget/\n" + demoTask
 	writeFile(t, planPath, planContent)
 
 	if _, err := executeState(dir, dir, ExecuteStateIn{
