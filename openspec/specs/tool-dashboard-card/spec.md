@@ -1,7 +1,7 @@
 # tool-dashboard-card Specification
 
 ## Purpose
-Shows one ship or execute run as a read-only MCP App card in the chat of any client that supports MCP Apps, so the user sees the run state next to the chat. Other clients get the same run summary as text.
+Shows one ship, execute or plan run, or one preplan topic, as a read-only MCP App card in the chat of any client that supports MCP Apps, so the user sees the state next to the chat. Other clients get the same summary as text.
 
 ## Requirements
 
