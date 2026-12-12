@@ -34,7 +34,7 @@ export const features = [
       { text: 'Lists and edits the plan and execute guardrails in the Setup tab', doc: 'docs/dashboard.md#guardrail-sections' },
       { text: 'Before the section menu, /sdlc:setup offers to open the Setup tab for the form sections', doc: 'docs/getting-started.md#2-set-up-a-project' },
       { text: 'Each client that supports MCP Apps shows a run card in the chat at the start of a run, at each step and wave, and at the end', doc: 'docs/dashboard.md#the-dashboard_card-tool' },
-      { text: 'A plan run shows a card with its five steps, its review rounds and its guardrail counts', doc: 'docs/dashboard.md#the-dashboard_card-tool' },
+      { text: 'A plan run shows a card with the steps setup, explore, draft, review and finalize, its review rounds and its guardrail counts', doc: 'docs/dashboard.md#the-dashboard_card-tool' },
       { text: 'A preplan topic shows a card with its filled sections, its proposals and its open questions', doc: 'docs/dashboard.md#the-dashboard_card-tool' },
       { text: 'The ship card lists each wave of the execute step with its task count', doc: 'docs/dashboard.md#the-dashboard_card-tool' },
       { text: 'A client with no card support gets the same card as text, with a link to the run on the dashboard page', doc: 'docs/dashboard.md#the-dashboard_card-tool' },

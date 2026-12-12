@@ -212,29 +212,35 @@ func TestPreplanSkillTopicCardRule(t *testing.T) {
 
 		// The card points in the Flow table. Each pin holds the text on both
 		// sides of the card, so a card that moves fails the test.
-		"and list the open questions, if any. Then show the start card (see **Topic card**) | Step 3.",
+		"and list the open questions, if any. Then show the start card (see **Topic card**) | Step 3. On a `plan_support` error: print its `## Do this` text, then the \"not shown\" line of **Topic card**, then stop. On a `dashboard_card` error: follow **Topic card**, then Step 3 |",
 		"then read `preplanFile` again. Then show the check card (see **Topic card**). Keep `emptySections`,",
 		"`readyLeftOut` and `summary`. Then show the end card (see **Topic card**). Glob `openspec/config.yaml`.",
 		"topicStatus: \"paused\" })`. Then show the end card (see **Topic card**). Keep the file | end |",
 
 		// The card points in the step texts.
 		"\n\nAt the end of this step, show the start card (see **Topic card**).\n\n## Step 3: Ask one question\n",
-		"\n\nShow the check card (see **Topic card**). If a repair is due, show it only after the second `preplan_check` call.\n\nStep 4 routes.",
+		"\n\nShow the check card (see **Topic card**) once in each Step 4 pass, before the route of the table below. When `contractChecked` is false and a repair is due, make no card call yet: do the repair, make the second `preplan_check` call, read `preplanFile` again, then show the card. When `preplan_check` returns an error, show no check card.\n\nStep 4 routes.",
 		"topicStatus: \"ready for plan\" })`. Keep `readyTopicFiles`, `readyLeftOut` and `summary`. Then show the end card (see **Topic card**). Then Glob `openspec/config.yaml`",
 		"topicStatus: \"paused\" })`. Keep the file. Show the end card (see **Topic card**). End. On a tool error, print the error's `## Do this` text as it is, show the end card, then end:",
 		"When this step asks the handoff question again, make no second status write and no second card call: the end card is already in the chat.",
 
 		// The exit rows.
+		"| Step 1. On cancel: print the \"not shown\" line of **Topic card**, then end.",
+		"| Step 2. On a tool error: print its `## Do this` text, then the \"not shown\" line of **Topic card**, then stop |",
+		"\n- The user cancels: print the \"not shown\" line of **Topic card**, then end.",
+		"or a failed read or heading write) | print the error's `## Do this` text as it is, then the \"not shown\" line of **Topic card**, then stop.",
+		"On a `plan_support` error in Step 2, print the error's `## Do this` text as it is, then the \"not shown\" line of **Topic card**, then stop.",
 		"| cancelled before the file exists | Step 0 | print the \"not shown\" line of **Topic card**, then end. Make no tool call |",
-		"| tool error | Step 1 or Step 2 | print the error's `## Do this` text as it is, then the \"not shown\" line of **Topic card**, then stop. Do not retry |",
+		"| `plan_support` error | Step 1 or Step 2 | print the error's `## Do this` text as it is, then the \"not shown\" line of **Topic card**, then stop. Do not retry |",
 		"| cancel-step write fails | cancel | print the error's `## Do this` text as it is, then show the end card (see **Topic card**), then end |",
 
 		// The error table and the rules of the topic file.
 		"A `dashboard_card` call is not one of them: it changes no file.",
-		"\n| any other `plan_support` error | 2 | print the `## Do this` text, then stop |\n",
+		"\n| any other `plan_support` error | 2 | print the `## Do this` text, then the \"not shown\" line of **Topic card**, then stop |\n",
 		"\n| any other `plan_support` error | 3, 4, 5 | print the `## Do this` text, then the cancel step |\n",
 		"\n| any `plan_support` error | cancel | print the `## Do this` text, then the end card, then end.",
-		"\n| a `dashboard_card` error | 2, 4, 5, cancel | print one warning line (see **Topic card**), then continue with the same step |\n",
+		"\n| the first `dashboard_card` error of this run | 2, 4, 5, cancel | print one warning line (see **Topic card**), then continue with the same step |\n",
+		"\n| a later `dashboard_card` error | 2, 4, 5, cancel | print no line, then continue with the same step |\n",
 		"\n- Never paraphrase the `## Do this` text of a `plan_support` error. Print it exactly as it is. A `dashboard_card` error follows the **Topic card** rule.\n",
 	} {
 		hardenSkillsAssertOnce(t, rel, skill, want)

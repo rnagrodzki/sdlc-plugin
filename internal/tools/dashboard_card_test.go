@@ -162,7 +162,7 @@ func cardErrText(code, msg, suggestion string) string {
 
 // cardBadRunIDMsg is the Msg of the bad runId error for runID and n.
 func cardBadRunIDMsg(runID string, n int) string {
-	return fmt.Sprintf("runId %s is not a ship, execute or plan run name: ship-, execute- or plan-, then 1 to %d characters of A-Z a-z 0-9 . _ - (got %d characters after the prefix)", runID, t3.MaxRunSlugLen, n)
+	return fmt.Sprintf("runId %q is not a ship, execute or plan run name: ship-, execute- or plan-, then 1 to %d characters of A-Z a-z 0-9 . _ - (got %d characters after the prefix)", runID, t3.MaxRunSlugLen, n)
 }
 
 // cardShipText is the text block of the cardShipState run for a client with
@@ -350,7 +350,7 @@ func TestDashboardCard_ErrorTable(t *testing.T) {
 			runID:   cardShipID,
 			isError: true,
 			want: func(string) string {
-				return cardErrText("domain", "run "+cardShipID+" belongs to another T3 thread", "Pass the runId of a run of this thread: the stateFile of ship_prepare or the filePath of execute_state init, without .json. Continue the current step.")
+				return cardErrText("domain", "run "+cardShipID+" belongs to another T3 thread", "Pass the runId of a run of this thread: the stateFile of ship_prepare or the filePath of execute_state init, without .json, or the runId of plan_prepare. Continue the current step.")
 			},
 		},
 		{
@@ -476,7 +476,7 @@ func TestDashboardCard_ErrorClassAndCause(t *testing.T) {
 		if !errors.As(err, &de) {
 			t.Fatalf("err = %T %v, want *DomainError", err, err)
 		}
-		if de.Msg != "run "+cardShipID+" belongs to another T3 thread" || de.Suggestion != "Pass the runId of a run of this thread: the stateFile of ship_prepare or the filePath of execute_state init, without .json. Continue the current step." || de.Cause != nil {
+		if de.Msg != "run "+cardShipID+" belongs to another T3 thread" || de.Suggestion != "Pass the runId of a run of this thread: the stateFile of ship_prepare or the filePath of execute_state init, without .json, or the runId of plan_prepare. Continue the current step." || de.Cause != nil {
 			t.Errorf("got %+v", de)
 		}
 	})
@@ -1623,7 +1623,9 @@ func TestDashboardCard_Registration(t *testing.T) {
 		t.Fatalf("tools = %v, want only dashboard_card", resp.Tools)
 	}
 	tool := resp.Tools[0]
-	wantDesc := "Show one ship, execute or plan run, or one preplan topic, as an MCP App card (view ui://sdlc/dashboard-card) in a client that supports MCP Apps. A process in a T3 Code thread (T3CODE_THREAD_ID set) also counts as such a client, whatever capabilities the client announces. Other clients get the card as a text block, plus the dashboard link of the run when the dashboard runs. Requires: exactly one of runId, topic. Optional: final (end card), snapshot (middle card, no refresh). A plan run also gives planFile, guardrails and findings, durationMs on each finished step, and rounds on the review step. Reads the run state files in <main-worktree>/.sdlc-v2/runs, the evidence folder of a plan run and the dashboard server record, probes that server over loopback HTTP, and writes nothing. Call it at each card point of a top-level ship run, a standalone execute run, a plan run or a preplan dialogue: when the dialogue starts, after each guardrail check, and at the end. For a topic: reads the one topic file in <main-worktree>/.sdlc-v2/preplan, at most 8 MiB, and never creates one. A file that plan_support preplan_check refuses for a missing Status and Started line still gives a card, with status unknown. Errors for a topic: DomainError for a bad name, no file, or a file that is not regular. DataError for two matching files or a file over 8 MiB. InfraError when the folder or the file cannot be read. A code fence that is open at the end of the topic file is not an error: the last sentence of summary is the warning, and the sections after the fence have the status not read. Errors: DomainError for a bad runId, a missing run, or a run of another T3 thread. DataError when the run is not found and some run files could not be read, or, in a T3 Code thread, when the run stores a t3ThreadId that is not a string. InfraError when the runs folder cannot be listed. A dashboard server record that cannot be read is not an error: the text card says that the link is unavailable."
+	wantDesc := "Show one ship, execute or plan run, or one preplan topic, as an MCP App card (view ui://sdlc/dashboard-card) in a client that supports MCP Apps. A process in a T3 Code thread (T3CODE_THREAD_ID set) also counts as such a client, whatever capabilities the client announces. Other clients get the card as a text block. Requires: exactly one of runId, topic; a blank value counts as not sent. Optional: final (end card), snapshot (middle card, no refresh). Call it at each card point of a top-level ship run, a standalone execute run, a plan run or a preplan dialogue: when the dialogue starts, once in each guardrail check pass (after the repair when one is due), and at the end. Writes nothing. A bearer token, JWT, cookie, cloud id or email address in a branch, a plan file name, a summary, a text card or an error is masked." +
+		"\n\nFor a run: reads the run state files in <main-worktree>/.sdlc-v2/runs, the evidence folder of a plan run and the dashboard server record, and probes that server over loopback HTTP. Returns summary, runId, kind, branch, status, startedAt, completedAt, steps and issues. A plan run also gives planFile, guardrails and findings, durationMs on each finished step, and rounds on the review step. A client with no card also gets the dashboard link of the run when the dashboard runs. Errors for a run: DomainError for a bad runId, a missing run, or a run of another T3 thread. DataError when the run is not found and some run files could not be read, or, in a T3 Code thread, when the run stores a t3ThreadId that is not a string. InfraError when the runs folder cannot be listed. A dashboard server record that cannot be read is not an error: the text card says that the link is unavailable." +
+		"\n\nFor a topic: reads the one topic file in <main-worktree>/.sdlc-v2/preplan, at most " + dashboardDeleteReadMaxText + ", and never creates one. Reads no server record and gives no dashboard link. Returns summary, kind (preplan), topic, topicFile, status (in progress, ready for plan, paused or unknown), startedAt, sections (the name and the status of each one), proposals (pass, kept and dropped counts) and openQuestions. A file that plan_support preplan_check refuses for a missing Status and Started line still gives a card, with status unknown. Errors for a topic: DomainError for a bad name, no file, or a file that is not regular. DataError for two matching files or a file over " + dashboardDeleteReadMaxText + ". InfraError when the folder or the file cannot be read, or the folder holds too many names. A code fence that is open at the end of the topic file is not an error: the last sentence of summary is the warning, and the sections after the fence have the status not read."
 	if tool.Description != wantDesc {
 		t.Errorf("Description = %q, want %q", tool.Description, wantDesc)
 	}
@@ -1632,14 +1634,14 @@ func TestDashboardCard_Registration(t *testing.T) {
 	schema, _ := tool.InputSchema.(map[string]any)
 	props, _ := schema["properties"].(map[string]any)
 	runIDProp, _ := props["runId"].(map[string]any)
-	wantRunID := fmt.Sprintf("Plain text: the state file name of a ship, execute or plan run, without .json: ship-, execute- or plan-, then 1 to %d characters of A-Z a-z 0-9 . _ -. Send runId or topic, not both. Example: ship-feat-x-20261116T175538Z", t3.MaxRunSlugLen)
+	wantRunID := fmt.Sprintf("Plain text: the state file name of a ship, execute or plan run, without .json: ship-, execute- or plan-, then 1 to %d characters of A-Z a-z 0-9 . _ -. Send runId or topic, not both: a blank value counts as not sent. Example: ship-feat-x-20261116T175538Z", t3.MaxRunSlugLen)
 	if got := runIDProp["description"]; got != wantRunID {
 		t.Errorf("runId description = %v, want %q", got, wantRunID)
 	}
 	// The topic description states the length limit as a literal; it must
 	// follow preplanTopicMaxChars.
 	topicProp, _ := props["topic"].(map[string]any)
-	wantTopic := fmt.Sprintf("Plain text: the name of a preplan topic, one line, 1 to %d characters, with at least one ASCII letter or digit. The topic file must exist. Send runId or topic, not both. Example: login code", preplanTopicMaxChars)
+	wantTopic := fmt.Sprintf("Plain text: the name of a preplan topic, one line, 1 to %d characters, with at least one ASCII letter or digit. The topic file must exist. Send runId or topic, not both: a blank value counts as not sent. Example: login code", preplanTopicMaxChars)
 	if got := topicProp["description"]; got != wantTopic {
 		t.Errorf("topic description = %v, want %q", got, wantTopic)
 	}
@@ -2256,8 +2258,172 @@ func TestDashboardCard_PlanAbsentValues(t *testing.T) {
 			if !strings.Contains(out.Text, tc.text) {
 				t.Errorf("text has no %q:\n%s", tc.text, out.Text)
 			}
+			// Only the null completedAt of an ended run is in the summary: the
+			// same null means "still runs" for a running run.
+			if warns := strings.HasSuffix(out.Summary, cardNoEndTimeNote); warns != (tc.key == "completedAt") {
+				t.Errorf("Summary = %q, want the end time warning = %v", out.Summary, tc.key == "completedAt")
+			}
 		})
 	}
+	t.Run("a running run has no end time and no warning", func(t *testing.T) {
+		out := cardPlanOut(t, cardPlanRunning(), DashboardCardIn{})
+		if out.CompletedAt != nil || strings.Contains(out.Summary, "end time") {
+			t.Errorf("CompletedAt = %v, Summary = %q, want null and no warning", out.CompletedAt, out.Summary)
+		}
+	})
+	t.Run("done time is not a timestamp", func(t *testing.T) {
+		st := cardPlanState()
+		st["planIntegrity"].(map[string]any)["done"] = "yesterday"
+		out := cardPlanOut(t, st, DashboardCardIn{})
+		if want := "plan run " + cardPlanID + " on branch feat/x is completed." + cardNoEndTimeNote; out.CompletedAt != nil || out.Summary != want {
+			t.Errorf("CompletedAt = %v, Summary = %q, want null and %q", out.CompletedAt, out.Summary, want)
+		}
+	})
+}
+
+// cardNoEndTimeNote ends the summary of an ended plan run with no valid end
+// time.
+const cardNoEndTimeNote = " The run ended, but its stored end time is not valid RFC 3339, so completedAt is null."
+
+// TestDashboardCard_PlanRenderedText pins the whole Markdown result of a plan
+// run over the registered tool for a client with no card, with each plan field
+// set and with each one absent. The client reads only this text.
+func TestDashboardCard_PlanRenderedText(t *testing.T) {
+	empty := cardPlanRunning()
+	for _, key := range []string{"planFilePath", "guardrailCounts", "stepTimes"} {
+		delete(empty, key)
+	}
+	empty["checkpoint"] = map[string]any{"step": "0", "iteration": 0}
+
+	// head is the result up to the text field, tail is the result after it.
+	head := func(status, completed, fields string) string {
+		return "# dashboard_card — ok\n\n**Next:** " + cardNoViewNextServer + "\n\n" +
+			"## Summary\nplan run " + cardPlanID + " on branch feat/x is " + status + ".\n\n" +
+			"## Fields\n- runId: " + cardPlanID + "\n- kind: plan\n- branch: feat/x\n- status: " + status + "\n- final: false\n" +
+			"- startedAt: 2026-12-12T09:15:00Z\n- completedAt: " + completed + "\n" + fields + "- text:\n```\n"
+	}
+	for _, tc := range []struct {
+		name       string
+		data       map[string]any
+		head, text string
+		tail       []string // parts after the text block, in order
+	}{
+		{"each field set", cardPlanState(), head("completed", "2026-12-12T09:32:32Z", "- planFile: 2026-12-12-feat-x.md\n"),
+			"PLAN  [completed]\n" + cardPlanID + "\nBranch:    feat/x\nPlan:      2026-12-12-feat-x.md\n" +
+				"Started:   2026-12-12T09:15:00Z\nCompleted: 2026-12-12T09:32:32Z\n\n" +
+				"STEPS                                   5 of 5 done\n[#####]\n" +
+				"  [x] setup              1m 10s  completed\n  [x] explore            4m 32s  completed\n" +
+				"  [x] draft              3m 05s  completed\n  [x] review             8m 25s  completed\n" +
+				"        round 1  5 found, 5 fixed  Issues Found\n        round 2  0 found, 0 fixed  Approved\n" +
+				"  [x] finalize           20s  completed\n\n" +
+				"GUARDRAILS  45 error, 21 warning\nFINDINGS    5 found, 5 fixed",
+			[]string{"- durationMs: 70000", "- round: 1", "- status: Approved", "\n## issues\n(none)\n",
+				"\n## guardrails\n- total: 66\n- error: 45\n- warning: 21\n", "\n## findings\n- found: 5\n- fixed: 5\n"}},
+		{"each field absent", empty, head("running", "(none)", ""),
+			"PLAN  [running]\n" + cardPlanID + "\nBranch:    feat/x\nPlan:      not recorded\n" +
+				"Started:   2026-12-12T09:15:00Z\nCompleted: not recorded\n\n" +
+				"STEPS                                   0 of 5 done\n[>....]\n" +
+				"  [>] setup              in_progress\n  [ ] explore            pending\n" +
+				"  [ ] draft              pending\n  [ ] review             pending\n" +
+				"  [ ] finalize           pending\n\n" +
+				"GUARDRAILS  not recorded\nFINDINGS    none yet",
+			[]string{"\n## issues\n(none)\n"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := cardRepo(t)
+			t.Setenv(t3.EnvThreadID, "")
+			writeCardRun(t, root, cardPlanID, tc.data)
+			res, text := callRegisteredDashboardCard(t, map[string]any{"runId": cardPlanID})
+			if res.IsError {
+				t.Fatalf("isError = true:\n%s", text)
+			}
+			rest, ok := strings.CutPrefix(text, tc.head+tc.text+"\n```\n")
+			if !ok {
+				t.Fatalf("text =\n%s\nwant the start\n%s", text, tc.head+tc.text)
+			}
+			for _, part := range tc.tail {
+				_, after, found := strings.Cut(rest, part)
+				if !found {
+					t.Fatalf("result has no %q at its place after the text block:\n%s", part, text)
+				}
+				rest = after
+			}
+			if rest != "" {
+				t.Errorf("result ends with %q, want nothing after the last part", rest)
+			}
+		})
+	}
+}
+
+// cardSecretEmail and cardSecretToken are texts that telemetry.Redact masks.
+const (
+	cardSecretEmail = "jo.doe@example.com"
+	cardSecretToken = "Bearer abc.def-123"
+)
+
+// TestDashboardCard_MasksSecrets calls the registered tool for a run and a
+// topic whose stored or sent texts hold a secret: no text that the skills print
+// holds it.
+func TestDashboardCard_MasksSecrets(t *testing.T) {
+	root := cardRepo(t)
+	t.Setenv(t3.EnvThreadID, "")
+	st := cardPlanState()
+	st["branch"] = "feat/" + cardSecretEmail
+	st["planFilePath"] = "/plans/" + cardSecretEmail + ".md"
+	writeCardRun(t, root, cardPlanID, st)
+	const topic = "mail " + cardSecretEmail
+	writePreplanTopic(t, root, "mail-jo-doe-example-com.md", cardTopicBody(preplanStatusPaused, nil))
+
+	t.Run("run", func(t *testing.T) {
+		for name, opts := range map[string]*mcp.ClientOptions{"no card": nil, "card": mcpAppsClient()} {
+			res, text := callDashboardCardOn(t, connectDashboardCardWith(t, opts), map[string]any{"runId": cardPlanID})
+			if res.IsError || strings.Contains(text, cardSecretEmail) || !strings.Contains(text, "- branch: feat/[email:REDACTED]\n") {
+				t.Errorf("%s: isError %v, want the branch and the plan file masked:\n%s", name, res.IsError, text)
+			}
+		}
+	})
+	t.Run("topic", func(t *testing.T) {
+		out, err := dashboardCardTopic(root, false, DashboardCardIn{Topic: topic})
+		if err != nil {
+			t.Fatalf("dashboardCardTopic: %v", err)
+		}
+		if strings.Contains(out.Summary+out.Next+out.Text, cardSecretEmail) || !strings.Contains(out.Text, "\nmail [email:REDACTED]\n") {
+			t.Errorf("Summary, Next, Text = %q, %q, %q, want the address masked", out.Summary, out.Next, out.Text)
+		}
+		// The view calls the tool again with this value.
+		if out.Topic != topic {
+			t.Errorf("Topic = %q, want the input %q", out.Topic, topic)
+		}
+	})
+	t.Run("errors", func(t *testing.T) {
+		for name, args := range map[string]map[string]any{
+			"bad runId":      {"runId": cardSecretToken},
+			"no topic file":  {"topic": cardSecretToken},
+			"both are set":   {"runId": cardSecretToken, "topic": cardSecretEmail},
+			"topic too long": {"topic": cardSecretEmail + strings.Repeat("a", preplanTopicMaxChars)},
+		} {
+			res, text := callRegisteredDashboardCard(t, args)
+			if !res.IsError || strings.Contains(text, "abc.def-123") || strings.Contains(text, cardSecretEmail) {
+				t.Errorf("%s: isError %v, want an error with the secret masked:\n%s", name, res.IsError, text)
+			}
+		}
+	})
+	t.Run("error classes keep their cause", func(t *testing.T) {
+		cause := errors.New("cause")
+		for _, in := range []error{
+			&mcpserver.DomainError{Msg: cardSecretToken, Suggestion: cardSecretEmail, Cause: cause},
+			&mcpserver.DataError{Msg: cardSecretToken, Suggestion: cardSecretEmail, Cause: cause},
+			&mcpserver.InfraError{Msg: cardSecretToken, Suggestion: cardSecretEmail, Cause: cause},
+		} {
+			got := dashboardCardMaskError(in)
+			if reflect.TypeOf(got) != reflect.TypeOf(in) || got.Error() != "Bearer [REDACTED]" || suggestionOf(got) != "[email:REDACTED]" || !errors.Is(got, cause) {
+				t.Errorf("mask of %T = %#v, want the same class and cause with masked texts", in, got)
+			}
+		}
+		if got := dashboardCardMaskError(cause); got != cause {
+			t.Errorf("mask of another error = %v, want it unchanged", got)
+		}
+	})
 }
 
 // TestDashboardCard_PlanDurations covers the time of a step when one of its

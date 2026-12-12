@@ -1494,42 +1494,53 @@ The `dashboard` tool returns `previewUrl` for ensure with `open` true in a T3 Co
 
 ### The dashboard_card tool
 
-Send exactly one of `runId` and `topic`.
+Send exactly one of `runId` and `topic`. A blank value counts as not sent.
 
 | Input | Rule |
 |---|---|
 | `runId` | The state file name of a ship, execute or plan run, without `.json`: `ship-`, `execute-` or `plan-`, then 1 to 200 characters of `A-Z a-z 0-9 . _ -` |
-| `topic` | The name of a preplan topic, 1 to 50 characters. The tool never creates a topic file |
+| `topic` | The name of a preplan topic: one line, 1 to 50 characters, with at least one ASCII letter or digit. The tool never creates a topic file |
 | `final` | `true` for the end card. A ship or execute run whose state still says `running` then shows as stopped, resumable. A plan run in that state shows as not finished |
 | `snapshot` | `true` for a step card, a wave card, a plan snapshot card or a topic check card, a card of one moment. The card draws the run once and does not refresh. `final` wins when both are `true` |
 
 | Error | When |
 |---|---|
-| DomainError | both or none of `runId` and `topic` are set, the topic name is bad, no topic file exists, the topic file is a link or a folder, `runId` has the wrong form, no run file has that name, or in a T3 Code thread the run stores another `t3ThreadId` |
+| DomainError | both or none of `runId` and `topic` are set, the topic has a line break, has more than 50 characters or has no ASCII letter or digit, no topic file exists, the topic file went away after the folder listing, the topic file is a link, a folder or another file that is not regular, `runId` has the wrong form, no run file has that name, or in a T3 Code thread the run stores another `t3ThreadId` |
 | DataError | two topic files match, a topic file is over 8 MiB, the run is not found and some run files could not be read, or in a T3 Code thread the run stores a `t3ThreadId` that is not a string |
-| InfraError | the runs folder or the preplan folder cannot be listed, or the topic file cannot be read |
+| InfraError | the runs folder or the preplan folder cannot be listed, the preplan folder holds more than 10000 names, or the topic file cannot be read |
 
-The output has these fields:
+The output of a run has these fields:
 
 | Field | Value |
 |---|---|
-| `summary`, `runId`, `kind`, `branch`, `status` | one line about the run; the run id; `ship`, `execute` or `plan`; the branch; the run status. A plan run that the user stopped has the status `stopped` |
+| `summary`, `runId`, `kind`, `branch`, `status` | one line about the run, plus a warning when an ended plan run stores no valid end time; the run id; `ship`, `execute` or `plan`; the branch; the run status. A plan run that the user stopped has the status `stopped` |
 | `final` | a copy of the `final` input |
 | `snapshot` | `true` for a middle card. Absent when `snapshot` was not sent, and absent when `final` is also `true`: `final` wins, and `next` then ends with `snapshot was ignored because final is true.` |
 | `t3ThreadId` | the thread id of the run, when it has one |
-| `startedAt`, `completedAt` | the start time; the end time, `null` while the run has no end time |
-| `steps[]` | `name` and `status` of each step of a ship run, or of each wave of an execute run. A wave step of an execute run also has `tasksDone` and `tasksTotal` |
+| `startedAt`, `completedAt` | the start time; the end time, `null` while the run has no end time and when an ended plan run stores no valid one |
+| `steps[]` | `name` and `status` of each step of a ship run, of each wave of an execute run, or of the steps `setup`, `explore`, `draft`, `review` and `finalize` of a plan run. A wave step of an execute run also has `tasksDone` and `tasksTotal` |
 | `steps[].waves[]` | on the `execute` step of a ship run only, when the dashboard joins an execute run to the ship run: `name`, `status`, `tasksDone` and `tasksTotal` of each wave of that execute run |
-| `issues` | a count for each severity |
+| `issues` | a count for each severity. Always empty for a plan run |
 | `planFile`, `guardrails`, `findings` | a plan run only: the plan file name; the rule counts; the found and fixed counts |
 | `steps[].durationMs`, `steps[].rounds[]` | a plan run only: the time of a finished step; `round`, `status`, `found` and `fixed` of each review round |
 | `next` | what the skill does next |
 | `text` | a client with no card only: the text block |
 | `dashboardUrl` | a client with no card only, when the dashboard runs: `<url>#<runId>` |
 
-A topic has these fields: `summary`, `kind` (`preplan`), `topic`, `topicFile`, `status`, `final`, `snapshot`, `startedAt`, `sections[]`, `proposals`, `openQuestions`, `next`, `text`.
+The output of a topic has these fields:
 
-The tool reads the run files and the dashboard server record, probes the server over loopback HTTP, and writes nothing. On the first error, the ship, execute and plan skills print `Warning: run card not shown — ` and the first line of the error, then continue. The preplan skill prints `Warning: topic card not shown — ` and the same text.
+| Field | Value |
+|---|---|
+| `summary` | one line with the topic and its status. When a code fence is open at the end of the file, the last sentence is the warning about it |
+| `kind`, `topic`, `topicFile` | `preplan`; the topic of the input; the file name without its folder |
+| `status` | `in progress`, `ready for plan` or `paused`. `unknown` when the first 4096 bytes of the file hold no such status |
+| `final`, `snapshot`, `next`, `text` | the same as for a run. The text block has no dashboard link |
+| `startedAt` | the start time. Absent when the file has no valid `**Started:**` line |
+| `sections[]` | `name` and `status` of each skeleton section. The status is `filled`, `next` (the first empty section of a topic in progress), `empty`, or `not read` (an open code fence can hide the section) |
+| `proposals` | the counts `pass`, `kept` and `dropped`. Absent when the `Decisions` section cannot be read |
+| `openQuestions` | the count of open questions, `0` when there is none. Absent when the section cannot be read |
+
+For a run, the tool reads the run files and the dashboard server record, and probes the server over loopback HTTP. For a plan run, it also reads the evidence folder. For a topic, it reads only the topic file. It writes nothing. The tool masks each bearer token, JWT, cookie, cloud id and email address in the branch, the plan file name, the summary, the text block and the errors. On the first error, the ship, execute and plan skills print `Warning: run card not shown — ` and the first line of the error, then continue. The preplan skill prints `Warning: topic card not shown — ` and the same text.
 
 Card kinds:
 
@@ -1537,9 +1548,9 @@ Card kinds:
 |---|---|---|---|
 | Start card | after the run starts, or after preplan opens the topic file | every 15 s while the run runs | text block and dashboard link |
 | Step card (ship) or wave card (execute) | at each ship step after the first, and after each execute wave except the last | none: a snapshot of that moment | text block and dashboard link |
-| End card | at every exit after the start card | none | text block and dashboard link |
+| End card | at every exit after the start card. A plan run whose state is gone gets none | none | text block and dashboard link |
 | Plan snapshot card | after the plan draft, and after each review round | none: a snapshot of that moment | text block |
-| Topic check card | after each guardrail check | none: a snapshot of that moment | text block |
+| Topic check card | once in each guardrail check pass, after the repair when one is due | none: a snapshot of that moment | text block |
 
 A client with no card gets the same card as a text block. The skill prints the `text` field in the chat unchanged, in a code block. This is the text block of a ship run in progress:
 
@@ -1616,7 +1627,8 @@ The last line of a ship, execute or plan block is the dashboard link rule:
 | Dashboard server | Last line of the block | What the skill does |
 |---|---|---|
 | runs | `Dashboard: <url>#<runId>` | nothing more: the block holds the link |
-| does not run | the `ISSUES` line: the block has no `Dashboard:` line | starts the dashboard once in the run and prints `Dashboard: <url>#<runId>`, or prints `Warning: dashboard not started` and continues with no link |
+| does not run, ship or execute run | the `ISSUES` line: the block has no `Dashboard:` line | starts the dashboard once in the run and prints `Dashboard: <url>#<runId>`, or prints `Warning: dashboard not started` and continues with no link |
+| does not run, plan run | the `FINDINGS` line: the block has no `Dashboard:` line | nothing more: the plan skill never starts the dashboard |
 | record cannot be read | `Dashboard: link unavailable` | nothing more: `next` orders no start, because a server can run while only its record read fails |
 
 The plan skill and the preplan skill never start the dashboard. A plan block shows the link only when the dashboard already runs. A topic text block has no link.

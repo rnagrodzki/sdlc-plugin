@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: Topic card in the dialogue
-The preplan skill SHALL call `dashboard_card` with `topic` at the end of Step 2, after each guardrail check, and after the write of the status `ready for plan` or `paused`. A card call MUST NOT change the topic file.
+The preplan skill SHALL call `dashboard_card` with `topic` at the end of Step 2, once in each guardrail check pass, and after the write of the status `ready for plan` or `paused`. A card call MUST NOT change the topic file.
 
 Order of the card calls in a dialogue:
 
@@ -49,6 +49,10 @@ sequenceDiagram
 #### Scenario: Paused write fails
 - **WHEN** the write of the status `paused` returns an error
 - **THEN** the skill prints the error's `## Do this` text, then calls `dashboard_card` with `topic` and `final` true
+
+#### Scenario: Guardrail check fails
+- **WHEN** `preplan_check` returns an error
+- **THEN** the skill shows no check card for that pass
 
 #### Scenario: No dialogue
 - **WHEN** the skill ends before the end of Step 2

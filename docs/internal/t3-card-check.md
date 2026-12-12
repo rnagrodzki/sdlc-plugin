@@ -30,7 +30,8 @@ The four run card images of the site (`run-card-live`, `run-card-snapshot`, `run
 | `site/scripts/card-shots-text.html` | the text card of `internal/tools/testdata/dashboard_card_text_ship.golden` in a dark frame | `run-card-text.png` |
 
 Serve the repository root with a static server (for example `python3 -m http.server 8099`), open the page, and take a screenshot of the card. Each page has the full steps in its header comment. Take new images when the card view or the golden file changes.
-The wave rows changed after these images. Take new images of the card view at the next change of the product page.
+
+The images show a ship run only: no image shows a plan card or a topic card. The wave rows changed after these images. Take new images of the card view at the next change of the product page.
 
 ## Effect on the plan
 

@@ -25,11 +25,12 @@ const (
 	PipelineFailed    = "failed"
 )
 
-// Run kinds of a dashboard pipeline: the state file prefix of a ship or
-// execute run (DashboardPipeline.Kind).
+// Run kinds of a dashboard pipeline: the state file prefix of a ship, execute
+// or plan run (DashboardPipeline.Kind).
 const (
 	dashboardRunKindShip    = "ship"
 	dashboardRunKindExecute = "execute"
+	dashboardRunKindPlan    = "plan"
 )
 
 // Step status values of a dashboard step: the same set as steps[].status in
@@ -999,7 +1000,7 @@ func dashboardStatePipeline(st *state.State, evidence map[string]time.Time) (Das
 		dashboardExecuteSteps(&p, st)
 		dashboardAttachExecuteInstructions(&p, data)
 		dashboardStateIssues(&p, data)
-	case "plan":
+	case dashboardRunKindPlan:
 		dashboardPlan(&p, st)
 	default:
 		return DashboardPipeline{}, time.Time{}, false

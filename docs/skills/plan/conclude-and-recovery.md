@@ -46,8 +46,9 @@ The stop rule has four steps:
 2. It stops each Step 1 explorer that still runs. For a failed `TaskStop`,
    or an explorer with no known task ID, it prints a warning and adds the id
    to `notStopped` in `dispatch-status`.
-3. It shows the end card of the run with the status `stopped`. A card error
-   prints one warning line, and the stop continues.
+3. It shows the end card of the run with the status `stopped`. The first
+   card error of the run prints one warning line, a later one prints nothing,
+   and the stop continues.
 4. It prints the `notStopped` ids, the plan path and the step.
 
 The Step 5 review-limit routes also run the stop rule: a `stop` answer, more

@@ -36,6 +36,14 @@ sequenceDiagram
 - **WHEN** the run ends with an error after the start card
 - **THEN** the skill calls `dashboard_card` with `final` true before it prints the error
 
+#### Scenario: OpenSpec files fail
+- **WHEN** the skill stops with no handoff because `openspec_instructions` or `openspec_stage` fails, or because `openspec_stage` refuses the change name 3 times
+- **THEN** the skill calls `dashboard_card` with `final` true before it prints the error
+
+#### Scenario: Split question with no question tool
+- **WHEN** the requirements need a split and AskUserQuestion is not available
+- **THEN** the skill calls `dashboard_card` with `final` true before it reports the proposed split
+
 #### Scenario: Run ends before the start card
 - **WHEN** the run ends before the step 0 checkpoint
 - **THEN** the skill makes no card call
@@ -45,6 +53,10 @@ sequenceDiagram
 - **WHEN** the user rejects the handoff with feedback
 - **THEN** the skill makes no card call
 - **AND** it prints `Run card: not updated after the handoff.`
+
+#### Scenario: Run state gone at a round record
+- **WHEN** the round record call returns `plan run <runId> not found`
+- **THEN** the skill shows no round card
 
 #### Scenario: Run state gone
 - **WHEN** a tool call returns `plan run <runId> not found` and a new plan starts

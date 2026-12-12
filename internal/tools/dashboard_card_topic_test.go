@@ -108,7 +108,7 @@ func TestDashboardCard_Subject(t *testing.T) {
 	t.Setenv(t3.EnvThreadID, "")
 	writeCardRun(t, root, cardShipID, cardShipState())
 	writePreplanTopic(t, root, cardTopicFileName, cardTopicBody(preplanStatusInProgress, nil))
-	both := cardErrText("domain", "use runId or topic, not both", cardSubjectSuggestion)
+	both := cardErrText("domain", `use runId or topic, not both: runId "`+cardShipID+`", topic "login code"`, cardSubjectSuggestion)
 	none := cardErrText("domain", "runId or topic is required", cardSubjectSuggestion)
 	for _, tc := range []struct {
 		name string
@@ -442,6 +442,7 @@ type cardTopicLookup struct {
 	setup       func(t *testing.T, dir string)
 	class       string // error class of both tools
 	end         string // end of the Suggestion of the card
+	cause       error  // error that both tools wrap, nil when the state has no OS error
 }
 
 // cardTopicAt returns a setup that makes the preplan folder and calls put with
@@ -458,22 +459,22 @@ func cardTopicAt(put func(t *testing.T, file string)) func(t *testing.T, dir str
 // cardTopicLookups has one case for each refused file state of the lookup
 // table. A seam case injects one state that both tools read.
 var cardTopicLookups = []cardTopicLookup{
-	{"bad topic name", "???", cardTopicAt(summaryWrite("x\n")), "domain", preplanTopicASCIISuggestion},
-	{"topic with a line break", "login\ncode", cardTopicAt(summaryWrite("x\n")), "domain", preplanTopicLineSuggestion},
-	{"no preplan folder", cardTopicName, func(*testing.T, string) {}, "domain", dashboardCardNoTopicSuggestion},
-	{"no file", cardTopicName, cardTopicAt(func(*testing.T, string) {}), "domain", dashboardCardNoTopicSuggestion},
-	{"live link", cardTopicName, cardTopicAt(summaryLink(true)), "domain", ", then call dashboard_card again."},
-	{"dangling link", cardTopicName, cardTopicAt(summaryLink(false)), "domain", preplanTopicRerun},
-	{"folder at the file path", cardTopicName, cardTopicAt(summaryFolder), "domain", preplanTopicRerun},
-	{"pipe", cardTopicName, cardTopicAt(summaryLstatMode(fs.ModeNamedPipe | 0o644)), "domain", preplanTopicRerun},
-	{"device", cardTopicName, cardTopicAt(summaryLstatMode(fs.ModeDevice | 0o644)), "domain", preplanTopicRerun},
+	{"bad topic name", "???", cardTopicAt(summaryWrite("x\n")), "domain", preplanTopicASCIISuggestion, nil},
+	{"topic with a line break", "login\ncode", cardTopicAt(summaryWrite("x\n")), "domain", preplanTopicLineSuggestion, nil},
+	{"no preplan folder", cardTopicName, func(*testing.T, string) {}, "domain", dashboardCardNoTopicSuggestion, nil},
+	{"no file", cardTopicName, cardTopicAt(func(*testing.T, string) {}), "domain", dashboardCardNoTopicSuggestion, nil},
+	{"live link", cardTopicName, cardTopicAt(summaryLink(true)), "domain", ", then call dashboard_card again.", nil},
+	{"dangling link", cardTopicName, cardTopicAt(summaryLink(false)), "domain", preplanTopicRerun, nil},
+	{"folder at the file path", cardTopicName, cardTopicAt(summaryFolder), "domain", preplanTopicRerun, nil},
+	{"pipe", cardTopicName, cardTopicAt(summaryLstatMode(fs.ModeNamedPipe | 0o644)), "domain", preplanTopicRerun, nil},
+	{"device", cardTopicName, cardTopicAt(summaryLstatMode(fs.ModeDevice | 0o644)), "domain", preplanTopicRerun, nil},
 	{"two files", cardTopicName, cardTopicAt(func(t *testing.T, file string) {
 		writeFile(t, file, "x\n")
 		writeFile(t, filepath.Join(filepath.Dir(file), "login-code.md"), "x\n")
-	}), "data", "Then run /sdlc:preplan again."},
+	}), "data", "Then run /sdlc:preplan again.", nil},
 	{"file over the size limit", cardTopicName, cardTopicAt(func(t *testing.T, file string) {
 		writeFile(t, file, preplanFiller(dashboardDeleteReadMax+1))
-	}), "data", ", then call dashboard_card again."},
+	}), "data", ", then call dashboard_card again.", nil},
 	{"broken folder link", cardTopicName, func(t *testing.T, dir string) {
 		if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
 			t.Fatal(err)
@@ -481,7 +482,7 @@ var cardTopicLookups = []cardTopicLookup{
 		if err := os.Symlink(filepath.Join(t.TempDir(), "gone"), dir); err != nil {
 			t.Fatal(err)
 		}
-	}, "infra", "/gone"},
+	}, "infra", "/gone", nil},
 	{"folder with no read permission", cardTopicName, func(t *testing.T, dir string) {
 		if os.Geteuid() == 0 {
 			t.Skip("root ignores directory modes")
@@ -493,22 +494,22 @@ var cardTopicLookups = []cardTopicLookup{
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
-	}, "infra", "Then run /sdlc:preplan again."},
+	}, "infra", "Then run /sdlc:preplan again.", fs.ErrPermission},
 	{"folder with too many names", cardTopicName, cardTopicAt(func(t *testing.T, file string) {
 		swapPreplanSeam(t, &preplanDirMax, 1)
 		writeFile(t, file, "x\n")
 		writeFile(t, filepath.Join(filepath.Dir(file), "other.md"), "x\n")
-	}), "infra", "Then run /sdlc:preplan again."},
-	{"failed Lstat", cardTopicName, cardTopicAt(summaryLstatError), "infra", ", then call dashboard_card again."},
-	{"failed read", cardTopicName, cardTopicAt(summaryReadError), "infra", ", then call dashboard_card again."},
+	}), "infra", "Then run /sdlc:preplan again.", nil},
+	{"failed Lstat", cardTopicName, cardTopicAt(summaryLstatError), "infra", ", then call dashboard_card again.", errInjectedPreplanLstat},
+	{"failed read", cardTopicName, cardTopicAt(summaryReadError), "infra", ", then call dashboard_card again.", errInjectedPreplanRead},
 	{"file that went away after the list", cardTopicName, cardTopicAt(func(t *testing.T, file string) {
 		writeFile(t, file, "x\n")
 		swapPreplanSeam(t, &preplanReadFile, func(string) ([]byte, error) { return nil, fs.ErrNotExist })
-	}), "domain", dashboardCardNoTopicSuggestion},
+	}), "domain", dashboardCardNoTopicSuggestion, fs.ErrNotExist},
 }
 
 // TestDashboardCard_TopicLookupParity runs each refused file state through the
-// card and preplan_check. Both give the same class, and the same message except
+// card and preplan_check. Both give the same class and cause, and the same message except
 // for the action name. The Suggestion differs only in the retry text and in the
 // text for a missing file. Neither call writes.
 func TestDashboardCard_TopicLookupParity(t *testing.T) {
@@ -524,6 +525,9 @@ func TestDashboardCard_TopicLookupParity(t *testing.T) {
 			}
 			if card, check := errorClassOf(cardErr), errorClassOf(checkErr); card != tc.class || check != tc.class {
 				t.Errorf("class: card %q, preplan_check %q, want %q", card, check, tc.class)
+			}
+			if tc.cause != nil && (!errors.Is(cardErr, tc.cause) || !errors.Is(checkErr, tc.cause)) {
+				t.Errorf("card err = %v, preplan_check err = %v, want both to wrap the cause %v of this state", cardErr, checkErr, tc.cause)
 			}
 			if !strings.HasPrefix(cardErr.Error(), "dashboard_card: ") {
 				t.Errorf("card message = %q, want the prefix dashboard_card:", cardErr)
@@ -679,7 +683,25 @@ func TestDashboardCard_TopicReadsMainWorktree(t *testing.T) {
 func TestDashboardCard_TopicErrorCause(t *testing.T) {
 	root := t.TempDir()
 	cardTopicAt(summaryReadError)(t, preplanDir(root))
-	if _, err := dashboardCardTopic(root, true, DashboardCardIn{Topic: cardTopicName}); !errors.Is(err, errInjectedPreplan) {
+	if _, err := dashboardCardTopic(root, true, DashboardCardIn{Topic: cardTopicName}); !errors.Is(err, errInjectedPreplanRead) {
 		t.Errorf("err = %v, want it to wrap the read error", err)
+	}
+}
+
+// TestDashboardCard_TopicTagNumbers compares the numbers that the field
+// descriptions of the topic output state with the constants that the code uses.
+// A struct tag cannot hold a constant.
+func TestDashboardCard_TopicTagNumbers(t *testing.T) {
+	for field, want := range map[string]string{
+		"Status":   fmt.Sprintf("the first %d bytes of the file", dashboardPreplanHeadMax),
+		"Sections": fmt.Sprintf("The %d skeleton sections", len(preplanSections)),
+	} {
+		f, ok := reflect.TypeFor[DashboardCardTopicOut]().FieldByName(field)
+		if !ok {
+			t.Fatalf("DashboardCardTopicOut has no field %s", field)
+		}
+		if got := f.Tag.Get("jsonschema_description"); !strings.Contains(got, want) {
+			t.Errorf("description of %s = %q, want it to hold %q", field, got, want)
+		}
 	}
 }

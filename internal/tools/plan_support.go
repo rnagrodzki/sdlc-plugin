@@ -2285,10 +2285,9 @@ const preplanRunAgain = ", then run /sdlc:preplan again."
 // whose topic file went away after the folder listing.
 const preplanGoneSuggestion = "Run /sdlc:preplan again: the topic file went away after the folder listing, and the next run creates a new one."
 
-// preplanRetry returns the end of a Suggestion that a second call can fix:
-// preplanCheckAgain for preplan_check, preplanWriteAgain for preplan_write,
-// verifyRunAgain for verify_requirements_context, dashboardCardCallAgain for
-// the dashboard_card tool, preplanRunAgain for every other action.
+// preplanRetry returns the end of a Suggestion that a second call can fix. The
+// text names the call that the caller of action repeats. An action with no
+// text of its own gets preplanRunAgain.
 func preplanRetry(action string) string {
 	switch action {
 	case preplanCheckAction:
@@ -2303,10 +2302,9 @@ func preplanRetry(action string) string {
 	return preplanRunAgain
 }
 
-// preplanNoFileSuggestionFor returns preplanNoFileSuggestion for preplan_check
-// and preplan_write, verifyNoFileSuggestion for verify_requirements_context
-// and dashboardCardNoTopicSuggestion for the dashboard_card tool (which never
-// create a topic file), and preplanGoneSuggestion for every other action.
+// preplanNoFileSuggestionFor returns the Suggestion of a call that finds no
+// topic file: the step that gives action a file to read. An action with no
+// text of its own gets preplanGoneSuggestion.
 func preplanNoFileSuggestionFor(action string) string {
 	switch action {
 	case preplanCheckAction, preplanWriteAction:
@@ -2326,11 +2324,10 @@ type preplanFoundTopic struct {
 	data            []byte
 }
 
-// preplanReadTopicFile is the find and read step of preplan_check,
-// preplan_write and the dashboard_card tool. It trims topic, makes its slug (preplanSlug, DomainError),
-// finds exactly one topic file under mainRoot (preplanMatches; no file:
-// preplanNoTopicFile), and reads it (readPreplanTopic). Each message starts
-// with action + ":".
+// preplanReadTopicFile finds and reads the existing topic file of topic. It
+// trims topic, makes its slug (preplanSlug, DomainError), finds exactly one
+// topic file under mainRoot (preplanMatches; no file: preplanNoTopicFile), and
+// reads it (readPreplanTopic). Each message starts with action + ":".
 func preplanReadTopicFile(action, mainRoot, topic string) (preplanFoundTopic, error) {
 	topic = strings.TrimSpace(topic)
 	slug, err := preplanSlug(action, topic)
@@ -2659,9 +2656,7 @@ func preplanCheckSummary(name, prior, warning string, next []byte, empty []strin
 }
 
 // preplanOpenFenceWarning returns the summary warning of a code fence that is
-// still open at the end of a topic file. preplan_check,
-// verify_requirements_context and the dashboard_card tool share it, so they
-// give the same text.
+// still open at the end of a topic file. It is the one source of that text.
 func preplanOpenFenceWarning(openFence string) string {
 	return fmt.Sprintf("A %s fence is still open at the end of the file, so each ## heading after it counts as absent.", openFence)
 }

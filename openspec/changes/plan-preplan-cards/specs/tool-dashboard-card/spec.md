@@ -55,7 +55,7 @@ The `dashboard_card` tool MUST take exactly one of `runId` and `topic`. The tool
 
 #### Scenario: Both subjects
 - **WHEN** `runId` and `topic` both hold a value
-- **THEN** the tool returns DomainError `use runId or topic, not both`
+- **THEN** the tool returns DomainError `use runId or topic, not both: runId "<runId>", topic "<topic>"`
 
 #### Scenario: No subject
 - **WHEN** `runId` and `topic` are both absent or blank
@@ -221,6 +221,22 @@ stateDiagram-v2
 #### Scenario: Run that ended with an error
 - **WHEN** the plan run has no done marker and no stopped marker
 - **THEN** the result `status` is `running`
+
+#### Scenario: Ended run with no valid end time
+- **WHEN** the plan run has a done marker or a stopped marker that is not an RFC 3339 time
+- **THEN** the result `completedAt` is null
+- **AND** the last sentence of `summary` is the warning about the stored end time
+
+### Requirement: Masked card text
+The `dashboard_card` tool SHALL mask each bearer token, JWT, cookie, cloud id and email address in `branch`, `planFile`, `text`, the branch in the `summary` of a run, the `summary` and the `next` of a topic, and in each error message and Suggestion. The tool MUST return `runId` and `topic` unchanged, because the view calls the tool again with them.
+
+#### Scenario: Branch with an email address
+- **WHEN** the branch of a run holds `jo.doe@example.com`
+- **THEN** `branch`, `summary` and `text` hold `[email:REDACTED]` in its place
+
+#### Scenario: Error that repeats the input
+- **WHEN** `runId` is `Bearer abc.def-123`
+- **THEN** the DomainError message holds `Bearer [REDACTED]` in its place
 
 ### Requirement: Topic card data
 For a preplan topic, the `dashboard_card` tool SHALL return the topic status, the 8 skeleton sections, the proposal counts and the open question count. The result MUST have no run field and no run time.

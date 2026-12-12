@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/rnagrodzki/sdlc-plugin/internal/telemetry"
 )
 
 // ---------------------------------------------------------------------------
@@ -84,9 +86,9 @@ func dashboardCardTopic(root string, showsView bool, in DashboardCardIn) (Dashbo
 	spans, openFence := preplanSectionSpans(file.data)
 	snapshot, note := dashboardCardFinalWins(in)
 	out := DashboardCardTopicOut{
-		Summary:   fmt.Sprintf("preplan topic %s is %s.", topic, status),
+		Summary:   telemetry.Redact(fmt.Sprintf("preplan topic %s is %s.", topic, status)),
 		Kind:      dashboardCardKindPreplan,
-		Topic:     topic,
+		Topic:     topic, // not masked: the view calls the tool again with it
 		TopicFile: file.name,
 		Status:    status,
 		Final:     in.Final,
@@ -111,7 +113,7 @@ func dashboardCardTopic(root string, showsView bool, in DashboardCardIn) (Dashbo
 	}
 
 	if showsView {
-		out.Next = fmt.Sprintf("Card shows topic %s (%s). Continue the current step.", topic, status) + note
+		out.Next = telemetry.Redact(fmt.Sprintf("Card shows topic %s (%s). Continue the current step.", topic, status)) + note
 		return out, nil
 	}
 	out.Next = dashboardCardTopicNoView + note
@@ -164,8 +166,18 @@ func dashboardCardTopicSections(data []byte, spans []preplanSpan, hidden bool, t
 }
 
 // dashboardCardTopicNameWidth is the width of the section name column in the
-// text block: the longest name and two spaces.
-const dashboardCardTopicNameWidth = 21
+// text block: the longest name of preplanSections and two spaces.
+var dashboardCardTopicNameWidth = func() int {
+	longest := 0
+	for _, name := range preplanSections {
+		longest = max(longest, len(name))
+	}
+	return longest + 2
+}()
+
+// dashboardCardTextNotRead stands for the proposal counts or the open question
+// count that the card could not read.
+const dashboardCardTextNotRead = "not read"
 
 // dashboardCardTopicMarker returns the marker and the bar character of a
 // section status: those of the matching step status, or [?] for a section that
@@ -184,19 +196,13 @@ func dashboardCardTopicMarker(status string) (marker string, bar byte) {
 
 // dashboardCardTopicText renders out as the fixed-width text block for a
 // client with no card. It has the layout of dashboardCardText, with sections
-// in place of steps, and no Dashboard line. The block has no trailing newline.
+// in place of steps, and no Dashboard line.
 func dashboardCardTopicText(out DashboardCardTopicOut) string {
-	var b strings.Builder
-	line := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
-	started := out.StartedAt
-	if started == "" {
-		started = dashboardCardTextNotRecorded
-	}
-	line("%s  [%s]", strings.ToUpper(out.Kind), out.Status)
-	line("%s", out.Topic)
-	line("Started:   %s", started)
-	line("File:      %s", out.TopicFile)
-	line("")
+	var l dashboardCardLines
+	l.head(out.Kind, out.Status, out.Topic)
+	l.field("Started", out.StartedAt)
+	l.field("File", out.TopicFile)
+	l.add("")
 
 	filled := 0
 	bar := make([]byte, 0, len(out.Sections))
@@ -207,15 +213,14 @@ func dashboardCardTopicText(out DashboardCardTopicOut) string {
 		_, c := dashboardCardTopicMarker(s.Status)
 		bar = append(bar, c)
 	}
-	line("%-*s%d of %d filled", dashboardCardTextHeaderWidth, "SECTIONS", filled, len(out.Sections))
-	line("[%s]", bar)
+	l.progress("SECTIONS", filled, bar, "filled")
 	for _, s := range out.Sections {
 		marker, _ := dashboardCardTopicMarker(s.Status)
-		line("%s%s %-*s %s", dashboardCardTextStepIndent, marker, dashboardCardTopicNameWidth, s.Name, s.Status)
+		l.add("%s%s %-*s %s", dashboardCardTextStepIndent, marker, dashboardCardTopicNameWidth, s.Name, s.Status)
 	}
-	line("")
+	l.add("")
 
-	proposals, questions := dashboardCardSectionNotRead, dashboardCardSectionNotRead
+	proposals, questions := dashboardCardTextNotRead, dashboardCardTextNotRead
 	if p := out.Proposals; p != nil {
 		proposals = fmt.Sprintf("pass %d, kept with warning %d, dropped %d", p.Pass, p.Kept, p.Dropped)
 	}
@@ -225,7 +230,7 @@ func dashboardCardTopicText(out DashboardCardTopicOut) string {
 			questions = fmt.Sprintf("%d", *n)
 		}
 	}
-	line("PROPOSALS        %s", proposals)
-	fmt.Fprintf(&b, "OPEN QUESTIONS   %s", questions)
-	return b.String()
+	l.add("PROPOSALS        %s", proposals)
+	l.add("OPEN QUESTIONS   %s", questions)
+	return l.block()
 }

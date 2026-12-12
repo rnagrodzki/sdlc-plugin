@@ -843,7 +843,7 @@ func TestPlanSkillCreateFlowResumeRestage(t *testing.T) {
 		"print `Main worktree not found. Only the staging folder of the active worktree is used.`",
 		"`valid: false`: show `validateOutput`",
 		"This resume call is the first of the 5 calls that item 3 allows.",
-		"Any other error: print the error and its Suggestion, and stop",
+		"Any other error: show the end card (**Run card rule**), print the error and its Suggestion, and stop",
 		"If the summary holds `Warning: Main worktree not found`",
 	} {
 		if !strings.Contains(block, want) {
@@ -1026,7 +1026,7 @@ func TestPlanSkillRunCardRule(t *testing.T) {
 		"Run card (best effort): in every client, for each plan run that passes the step 0 checkpoint.\n",
 		`Start card: after the step 0 checkpoint, call dashboard_card({ runId: "<runId>" }).`,
 		`Draft card: after the step 3 checkpoint, before the lane dispatch, call dashboard_card({ runId: "<runId>", snapshot: true }).`,
-		`Round card: after each Round record call, also when that call failed, call dashboard_card({ runId: "<runId>", snapshot: true }).`,
+		`Round card: after each Round record call, also when that call failed, call dashboard_card({ runId: "<runId>", snapshot: true }). Exception: after the error plan run <runId> not found, make no card call and follow the gone run state line below.`,
 		`End card: call dashboard_card({ runId: "<runId>", final: true }) once, at each exit after the start card, before the last message of that exit.`,
 		"If the run ends before the start card, make no card call and print one line: Run card: not shown, the run did not start.\n",
 		"If the run state is gone and a new plan starts, print one line: Run card: the old run gets no end card. The new run gets its own cards.\n",
@@ -1049,12 +1049,24 @@ func TestPlanSkillRunCardRule(t *testing.T) {
 		// The card points. Each pin holds the text next to the call, so a
 		// card that moves away from its state write fails the test.
 		"data: { step: \"0\", iteration: 0 } })`.\n\n**Run card rule:**",
-		"```\n\nShow the start card (**Run card rule**).\n\n**Conclude question:**",
+		"make no card call.\n\nShow the start card (**Run card rule**).\n\n**Conclude question:**",
 		"`expectedWriters` lists only lane agents. Then show the draft card (**Run card rule**).\n\n**Inline gate check",
-		"Show the round card (**Run card rule**). Do this also when Step 5 made the Round record call for an Approved round.\n\nRe-dispatch the reviewer",
+		"Show the round card (**Run card rule**). An Approved round gets its round card in Step 5, next to its own Round record call.\n\nRe-dispatch the reviewer",
+		"(defined in Step 6) with `found: 0` and `fixed: 0`. Then show the round card (**Run card rule**).",
 		"\n3. Show the end card (**Run card rule**).\n4. Print the `notStopped` ids",
 		"with `unknown` for absent data.\n\nShow the end card (**Run card rule**).\n\n**Plan mode:**",
-		"Then show the end card (**Run card rule**) and print the error. |",
+
+		// The exits that stop the plan: each one shows the end card before
+		// its last message.
+		"\n\n**End card exits:** The run shows the end card once,",
+		"when AskUserQuestion is unavailable, show the end card (**Run card rule**), then stop and report the proposed split",
+		"and `guardrails`. On error, show the end card (**Run card rule**), print the error and stop — no plan handoff.",
+		"If the 5th call still returns `valid: false`, show the end card (**Run card rule**),",
+		"On an error that is not `staged by another plan`, show the end card,",
+		"After 3 refusals, show the end card (**Run card rule**),",
+		"- Any other error: show the end card (**Run card rule**), print the error and its Suggestion, and stop",
+		"\n| The plan stops with an error after the start card | 1. Call `TaskStop`",
+		"2. Print the writer ids of the `notStopped` list of the last `dispatch-status` item that this session holds, with the same warning. 3. Show the end card (**Run card rule**), unless the exit of the error already showed it. 4. Print the error,",
 	} {
 		hardenSkillsAssertOnce(t, rel, content, want)
 	}
@@ -1085,4 +1097,29 @@ func TestPlanSkillRunCardRule(t *testing.T) {
 			t.Errorf("%s: must not hold %q", rel, gone)
 		}
 	}
+
+	// Every stop with no handoff comes after the start card, so each one shows
+	// the end card first.
+	for _, line := range strings.Split(content, "\n") {
+		for rest := line; ; {
+			before, after, found := strings.Cut(rest, "stop — no plan handoff")
+			if !found {
+				break
+			}
+			if !strings.Contains(strings.ToLower(before), "show the end card") {
+				t.Errorf("%s: a stop with no plan handoff shows no end card: %q", rel, before)
+			}
+			rest = after
+		}
+	}
+
+	t.Run("tool_resolves", func(t *testing.T) {
+		// flagParityAssertToolsResolve does not fit this skill:
+		// plan-format-reference.md holds sample code with calls that are not
+		// tools.
+		called := slices.ContainsFunc(flagParityToolCalls(content), func(c flagParityToolCall) bool { return c.name == "dashboard_card" })
+		if !called || !flagParityBuildRegistry(t).tools["dashboard_card"] {
+			t.Errorf("%s: calls dashboard_card = %v, want a call of a registered tool", rel, called)
+		}
+	})
 }
