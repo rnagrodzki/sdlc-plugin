@@ -740,8 +740,15 @@ function main() {
     const changelogFile = config.changelog.file || 'CHANGELOG.md';
     stripRCEntries(repoRoot, changelogFile, tagPrefix, series.baseVersion);
     if (prependChangelogIfMissing(repoRoot, changelogFile, targetBase, notes)) {
-      filesToAdd.push(changelogFile);
       console.log(`Changelog updated: ${changelogFile} (RC entries collapsed)`);
+    }
+    // Stage the changelog on every promotion, not only when the final entry
+    // was prepended: stripRCEntries may have removed RC sections from a
+    // changelog that already has the final entry, and that edit must land in
+    // the promotion commit. The staged-changes check below skips the commit
+    // when nothing changed.
+    if (fs.existsSync(path.join(repoRoot, changelogFile))) {
+      filesToAdd.push(changelogFile);
     }
   }
 

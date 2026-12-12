@@ -48,9 +48,10 @@ exit 0
 /**
  * Bare remote + working clone with stable tag v1.4.9 and RC tag
  * v1.4.10-rc1 (both pushed). withReleaseYml adds a committed
- * .github/workflows/release.yml.
+ * .github/workflows/release.yml. A string `changelog` enables changelog
+ * automation and commits that text as CHANGELOG.md.
  */
-function setup({ withReleaseYml = false, prefix = 'v' } = {}) {
+function setup({ withReleaseYml = false, prefix = 'v', changelog = null, versionFile = true } = {}) {
   const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'promote-guard-'));
   const bareDir = path.join(baseDir, 'origin.git');
   const repoDir = path.join(baseDir, 'work');
@@ -66,7 +67,9 @@ function setup({ withReleaseYml = false, prefix = 'v' } = {}) {
   fs.mkdirSync(path.join(repoDir, '.sdlc-v2'));
   fs.writeFileSync(path.join(repoDir, '.sdlc-v2', 'config.toml'),
     `[version]\nmethod = "push"\n\n[version.tag]\nprefix = "${prefix}"\n\n` +
-    '[version.versionFile]\nenabled = true\npath = "package.json"\nfileType = "package.json"\n', 'utf8');
+    (versionFile ? '[version.versionFile]\nenabled = true\npath = "package.json"\nfileType = "package.json"\n' : '') +
+    (changelog === null ? '' : '\n[version.changelog]\nenabled = true\nfile = "CHANGELOG.md"\n'), 'utf8');
+  if (changelog !== null) fs.writeFileSync(path.join(repoDir, 'CHANGELOG.md'), changelog, 'utf8');
   fs.writeFileSync(path.join(repoDir, 'package.json'), '{\n  "version": "1.4.9"\n}\n', 'utf8');
   if (withReleaseYml) {
     fs.mkdirSync(path.join(repoDir, '.github', 'workflows'), { recursive: true });
@@ -383,5 +386,59 @@ describe('promote-release - exact RC tags and no shell', () => {
     assert.equal(remoteRef(ctx.bareDir, 'refs/tags/v1.4.10'), null);
     assert.equal(remoteRef(ctx.bareDir, 'refs/heads/main'), mainBefore);
     assert.equal(r.ghLog, '');
+  });
+});
+
+describe('promote-release - changelog cleanup lands in the promotion commit', () => {
+  const RC_SECTION = '## [1.4.10-rc1] - 2026-01-01\n\nrc notes\n';
+
+  test('final entry is prepended, the RC section is removed, both are committed', () => {
+    const ctx = setup({ changelog: `# Changelog\n\n${RC_SECTION}` });
+    const r = runPromote(ctx, ['patch']);
+    assert.equal(r.status, 0, r.stderr);
+    const remote = git('show main:CHANGELOG.md', ctx.bareDir);
+    assert.match(remote, /^## \[1\.4\.10\] - /m);
+    assert.ok(!remote.includes('1.4.10-rc1'), remote);
+  });
+
+  test('RC section is removed and committed when the final entry already exists', () => {
+    const final = '## [1.4.10] - 2026-01-02\n\nfinal notes\n';
+    const ctx = setup({ changelog: `# Changelog\n\n${final}\n${RC_SECTION}` });
+    const r = runPromote(ctx, ['patch']);
+    assert.equal(r.status, 0, r.stderr);
+    const remote = git('show main:CHANGELOG.md', ctx.bareDir);
+    assert.ok(!remote.includes('1.4.10-rc1'), remote);
+    assert.ok(remote.includes('final notes'), remote);
+    assert.equal(git('status --porcelain', ctx.repoDir), '');
+  });
+
+  test('final entry exists and no RC section exists: the pushed changelog is unchanged', () => {
+    const text = '# Changelog\n\n## [1.4.10] - 2026-01-02\n\nfinal notes\n';
+    const ctx = setup({ changelog: text });
+    const r = runPromote(ctx, ['patch']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(git('show main:CHANGELOG.md', ctx.bareDir), text.trimEnd());
+    assert.equal(git('status --porcelain', ctx.repoDir), '');
+  });
+
+  test('no version file, final entry and RC section: the commit changes only the changelog', () => {
+    const final = '## [1.4.10] - 2026-01-02\n\nfinal notes\n';
+    const ctx = setup({ versionFile: false, changelog: `# Changelog\n\n${final}\n${RC_SECTION}` });
+    const r = runPromote(ctx, ['patch']);
+    assert.equal(r.status, 0, r.stderr);
+    const changed = git('show --name-only --format= main', ctx.bareDir);
+    assert.equal(changed, 'CHANGELOG.md');
+    assert.equal(git('status --porcelain', ctx.repoDir), '');
+  });
+
+  test('no version file, final entry and no RC section: no commit, the final tag is still pushed', () => {
+    const text = '# Changelog\n\n## [1.4.10] - 2026-01-02\n\nfinal notes\n';
+    const ctx = setup({ versionFile: false, changelog: text });
+    const mainBefore = remoteRef(ctx.bareDir, 'refs/heads/main');
+    const r = runPromote(ctx, ['patch']);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(remoteRef(ctx.bareDir, 'refs/heads/main'), mainBefore);
+    assert.equal(remoteRef(ctx.bareDir, 'refs/tags/v1.4.10'), ctx.rcSha);
+    assert.equal(git('status --porcelain', ctx.repoDir), '');
   });
 });
