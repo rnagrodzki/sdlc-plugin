@@ -296,8 +296,12 @@ function readVersionFromFile(config, repoRoot) {
   return { version };
 }
 
+/**
+ * Highest final X.Y.Z tag, without prefix, or null when the repo has none.
+ * A failed git call throws, so it never reads as "no tags".
+ */
 function highestSemverTag(repoRoot, tagPrefix) {
-  const out = exec('git', ['tag', '--list', '--sort=-v:refname'], { cwd: repoRoot });
+  const out = execOrThrow('git', ['tag', '--list', '--sort=-v:refname'], { cwd: repoRoot });
   if (!out) return null;
 
   for (const t of out.split('\n')) {
@@ -489,6 +493,17 @@ function main() {
     return;
   }
 
+  // Fetch before any tag is read: tag-only mode takes the current version from
+  // the tags, and Step 10 checks the target tag against them.
+  // A failed fetch leaves stale tags, so the check cannot give an answer.
+  try {
+    execOrThrow('git', ['fetch', '--tags', '--force'], { cwd: repoRoot });
+  } catch (err) {
+    fail(`Could not fetch tags, so the target tag cannot be checked: ${err.message.trim()}`);
+    reportAndExit();
+    return;
+  }
+
   const tagPrefix = config.tag?.prefix || '';
   let currentVersion;
   if (!config.versionFile?.enabled) {
@@ -513,19 +528,10 @@ function main() {
     return;
   }
 
-  // Step 10: fetch tags, then check the target tag doesn't already exist.
+  // Step 10: check the target tag doesn't already exist.
   // isRCRelease mirrors release-on-main.cjs's own derivation exactly
   // (label OR marker) so the target tag predicted here matches what
   // release-on-main.cjs will actually compute post-merge.
-  // A failed fetch leaves stale tags, so the check cannot give an answer.
-  try {
-    execOrThrow('git', ['fetch', '--tags', '--force'], { cwd: repoRoot });
-  } catch (err) {
-    fail(`Could not fetch tags, so the target tag cannot be checked: ${err.message.trim()}`);
-    reportAndExit();
-    return;
-  }
-
   const isRCRelease = releaseLabel.isRC || hasPreReleaseMarker(body);
   let targetVersion = bumped;
   if (isRCRelease) {

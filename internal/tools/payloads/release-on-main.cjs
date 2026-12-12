@@ -425,8 +425,12 @@ function readVersionFromFile(config, repoRoot) {
   return version;
 }
 
+/**
+ * Highest final X.Y.Z tag, without prefix, or null when the repo has none.
+ * A failed git call throws, so it never reads as "no tags".
+ */
 function highestSemverTag(repoRoot, tagPrefix) {
-  const out = exec('git', ['tag', '--list', '--sort=-v:refname'], { cwd: repoRoot });
+  const out = execOrThrow('git', ['tag', '--list', '--sort=-v:refname'], { cwd: repoRoot });
   if (!out) return null;
 
   for (const t of out.split('\n')) {
@@ -577,14 +581,11 @@ function changelogHeadingExists(repoRoot, changelogFile, version) {
 /**
  * Find the last non-RC semver tag by scanning git tags and filtering out
  * anything matching *-rc*.  Returns the version string (without prefix) or
- * null if no final tag exists.
+ * null if no final tag exists. A failed git call throws: a null here would
+ * drop the notes of every PR since the last release.
  */
 function findLastFinalTag(repoRoot, tagPrefix) {
-  const out = exec('git', ['tag', '--list', '--sort=-v:refname'], { cwd: repoRoot });
-  if (out === null) {
-    console.error('findLastFinalTag: git tag --list failed');
-    return null;
-  }
+  const out = execOrThrow('git', ['tag', '--list', '--sort=-v:refname'], { cwd: repoRoot });
   if (!out) return null;
 
   for (const t of out.split('\n')) {
@@ -1221,6 +1222,7 @@ module.exports = {
   pushFilesViaPR,
   changelogHeadingExists,
   findLastFinalTag,
+  highestSemverTag,
   collectNotesSinceTag,
   findNextRCNumber,
   aggregateNotesByCategory,

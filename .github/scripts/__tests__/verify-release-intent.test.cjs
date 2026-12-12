@@ -47,13 +47,13 @@ function makeRepo(name, tags, tagPrefix, extraConfig = '') {
 }
 
 // Runs the script as a program with a fake gh on PATH.
-function runScript(cwd, labels, body = BODY) {
+function runScript(cwd, labels, body = BODY, extraBinDir = '') {
   return spawnSync(process.execPath, [SCRIPT_PATH], {
     cwd,
     encoding: 'utf8',
     env: {
       ...process.env,
-      PATH: `${binDir}${path.delimiter}${process.env.PATH}`,
+      PATH: [extraBinDir, binDir, process.env.PATH].filter(Boolean).join(path.delimiter),
       PR_NUMBER: '5',
       GITHUB_EVENT_PATH: '',
       FAKE_GH_LABELS: JSON.stringify({ labels: labels.map(name => ({ name })) }),
@@ -160,5 +160,35 @@ describe('script run as a program', () => {
     const ok = runScript(free, ['release:patch'], bodyNoRC);
     assert.equal(ok.status, 0, ok.stdout + ok.stderr);
     assert.doesNotMatch(ok.stderr, /^fatal:/m);
+  });
+
+  test('tag-only mode reads the current version after it fetches the tags', () => {
+    const origin = makeRepo('fetch-origin', ['v1.0.0'], 'v');
+    git(origin, ['add', '.sdlc-v2']);
+    git(origin, ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'config']);
+    const clone = path.join(root, 'fetch-clone');
+    git(root, ['clone', '-q', origin, clone]);
+    // This tag exists on the remote only, as in a checkout with stale tags.
+    git(origin, ['tag', 'v2.0.0']);
+    const r = runScript(clone, ['release:patch-rc']);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /Target tag "v2\.0\.1-rc1" is available \(base 2\.0\.0 -> 2\.0\.1-rc1\)/);
+  });
+
+  test('a failed tag listing exits 1 with the git cause', () => {
+    const dir = makeRepo('tag-list-fails', ['v1.0.0'], 'v');
+    const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+    const badGitDir = path.join(root, 'bad-git-bin');
+    fs.mkdirSync(badGitDir);
+    fs.writeFileSync(
+      path.join(badGitDir, 'git'),
+      `#!/bin/sh\nif [ "$1" = tag ]; then echo 'fatal: tag listing broke' >&2; exit 128; fi\nexec "${realGit}" "$@"\n`,
+    );
+    fs.chmodSync(path.join(badGitDir, 'git'), 0o755);
+    // A final release, so findNextRCNumber (its own tag listing) does not run.
+    const r = runScript(dir, ['release:patch'], BODY.replace('<!-- release-pre:rc -->', ''), badGitDir);
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stderr, /fatal: tag listing broke/);
+    assert.doesNotMatch(r.stdout, /is available/);
   });
 });

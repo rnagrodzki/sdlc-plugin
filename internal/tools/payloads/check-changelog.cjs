@@ -23,8 +23,8 @@
 
 'use strict';
 
-/** @version 9 — check-changelog script version. Bump when behavior changes. */
-const CHECK_CHANGELOG_SCRIPT_VERSION = 9;
+/** @version 10 — check-changelog script version. Bump when behavior changes. */
+const CHECK_CHANGELOG_SCRIPT_VERSION = 10;
 
 const fs   = require('node:fs');
 const path = require('node:path');
@@ -164,6 +164,9 @@ function resolveVersionFromFile(config, repoRoot) {
 
 function resolveVersionFromTags(repoRoot, tagPrefix) {
   const out = exec('git tag --list --sort=-v:refname', { cwd: repoRoot });
+  // null is a failed git call (git prints its own cause). It must not read as
+  // "no tags": that would skip the check.
+  if (out === null) throw new Error('git tag --list failed, so the current version is unknown');
   if (!out) return null;
 
   for (const t of out.split('\n')) {

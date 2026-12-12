@@ -20,7 +20,9 @@ const {
   RELEASE_ON_MAIN_SCRIPT_VERSION,
   checkTagState,
   collectNotesSinceTag,
+  findLastFinalTag,
   findNextRCNumber,
+  highestSemverTag,
   runRelease,
 } = require('../release-on-main.cjs');
 
@@ -96,6 +98,28 @@ describe('findNextRCNumber (strict RC tag)', () => {
     git(dir, 'tag', 'v1.3.0-rc2');
     assert.equal(findNextRCNumber(dir, 'v', '1.3.0'), 3);
   });
+});
+
+describe('a failed tag listing never reads as "no tags"', () => {
+  for (const [name, fn] of Object.entries({ highestSemverTag, findLastFinalTag })) {
+    test(`${name} throws with the git cause`, () => {
+      const notARepo = fs.mkdtempSync(path.join(os.tmpdir(), 'rom-not-a-repo-'));
+      assert.throws(() => fn(notARepo, 'v'), /not a git repository/);
+    });
+
+    test(`${name} returns null when the repo has no final tag`, () => {
+      const dir = makeRepo();
+      assert.equal(fn(dir, 'v'), null);
+      git(dir, 'tag', 'v1.0.0-rc1');
+      assert.equal(fn(dir, 'v'), null);
+    });
+
+    test(`${name} returns the highest final tag`, () => {
+      const dir = makeRepo();
+      for (const t of ['v1.9.0', 'v1.10.0', 'v1.11.0-rc1']) git(dir, 'tag', t);
+      assert.equal(fn(dir, 'v'), '1.10.0');
+    });
+  }
 });
 
 describe('git and gh get arguments, not shell text', () => {

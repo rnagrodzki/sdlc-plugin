@@ -20,7 +20,7 @@ Each path is on or off independently — there is no single "mode" governing all
 
 **Which path determines the "current version"?** `versionFile.enabled` — not `tag.enabled` — decides where the current version is read from:
 - `versionFile.enabled: true` — the current version comes from the configured file (`versionSource.type` is `"file"`).
-- `versionFile.enabled: false` — the current version is derived from the highest semver git tag instead (`versionSource.type` is `"tag"`, `path` is empty). When no matching tags exist yet, the version defaults to `0.0.0`.
+- `versionFile.enabled: false` — the current version is derived from the highest semver git tag instead (`versionSource.type` is `"tag"`, `path` is empty). When no matching tags exist yet, the version defaults to `0.0.0`. When git cannot list the tags, the CI scripts stop with the git error. They do not use `0.0.0`.
 
 This holds regardless of whether `tag.enabled` is true — a project can read its version from a file while never creating tags, or derive its version from tags while never writing a file.
 
