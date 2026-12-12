@@ -9,6 +9,7 @@ triggers:
   - "internal/tools/error_report.go"
   - "internal/tools/harden.go"
   - "internal/ghx/**"
+  - "internal/tools/**/*.go"
 severity: high
 ---
 

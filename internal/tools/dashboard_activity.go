@@ -630,11 +630,11 @@ func dashboardPairPlans(runs []DashboardRun) {
 			continue
 		}
 		switch run.Kind {
-		case "plan":
+		case dashboardRunKindPlan:
 			if !ends[i].IsZero() {
 				lastPlan[run.Branch] = i
 			}
-		case "ship":
+		case dashboardRunKindShip:
 			p, ok := lastPlan[run.Branch]
 			if !ok {
 				continue

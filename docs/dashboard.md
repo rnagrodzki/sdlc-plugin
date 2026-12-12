@@ -1429,6 +1429,23 @@ flowchart LR
   classDef changed fill:#8a6d00,stroke:#4a3a00,color:#ffffff,stroke-width:2px
 ```
 
+Flow 2b: a plan run or a preplan topic. The card steps run in every client. The plan skill and the preplan skill never start the dashboard and never open the run panel.
+
+```mermaid
+flowchart LR
+  subgraph Before
+    B1[Plan or preplan runs] --> B2[Status lines only]
+  end
+  subgraph After
+    A1[Plan or preplan starts] --> A2[Start card]:::new
+    A2 --> A3[Draft, review round or guardrail check] --> A4[Snapshot card]:::new
+    A4 --> A3
+    A4 --> A5[End card]:::new
+  end
+  classDef new fill:#1f7a3a,stroke:#0b3d1c,color:#ffffff,stroke-width:2px
+  classDef changed fill:#8a6d00,stroke:#4a3a00,color:#ffffff,stroke-width:2px
+```
+
 Flow 3: the page reads the address.
 
 ```mermaid
@@ -1463,57 +1480,77 @@ flowchart LR
 
 ## T3 Code
 
-A top-level ship run or a standalone execute run shows a card in the chat of any client that supports MCP Apps. The tool checks the client: a client that announces the MCP Apps extension `io.modelcontextprotocol/ui` in its `initialize` capabilities gets the card. A process in a T3 Code thread also gets the card, because T3 Code renders it. Any other client gets the same card as a text block, with the dashboard link of the run when the dashboard runs. The skill calls the tool at each card point in every client.
+A top-level ship run, a standalone execute run, a plan run or a preplan topic shows a card in the chat of any client that supports MCP Apps. The tool checks the client: a client that announces the MCP Apps extension `io.modelcontextprotocol/ui` in its `initialize` capabilities gets the card. A process in a T3 Code thread also gets the card, because T3 Code renders it. Any other client gets the same card as a text block, with the dashboard link of the run when the dashboard runs. The skill calls the tool at each card point in every client.
 
 In a T3 Code thread only, the dashboard also opens in a T3 preview tab (the run panel). Outside T3 Code, the run panel does not open.
 
 | Function | T3 preview tab (T3 Code only) | Run card in chat (MCP Apps clients) |
 |---|---|---|
-| Pipelines, run detail, Activity, History, Preplans, Setup | full page | steps, status, issue counts of one run |
+| Pipelines, run detail, Activity, History, Preplans, Setup | full page | steps, status, issue counts of one run, or the sections of one topic |
 | Change actions | work (token guard) | no, read-only |
 | Live updates | event stream | the card shows the run state at the time of each `dashboard_card` call; the Refresh button was clicked by hand and works (check 2); the refresh between turns is not tested (see Limits) |
 
-The `dashboard` tool returns `previewUrl` for ensure with `open` true in a T3 Code thread. The skill passes `previewUrl` to the T3 `preview_open` tool. No system browser opens. `dashboard_card` takes `runId`, `final` and `snapshot`: `final` set to true makes the end card, and `snapshot` set to true makes a step card or a wave card.
+The `dashboard` tool returns `previewUrl` for ensure with `open` true in a T3 Code thread. The skill passes `previewUrl` to the T3 `preview_open` tool. No system browser opens. `dashboard_card` takes `runId` or `topic`, `final` and `snapshot`: `final` set to true makes the end card, and `snapshot` set to true makes a middle card: a step card, a wave card, a plan snapshot card or a topic check card.
 
 ### The dashboard_card tool
 
+Send exactly one of `runId` and `topic`. A blank value counts as not sent.
+
 | Input | Rule |
 |---|---|
-| `runId` | The state file name of a ship or execute run, without `.json`: `ship-` or `execute-`, then 1 to 200 characters of `A-Z a-z 0-9 . _ -`. A `plan-` run id is refused |
-| `final` | `true` for the end card. A run whose state still says `running` then shows as stopped, resumable |
-| `snapshot` | `true` for a step card or a wave card, a card of one moment. The card draws the run once and does not refresh. `final` wins when both are `true` |
+| `runId` | The state file name of a ship, execute or plan run, without `.json`: `ship-`, `execute-` or `plan-`, then 1 to 200 characters of `A-Z a-z 0-9 . _ -` |
+| `topic` | The name of a preplan topic: one line, 1 to 50 characters, with at least one ASCII letter or digit. The tool never creates a topic file |
+| `final` | `true` for the end card. A ship or execute run whose state still says `running` then shows as stopped, resumable. A plan run in that state shows as not finished |
+| `snapshot` | `true` for a step card, a wave card, a plan snapshot card or a topic check card, a card of one moment. The card draws the run once and does not refresh. `final` wins when both are `true` |
 
 | Error | When |
 |---|---|
-| DomainError | `runId` has the wrong form, no run file has that name, or in a T3 Code thread the run stores another `t3ThreadId` |
-| DataError | the run is not found and some run files could not be read, or in a T3 Code thread the run stores a `t3ThreadId` that is not a string |
-| InfraError | the runs folder cannot be listed |
+| DomainError | both or none of `runId` and `topic` are set, the topic has a line break, has more than 50 characters or has no ASCII letter or digit, no topic file exists, the topic file went away after the folder listing, the topic file is a link, a folder or another file that is not regular, `runId` has the wrong form, no run file has that name, or in a T3 Code thread the run stores another `t3ThreadId` |
+| DataError | two topic files match, a topic file is over 8 MiB, the run is not found and some run files could not be read, or in a T3 Code thread the run stores a `t3ThreadId` that is not a string |
+| InfraError | the runs folder or the preplan folder cannot be listed, the preplan folder holds more than 10000 names, or the topic file cannot be read |
 
-The output has these fields:
+The output of a run has these fields:
 
 | Field | Value |
 |---|---|
-| `summary`, `runId`, `kind`, `branch`, `status` | one line about the run; the run id; `ship` or `execute`; the branch; the run status |
+| `summary`, `runId`, `kind`, `branch`, `status` | one line about the run, plus a warning when an ended plan run stores no valid end time; the run id; `ship`, `execute` or `plan`; the branch; the run status. A plan run that the user stopped has the status `stopped` |
 | `final` | a copy of the `final` input |
 | `snapshot` | `true` for a middle card. Absent when `snapshot` was not sent, and absent when `final` is also `true`: `final` wins, and `next` then ends with `snapshot was ignored because final is true.` |
 | `t3ThreadId` | the thread id of the run, when it has one |
-| `startedAt`, `completedAt` | the start time; the end time, `null` while the run has no end time |
-| `steps[]` | `name` and `status` of each step of a ship run, or of each wave of an execute run. A wave step of an execute run also has `tasksDone` and `tasksTotal` |
+| `startedAt`, `completedAt` | the start time; the end time, `null` while the run has no end time and when an ended plan run stores no valid one |
+| `steps[]` | `name` and `status` of each step of a ship run, of each wave of an execute run, or of the steps `setup`, `explore`, `draft`, `review` and `finalize` of a plan run. A wave step of an execute run also has `tasksDone` and `tasksTotal` |
 | `steps[].waves[]` | on the `execute` step of a ship run only, when the dashboard joins an execute run to the ship run: `name`, `status`, `tasksDone` and `tasksTotal` of each wave of that execute run |
-| `issues` | a count for each severity |
+| `issues` | a count for each severity. Always empty for a plan run |
+| `planFile`, `guardrails`, `findings` | a plan run only: the plan file name; the rule counts; the found and fixed counts |
+| `steps[].durationMs`, `steps[].rounds[]` | a plan run only: the time of a finished step; `round`, `status`, `found` and `fixed` of each review round |
 | `next` | what the skill does next |
 | `text` | a client with no card only: the text block |
 | `dashboardUrl` | a client with no card only, when the dashboard runs: `<url>#<runId>` |
 
-The tool reads the run files and the dashboard server record, probes the server over loopback HTTP, and writes nothing. On the first error, the ship and execute skills print `Warning: run card not shown — ` and the first line of the error, then continue.
+The output of a topic has these fields:
+
+| Field | Value |
+|---|---|
+| `summary` | one line with the topic and its status. When a code fence is open at the end of the file, the last sentence is the warning about it |
+| `kind`, `topic`, `topicFile` | `preplan`; the topic of the input; the file name without its folder |
+| `status` | `in progress`, `ready for plan` or `paused`. `unknown` when the first 4096 bytes of the file hold no such status |
+| `final`, `snapshot`, `next`, `text` | the same as for a run. The text block has no dashboard link |
+| `startedAt` | the start time. Absent when the file has no valid `**Started:**` line |
+| `sections[]` | `name` and `status` of each skeleton section. The status is `filled`, `next` (the first empty section of a topic in progress), `empty`, or `not read` (an open code fence can hide the section) |
+| `proposals` | the counts `pass`, `kept` and `dropped`. Absent when the `Decisions` section cannot be read |
+| `openQuestions` | the count of open questions, `0` when there is none. Absent when the section cannot be read |
+
+For a run, the tool reads the run files and the dashboard server record, and probes the server over loopback HTTP. For a plan run, it also reads the evidence folder. For a topic, it reads only the topic file. It writes nothing. The tool masks each bearer token, JWT, cookie, cloud id and email address in the branch, the plan file name, the summary, the text block and the errors. On the first error, the ship, execute and plan skills print `Warning: run card not shown — ` and the first line of the error, then continue. The preplan skill prints `Warning: topic card not shown — ` and the same text.
 
 Card kinds:
 
 | Card | When it shows | Refresh | Client with no card |
 |---|---|---|---|
-| Start card | after the run starts | every 15 s while the run runs | text block and dashboard link |
+| Start card | after the run starts, or after preplan opens the topic file | every 15 s while the run runs | text block and dashboard link |
 | Step card (ship) or wave card (execute) | at each ship step after the first, and after each execute wave except the last | none: a snapshot of that moment | text block and dashboard link |
-| End card | at every exit after the start card | none | text block and dashboard link |
+| End card | at every exit after the start card. A plan run whose state is gone gets none | none | text block and dashboard link |
+| Plan snapshot card | after the plan draft, and after each review round | none: a snapshot of that moment | text block |
+| Topic check card | once in each guardrail check pass, after the repair when one is due | none: a snapshot of that moment | text block |
 
 A client with no card gets the same card as a text block. The skill prints the `text` field in the chat unchanged, in a code block. This is the text block of a ship run in progress:
 
@@ -1537,13 +1574,64 @@ ISSUES   high 1
 Dashboard: http://127.0.0.1:55551#ship-feat-x-20261116T175538Z
 ```
 
-The last line is the dashboard link rule:
+This is the text block of a plan run that ended:
+
+```text
+PLAN  [completed]
+plan-feat-x-20261212T091500Z
+Branch:    feat/x
+Plan:      2026-12-12-feat-x.md
+Started:   2026-12-12T09:15:00Z
+Completed: 2026-12-12T09:32:32Z
+
+STEPS                                   5 of 5 done
+[#####]
+  [x] setup              1m 10s  completed
+  [x] explore            4m 32s  completed
+  [x] draft              3m 05s  completed
+  [x] review             8m 25s  completed
+        round 1  5 found, 5 fixed  Issues Found
+        round 2  0 found, 0 fixed  Approved
+  [x] finalize           20s  completed
+
+GUARDRAILS  45 error, 21 warning
+FINDINGS    5 found, 5 fixed
+Dashboard: http://127.0.0.1:55551#plan-feat-x-20261212T091500Z
+```
+
+This is the text block of a preplan topic in progress:
+
+```text
+PREPLAN  [in progress]
+login code
+Started:   2026-12-12T09:02:00Z
+File:      2026-12-12-login-code.md
+
+SECTIONS                                6 of 8 filled
+[#####>.#]
+  [x] Goal                  filled
+  [x] Problem and benefit   filled
+  [x] Users and effect      filled
+  [x] Risk if wrong         filled
+  [x] Non-goals             filled
+  [>] Flows                 next
+  [ ] Contracts             empty
+  [x] Decisions             filled
+
+PROPOSALS        pass 2, kept with warning 1, dropped 0
+OPEN QUESTIONS   1
+```
+
+The last line of a ship, execute or plan block is the dashboard link rule:
 
 | Dashboard server | Last line of the block | What the skill does |
 |---|---|---|
 | runs | `Dashboard: <url>#<runId>` | nothing more: the block holds the link |
-| does not run | the `ISSUES` line: the block has no `Dashboard:` line | starts the dashboard once in the run and prints `Dashboard: <url>#<runId>`, or prints `Warning: dashboard not started` and continues with no link |
+| does not run, ship or execute run | the `ISSUES` line: the block has no `Dashboard:` line | starts the dashboard once in the run and prints `Dashboard: <url>#<runId>`, or prints `Warning: dashboard not started` and continues with no link |
+| does not run, plan run | the `FINDINGS` line: the block has no `Dashboard:` line | nothing more: the plan skill never starts the dashboard |
 | record cannot be read | `Dashboard: link unavailable` | nothing more: `next` orders no start, because a server can run while only its record read fails |
+
+The plan skill and the preplan skill never start the dashboard. A plan block shows the link only when the dashboard already runs. A topic text block has no link.
 
 ### Thread filter
 
@@ -1572,6 +1660,7 @@ Open risks:
 - It is not verified that T3 Code announces `io.modelcontextprotocol/ui` in `initialize`. The tool treats a process in a T3 Code thread as a client that shows the card, so the card does not depend on that announcement.
 - Whether a thread has its own run panel is not tested (check 6). The thread switch (thread A, then B, then A) did not run.
 - The thread filter is not shown with a matching run (check 6). Repeat the check with a run that starts after the stamping of `t3ThreadId` exists.
+- Nobody tested the plan card and the topic card in T3 Code yet.
 - The refresh of the card between two agent turns is not tested (check 3). The Refresh button works (check 2). Do not rely on a refresh without a click. The card shows the run state at the time of each `dashboard_card` call.
 
 ## Snapshot contract

@@ -34,16 +34,16 @@ A small change (2-3 files) gets a lightweight plan: no exploration and no review
 
 | Step | Actor | What it does | Hands over | Optional | When |
 |---|---|---|---|---|---|
-| Step 0: Mode and setup | skill | Detects plan mode, gathers the requirements, runs the OpenSpec gate check, routes the plan by scope and writes the plan file skeleton. | The plan file skeleton and the routing | no | always |
+| Step 0: Mode and setup | skill | Detects plan mode, gathers the requirements, runs the OpenSpec gate check, routes the plan by scope and writes the plan file skeleton. Then shows the start card. | The plan file skeleton and the routing | no | always |
 | Step 1: Requirements and exploration | agent | Asks the discovery questions and explores the codebase with background explorers. | The recorded requirements and findings | no | always. A lightweight plan (2-3 files) skips the exploration |
 | Step 2: Decompose into tasks | skill | Splits the requirements into tasks with complexity, risk and dependencies. | The task list in the plan file | no | always |
-| Step 3: Critique the plan | agent | Checks the plan with the gate checks and the review lanes. | A list of issues | no | always |
+| Step 3: Critique the plan | agent | Shows the draft card, then checks the plan with the gate checks and the review lanes. | A list of issues | no | always |
 | Step 4: Improve and approve | skill | Fixes the issues of Step 3 and shows the plan to the user. | The revised plan | no | always |
-| Step 5: Review loop | agent | Reviews the plan with several lenses in rounds until it has no blocking issue. | The review verdict and the Verification Scorecard | yes | full pipeline only. A lightweight plan skips it |
-| Step 6: Apply review fixes | skill | Fixes each blocking issue of the review. In the OpenSpec Create flow it also authors the change files before Step 6.5. | The fixed plan | no | the review found blocking issues, or the plan uses the OpenSpec Create flow |
+| Step 5: Review loop | agent | Reviews the plan with several lenses in rounds until it has no blocking issue. An approved round shows its round card. | The review verdict and the Verification Scorecard | yes | full pipeline only. A lightweight plan skips it |
+| Step 6: Apply review fixes | skill | Fixes each blocking issue of the review, then shows the round card. In the OpenSpec Create flow it also authors the change files before Step 6.5. | The fixed plan | no | the review found blocking issues, or the plan uses the OpenSpec Create flow |
 | Step 6.5: Link verification | tool | Checks every URL in the plan with `links_validate`. This is a hard gate. | The link check result | no | always |
 | Step 6.6: Format validation | tool | Checks the plan structure with `validate`. This is a hard gate. | The format check result | no | always |
-| Step 7: Handoff | skill | Marks the run done, prints the timing, dispatch and style reports, and offers to run `/ship` or `/execute`. | The plan file path | no | always |
+| Step 7: Handoff | skill | Marks the run done, prints the timing, dispatch and style reports, shows the end card, and offers to run `/ship` or `/execute`. | The plan file path | no | always |
 
 ### Run facts
 
@@ -53,6 +53,23 @@ A small change (2-3 files) gets a lightweight plan: no exploration and no review
 | Ends | After Step 7. The plan file is final and the skill offers to run `/ship` or `/execute` with it. |
 | Asks the user | When no requirements are given, at the OpenSpec gate check, at a scope split, when the plan is shown, and at the end. With `--auto`, a `CRITICAL` Gate A verdict still blocks, and the per-finding questions at the review-loop limit still ask. |
 | Resume | No resume flag. After a context compaction the skill reloads the run from its saved checkpoint and continues at the saved step. |
+
+### Run card
+
+The chat shows a status card of the run. A client that shows no cards prints the same data as text.
+
+| Moment | Card |
+|---|---|
+| The run starts | start card |
+| The draft is ready | snapshot card |
+| A review round ends | snapshot card |
+| The plan is ready, you stop it, or an error ends it after the start card | end card |
+
+The end card shows `Not finished` when the saved state of the run still says running: the run ended with no done mark and no stop mark.
+
+No end card shows when the run ends before the start card. The skill prints one line that says so. If the run state is gone and a new plan starts, the old run gets no end card, and the new run gets its own cards. After you reject the plan with feedback, the skill shows no new card and prints `Run card: not updated after the handoff.`
+
+The first card error of a run prints one warning line. A later card error prints nothing. The plan continues. See [the card tool](../dashboard.md#the-dashboard_card-tool).
 
 ## More examples
 

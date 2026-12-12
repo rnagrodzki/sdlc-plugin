@@ -110,7 +110,8 @@ func jsonTypeName(v any) string {
 }
 
 // stepTimeFields decodes one stepTimes entry. reason is "" for a valid entry
-// and names the first bad field otherwise.
+// and names the first bad field otherwise. A bad entry that still names its
+// step is returned with Step set and no other field.
 func stepTimeFields(v any) (entry PlanStepTime, reason string) {
 	m, ok := v.(map[string]any)
 	if !ok {
@@ -122,11 +123,11 @@ func stepTimeFields(v any) (entry PlanStepTime, reason string) {
 	}
 	n, ok := m["iteration"].(float64)
 	if !ok || n < 0 || n > math.MaxInt32 || n != math.Trunc(n) {
-		return PlanStepTime{}, "iteration is not a whole number of 0 or more"
+		return PlanStepTime{Step: step}, "iteration is not a whole number of 0 or more"
 	}
 	at, _ := m["at"].(string)
 	if _, ok := planParseTime(at); !ok {
-		return PlanStepTime{}, "at is not RFC 3339"
+		return PlanStepTime{Step: step}, "at is not RFC 3339"
 	}
 	return PlanStepTime{Step: step, Iteration: int(n), At: at}, ""
 }
@@ -341,9 +342,11 @@ type planStepEntry struct {
 }
 
 // planStepsParse is the stepTimes value read for the report. notList is true
-// when the value is not a list. stored is the length of the list.
+// when the value is not a list. stored is the length of the list. badSteps
+// holds the step of each skipped entry that still names one.
 type planStepsParse struct {
 	entries  []planStepEntry
+	badSteps []string
 	warnings []string
 	stored   int
 	notList  bool
@@ -380,6 +383,9 @@ func parseStepTimes(raw any) planStepsParse {
 		s, reason := stepTimeFields(e)
 		if reason != "" {
 			p.warnings = append(p.warnings, fmt.Sprintf("Timing: stepTimes entry %d skipped: %s", n, reason))
+			if s.Step != "" {
+				p.badSteps = append(p.badSteps, s.Step)
+			}
 			continue
 		}
 		key := fmt.Sprintf("%s\x00%d", s.Step, s.Iteration)

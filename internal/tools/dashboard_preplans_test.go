@@ -762,18 +762,26 @@ func summaryLstatMode(mode fs.FileMode) func(t *testing.T, file string) {
 	}
 }
 
+// errInjectedPreplanLstat and errInjectedPreplanRead are the errors of the
+// failed Lstat and the failed read. They have the text of errInjectedPreplan and
+// wrap it, but they are two values: errors.Is tells which step failed.
+var (
+	errInjectedPreplanLstat = fmt.Errorf("%w", errInjectedPreplan)
+	errInjectedPreplanRead  = fmt.Errorf("%w", errInjectedPreplan)
+)
+
 // summaryLstatError is a setup that writes a valid topic file and makes the
-// preplanLstat seam fail with errInjectedPreplan.
+// preplanLstat seam fail with errInjectedPreplanLstat.
 func summaryLstatError(t *testing.T, file string) {
 	writeFile(t, file, summaryTopic(nil))
-	swapPreplanSeam(t, &preplanLstat, func(string) (fs.FileInfo, error) { return nil, errInjectedPreplan })
+	swapPreplanSeam(t, &preplanLstat, func(string) (fs.FileInfo, error) { return nil, errInjectedPreplanLstat })
 }
 
 // summaryReadError is a setup that writes a valid topic file and makes the
-// preplanReadFile seam fail with errInjectedPreplan, after a real Lstat.
+// preplanReadFile seam fail with errInjectedPreplanRead, after a real Lstat.
 func summaryReadError(t *testing.T, file string) {
 	writeFile(t, file, summaryTopic(nil))
-	swapPreplanSeam(t, &preplanReadFile, func(string) ([]byte, error) { return nil, errInjectedPreplan })
+	swapPreplanSeam(t, &preplanReadFile, func(string) ([]byte, error) { return nil, errInjectedPreplanRead })
 }
 
 // summaryInjectedWarning is the warning of summaryLstatError and

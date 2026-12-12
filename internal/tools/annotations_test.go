@@ -291,12 +291,12 @@ var toolAnnotations = map[string]annotationPolicy{
 		reason:      "the call spawns a detached dashboard server process (dashboard.Ensure) and writes only the shared user cache dir (dashboard.Dir(): roots/*.json, server.json, server.log); it never touches a repo file. Its only deletes are its own bookkeeping in that dir: dashboard.Roots prunes stale roots/*.json records, and stop removes server.json. The server it starts serves run-archive (tools.ArchiveRun: moves and deletes files under each repo's .sdlc-v2/) and clear-cache (tools.ClearCache: deletes reports, evidence rotations, orphan reports and sdlc-* temp dirs, and truncates server.log); those run only when a person acts in the page, never from this call. Not destructive: the call itself loses no data, stop ends a process this plugin itself started, and ensure/status/stop all converge on the same recorded state when repeated",
 	},
 	"dashboard_card": {
-		title:       "Show a run card",
+		title:       "Show a run or topic card",
 		readOnly:    true,
 		destructive: false,
 		idempotent:  true,
 		openWorld:   false,
-		reason:      "the handler calls only worktree.MainRoot, os.Getwd, state.List, dashboardStatePipeline and dashboard.Status; none of them writes (state.go, dashboard_snapshot.go, internal/dashboard/control.go). dashboard.Status reads the server record and makes one loopback HTTP health probe to the local dashboard server (control.go Status, Health): a local process of this plugin, not an external entity, the same as the dashboard tool",
+		reason:      "the handler calls only worktree.MainRoot, os.Getwd, state.List, dashboardStatePipeline (for a plan run it also reads the evidence folder), preplanReadTopicFile (one folder list, one Lstat and one file read), three parsers of the bytes in memory (dashboardPreplanSummarize, preplanSectionSpans, preplanEmptySectionsOf) and dashboard.Status; none of them writes (state.go, dashboard_snapshot.go, plan_support.go, dashboard_preplans.go, internal/dashboard/control.go). dashboard.Status reads the server record and makes one loopback HTTP health probe to the local dashboard server (control.go Status, Health): a local process of this plugin, not an external entity, the same as the dashboard tool",
 	},
 }
 
@@ -579,12 +579,16 @@ func TestReadOnlyToolsWriteNothingTracked(t *testing.T) {
 			case "setup_prepare":
 				_, _ = setupPrepare(root, SetupPrepareIn{})
 			case "dashboard_card":
-				// Seed a real run file (gitignored), then build its card: the
-				// call lists the run files and must write none.
+				// Seed a real run file and a real topic file (gitignored), then
+				// build the card of each: the calls must write no file.
 				writeCardRun(t, root, cardShipID, cardShipState())
 				dashboardCardStubServer(t, "", false)
 				if _, err := dashboardCard(root, "", false, DashboardCardIn{RunID: cardShipID}); err != nil {
 					t.Fatalf("dashboardCard: %v", err)
+				}
+				writePreplanTopic(t, root, "auth-flow.md", preplanSkeletonFor("auth flow"))
+				if _, err := dashboardCardTopic(root, false, DashboardCardIn{Topic: "auth flow"}); err != nil {
+					t.Fatalf("dashboardCardTopic: %v", err)
 				}
 			case "received_review_verify":
 				// writeReplyBodies mode writes to gitignored

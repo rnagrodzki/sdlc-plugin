@@ -17,6 +17,8 @@ Setup check: `dashboard_card` is listed in `tools/list` in the T3 thread. Result
 | 6 | The run panel opens in the right panel of this thread only | `dashboard` ensure with `open:true` and `runId`, then `preview_open` with `previewUrl`, in thread A. Switch to thread B, then back | partial | `dashboard` ensure returned `previewUrl`. `preview_open` showed the dashboard with the "Thread eeb2e7ba" filter. The run showed "No run of this thread yet" because the run file has no `t3ThreadId`: the run started before the stamping existed. The switch to thread B is not tested |
 | 7 | The page width follows the panel | in the panel, read `window.innerWidth`, then make the panel narrower | pass | `innerWidth` was 1280, then 600 after the tab resize to 600 |
 | 8 | Snapshot and wave rows render | run a ship run in a T3 thread to the commit step, then look at the step cards | pending | re-check after the dashboard-card-text-fallback change |
+| 9 | The plan card renders | run one plan in a T3 thread, then look at the start, draft, round and end cards | not tested | |
+| 10 | The topic card renders | run one preplan dialogue in a T3 thread, then look at the start, check and end cards | not tested | |
 
 ## Run card screenshots
 
@@ -28,6 +30,8 @@ The four run card images of the site (`run-card-live`, `run-card-snapshot`, `run
 | `site/scripts/card-shots-text.html` | the text card of `internal/tools/testdata/dashboard_card_text_ship.golden` in a dark frame | `run-card-text.png` |
 
 Serve the repository root with a static server (for example `python3 -m http.server 8099`), open the page, and take a screenshot of the card. Each page has the full steps in its header comment. Take new images when the card view or the golden file changes.
+
+The images show a ship run only: no image shows a plan card or a topic card. The wave rows changed after these images. Take new images of the card view at the next change of the product page.
 
 ## Effect on the plan
 

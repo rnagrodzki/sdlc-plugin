@@ -16,6 +16,7 @@ const vm = require('node:vm');
 
 const HTML = path.join(__dirname, '..', '..', '..', 'tools', 'dashboard_card.html');
 const RUN_ID = 'ship-feat-x-20261116T175538Z';
+const PLAN_ID = 'plan-feat-x-20261212T091500Z';
 const STOPPED = 'Stopped — resume with --resume';
 
 // load runs the view script with a fake host and returns the host handles.
@@ -410,6 +411,278 @@ describe('wave rows and task counters', () => {
     toolResult(h, card({ steps: [Object.assign({}, waveStep, { waves: [{ name: '<b>w</b>', status: 'x"y', tasksDone: 0, tasksTotal: 1 }] })] }));
     assert.match(h.root.innerHTML, /&lt;b&gt;w&lt;\/b&gt;/);
     assert.doesNotMatch(h.root.innerHTML, /<b>w/);
+  });
+});
+
+// planCard returns a card of a plan run that is in its second review round.
+function planCard(changes) {
+  return Object.assign({
+    kind: 'plan',
+    runId: PLAN_ID,
+    branch: 'feat/x',
+    status: 'running',
+    final: false,
+    startedAt: '2026-12-12T09:15:00Z',
+    completedAt: null,
+    planFile: '2026-12-12-feat-x.md',
+    steps: [
+      { name: 'setup', status: 'completed', durationMs: 70000 },
+      { name: 'explore', status: 'completed' },
+      { name: 'draft', status: 'completed', durationMs: 185000 },
+      {
+        name: 'review',
+        status: 'in_progress',
+        rounds: [{ round: 1, status: 'Issues Found', found: 5, fixed: 5 }, { round: 2, status: 'in_progress' }],
+      },
+      { name: 'finalize', status: 'pending' },
+    ],
+    guardrails: { total: 66, error: 45, warning: 21 },
+    findings: { found: 5, fixed: 5 },
+    issues: {},
+  }, changes);
+}
+
+// topicCard returns a card of a preplan topic with one section of each status.
+function topicCard(changes) {
+  return Object.assign({
+    kind: 'preplan',
+    topic: 'login code',
+    topicFile: '2026-12-12-login-code.md',
+    status: 'in progress',
+    final: false,
+    startedAt: '2026-12-12T09:02:00Z',
+    sections: [
+      { name: 'Goal', status: 'filled' },
+      { name: 'Flows', status: 'next' },
+      { name: 'Contracts', status: 'empty' },
+      { name: 'Decisions', status: 'not read' },
+    ],
+    proposals: { pass: 2, kept: 1, dropped: 0 },
+    openQuestions: 1,
+  }, changes);
+}
+
+// drawn returns a host that shows the card out.
+async function drawn(out) {
+  const h = await start();
+  toolResult(h, out);
+  return h;
+}
+
+// section returns the text of the card section with the given title.
+function section(h, title) {
+  const part = h.root.innerHTML.split('<div class="sec').find((s) => s.includes('<h2>' + title + '</h2>'));
+  assert.ok(part, 'the card has the section ' + title);
+  return part;
+}
+
+describe('labels of plan and topic cards', () => {
+  const live = {};
+  const snapshot = { snapshot: true };
+  const final = { final: true };
+  const rows = [
+    // [card, status, state, label, class, footer, timers]
+    [planCard, 'running', live, 'Running', 'running', 'Updates every 15 s', 1],
+    [planCard, 'running', snapshot, 'Running', 'running', 'Snapshot — does not update', 0],
+    [planCard, 'running', final, 'Not finished', 'stopped', 'End of run', 0],
+    [planCard, 'completed', final, 'Plan ready', 'completed', 'End of run', 0],
+    [planCard, 'stopped', final, 'Stopped by you', 'stopped', 'End of run', 0],
+    [planCard, 'completed', live, 'Plan ready', 'completed', 'Updates stopped', 0],
+    [planCard, 'stopped', snapshot, 'Stopped by you', 'stopped', 'Snapshot — does not update', 0],
+    [topicCard, 'in progress', live, 'In progress', 'running', 'Updates every 15 s', 1],
+    [topicCard, 'in progress', snapshot, 'In progress', 'running', 'Snapshot — does not update', 0],
+    [topicCard, 'in progress', final, 'In progress', 'stopped', 'End of topic', 0],
+    [topicCard, 'ready for plan', final, 'Ready for plan', 'completed', 'End of topic', 0],
+    [topicCard, 'paused', final, 'Paused', 'stopped', 'Run preplan again to continue', 0],
+    [topicCard, 'unknown', final, 'Unknown', 'unknown', 'End of topic', 0],
+    [topicCard, 'unknown', snapshot, 'Unknown', 'unknown', 'Snapshot — does not update', 0],
+    [topicCard, 'unknown', live, 'Unknown', 'unknown', 'Updates stopped', 0],
+    [topicCard, 'ready for plan', live, 'Ready for plan', 'completed', 'Updates stopped', 0],
+    [topicCard, 'paused', live, 'Paused', 'stopped', 'Updates stopped', 0],
+    [topicCard, 'paused', snapshot, 'Paused', 'stopped', 'Snapshot — does not update', 0],
+  ];
+  for (const [make, status, state, label, cls, footer, timers] of rows) {
+    const name = `${make().kind}, ${status}, ${Object.keys(state)[0] || 'live'}`;
+    test(`${name}: ${label}, ${footer}`, async () => {
+      const h = await drawn(make(Object.assign({ status }, state)));
+      assert.ok(h.root.innerHTML.includes(`<span class="status ${cls}">${label}</span>`));
+      assert.ok(h.root.innerHTML.includes(`<span class="hint">${footer}</span>`));
+      assert.equal(h.root.className, 'st-' + cls);
+      assert.equal(h.timers.size, timers);
+      assert.ok(!h.root.innerHTML.includes(STOPPED), 'the ship text is not for this kind');
+    });
+  }
+
+  test('ship and execute keep the label and the footer of a run', async () => {
+    for (const kind of ['ship', 'execute']) {
+      const h = await drawn(card({ kind, status: 'completed', final: true }));
+      assert.match(h.root.innerHTML, /class="status completed">Completed</);
+      assert.match(h.root.innerHTML, /<span class="hint">End of run</);
+    }
+  });
+});
+
+describe('refresh of plan and topic cards', () => {
+  const cases = [
+    ['topic', topicCard, { topic: 'login code' }],
+    ['plan run', planCard, { runId: PLAN_ID }],
+  ];
+  for (const [name, make, subject] of cases) {
+    test(`${name}: the timer sends the subject and polls again`, async () => {
+      const h = await drawn(make());
+      assert.deepEqual([...h.timers.values()].map((t) => t.ms), [15000]);
+      h.fireTimer();
+      assert.deepEqual(h.calls()[0].params, { name: 'dashboard_card', arguments: subject });
+      await reply(h, { result: result(make()) });
+      assert.equal(h.timers.size, 1);
+    });
+
+    test(`${name}: Refresh sends the subject with snapshot or final`, async () => {
+      for (const state of [{}, { snapshot: true }, { final: true }]) {
+        const h = await drawn(make(state));
+        h.click('refresh');
+        assert.deepEqual(h.calls()[0].params.arguments, Object.assign({}, subject, state));
+      }
+    });
+  }
+
+  test('a live topic stops to poll when its status changes', async () => {
+    const h = await drawn(topicCard());
+    h.fireTimer();
+    await reply(h, { result: result(topicCard({ status: 'ready for plan' })) });
+    assert.match(h.root.innerHTML, /Ready for plan/);
+    assert.equal(h.timers.size, 0);
+  });
+
+  test('a topic result with no topic is a card error', async () => {
+    const h = await drawn(topicCard({ topic: undefined, runId: RUN_ID }));
+    assert.match(h.root.innerHTML, /^<p class="note">Card error: /);
+  });
+});
+
+describe('plan card body', () => {
+  test('name, meta, step texts and round rows', async () => {
+    const out = (await drawn(planCard())).root.innerHTML;
+    assert.ok(out.includes(`<span class="run" title="${PLAN_ID}">${PLAN_ID}</span>`));
+    assert.ok(out.includes('<div class="meta"><span>Branch: feat/x</span><span>Plan: 2026-12-12-feat-x.md</span></div>'));
+    assert.match(out, /<h2>Steps<\/h2><span class="count"><span class="n">3<\/span> of 5 done/);
+    assert.match(out, /<span class="nm">setup<\/span> <span class="st val">1m 10s</);
+    assert.match(out, /<span class="nm">explore<\/span> <span class="st val">completed</, 'no time is stored');
+    assert.match(out, /<span class="nm">draft<\/span> <span class="st val">3m 05s</);
+    assert.match(out, /<span class="nm">review<\/span> <span class="st val">in progress<\/span><ol class="waves">/);
+    assert.match(out, /<span class="nm">finalize<\/span> <span class="st val">pending</);
+    assert.match(out, /<li class="card-round completed"><span class="nm">round 1<\/span> <span class="st val">5 findings, 5 fixed</);
+    assert.match(out, /<li class="card-round in_progress"><span class="nm">round 2<\/span> <span class="st val">in progress</);
+    assert.equal(out.match(/class="waves"/g).length, 1, 'only the review step has sub rows');
+  });
+
+  test('a failed step says stopped here and an approved round says approved', async () => {
+    const h = await drawn(planCard({
+      status: 'stopped',
+      final: true,
+      steps: [{ name: 'review', status: 'failed', rounds: [{ round: 1, status: 'Approved', found: 0, fixed: 0 }] }],
+    }));
+    assert.match(h.root.innerHTML, /<span class="nm">review<\/span> <span class="st val">stopped here</);
+    assert.match(h.root.innerHTML, /<span class="nm">round 1<\/span> <span class="st val">approved</);
+  });
+
+  test('rule and finding chips, with 0 as a real value', async () => {
+    const h = await drawn(planCard({ findings: { found: 5, fixed: 0 } }));
+    assert.match(section(h, 'Guardrails'), /<span class="chip">45 error rules<\/span><span class="chip">21 warning rules<\/span>/);
+    assert.match(section(h, 'Findings'), /<span class="chip">found 5<\/span><span class="chip">fixed 0<\/span>/);
+  });
+
+  test('the head has the run time and the card has no issues block and no thread chip', async () => {
+    const h = await drawn(planCard({ status: 'completed', final: true, completedAt: '2026-12-12T09:32:32Z', t3ThreadId: 'thread-a' }));
+    assert.match(h.root.innerHTML, /title="Run time">.*?17m 32s<\/span>/);
+    assert.doesNotMatch(h.root.innerHTML, /Issues<|T3 thread/);
+  });
+
+  test('absent optional fields show the marker text', async () => {
+    const h = await drawn(planCard({
+      planFile: undefined,
+      guardrails: undefined,
+      findings: undefined,
+      steps: [{ name: 'review', status: 'in_progress' }, { name: 'draft', status: 'completed' }],
+    }));
+    const out = h.root.innerHTML;
+    assert.match(out, /<span>Plan: Not recorded\.<\/span>/);
+    assert.match(section(h, 'Guardrails'), /<p class="empty">Not recorded\.<\/p>/);
+    assert.match(section(h, 'Findings'), /<p class="empty">No review round yet\.<\/p>/);
+    assert.doesNotMatch(out, /undefined|NaN|class="chips"|class="waves"/);
+  });
+
+  test('a round with no counts shows its status', async () => {
+    const rounds = [{ round: 1, status: 'Issues Found' }, { round: 2, status: 'Issues Found', found: 3 }];
+    const h = await drawn(planCard({ steps: [{ name: 'review', status: 'in_progress', rounds }] }));
+    assert.match(h.root.innerHTML, /round 1<\/span> <span class="st val">issues found</);
+    assert.match(h.root.innerHTML, /round 2<\/span> <span class="st val">3 findings</);
+    assert.doesNotMatch(h.root.innerHTML, /undefined/);
+  });
+});
+
+describe('topic card body', () => {
+  test('name, meta and section rows', async () => {
+    const out = (await drawn(topicCard())).root.innerHTML;
+    assert.ok(out.includes('<span class="run" title="login code">login code</span>'));
+    assert.ok(out.includes('<div class="meta"><span>Started: 2026-12-12 09:02</span><span>File: 2026-12-12-login-code.md</span></div>'));
+    assert.match(out, /<h2>Sections<\/h2><span class="count"><span class="n">1<\/span> of 4 filled/);
+    for (const [name, text, cls] of [
+      ['Goal', 'filled', 'completed'],
+      ['Flows', 'next', 'in_progress'],
+      ['Contracts', 'empty', 'pending'],
+      ['Decisions', 'not read', 'pending'],
+    ]) {
+      assert.match(out, new RegExp(`<li class="${cls}"><svg[^>]*>(?:(?!</li>).)*<span class="nm">${name}</span> <span class="st val">${text}</span></li>`));
+    }
+    assert.doesNotMatch(out, /class="dur"|Issues<|T3 thread|class="waves"/);
+  });
+
+  test('proposal and question chips', async () => {
+    const h = await drawn(topicCard());
+    assert.match(section(h, 'Proposals'), /<span class="chip">pass 2<\/span><span class="chip">kept with warning 1<\/span><span class="chip">dropped 0<\/span>/);
+    assert.match(section(h, 'Open questions'), /<span class="chip">1 open<\/span>/);
+    assert.match(section(await drawn(topicCard({ openQuestions: 0 })), 'Open questions'), /<span class="chip">none<\/span>/);
+  });
+
+  test('absent optional fields show the marker text', async () => {
+    const h = await drawn(topicCard({ startedAt: undefined, proposals: undefined, openQuestions: undefined }));
+    assert.match(h.root.innerHTML, /<span>Started: Not read\.<\/span>/);
+    assert.match(section(h, 'Proposals'), /<p class="empty">Not read\.<\/p>/);
+    assert.match(section(h, 'Open questions'), /<p class="empty">Not read\.<\/p>/);
+    assert.doesNotMatch(h.root.innerHTML, /undefined|class="chips"/);
+  });
+});
+
+describe('escaping of plan and topic text', () => {
+  const BAD = '<img onerror=1>';
+  const SAFE = '&lt;img onerror=1&gt;';
+  const cases = [
+    ['topic name', topicCard({ topic: BAD }), `title="${SAFE}">${SAFE}</span>`],
+    ['topic file', topicCard({ topicFile: BAD }), `File: ${SAFE}<`],
+    ['section name', topicCard({ sections: [{ name: BAD, status: 'filled' }] }), `<span class="nm">${SAFE}<`],
+    ['plan file', planCard({ planFile: BAD }), `Plan: ${SAFE}<`],
+    ['round status', planCard({ steps: [{ name: 'review', status: 'in_progress', rounds: [{ round: 1, status: BAD }] }] }), `<span class="st val">${SAFE}<`],
+  ];
+  for (const [name, out, want] of cases) {
+    test(name, async () => {
+      const h = await drawn(out);
+      assert.ok(h.root.innerHTML.includes(want));
+      assert.doesNotMatch(h.root.innerHTML, /<img/);
+    });
+  }
+});
+
+describe('row overflow', () => {
+  test('the sub rows keep their width inside the card', () => {
+    const html = fs.readFileSync(HTML, 'utf8');
+    assert.ok(html.includes('.steps .waves { flex: 0 0 calc(100% - 24px); list-style: none; margin: 0 0 0 24px; padding: 0; }'));
+    assert.ok(html.includes('.steps .waves li { min-height: 20px; padding: 2px 0 2px 8px; }'));
+  });
+
+  test('a narrow card keeps the step times, round results and section states', () => {
+    const html = fs.readFileSync(HTML, 'utf8');
+    assert.match(html, /@media \(max-width: 400px\) \{[\s\S]*?\.st:not\(\.val\) \{ position: absolute;/);
   });
 });
 
