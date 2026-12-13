@@ -236,7 +236,7 @@ The `wave-compute` action SHALL parse the plan at `planPath` and return a wave s
 | `planPath` empty | DomainError | `wave-compute: planPath is required` |
 | `extraDepsJson` not JSON | DomainError | `wave-compute: extraDepsJson is not valid JSON: <err>` |
 | plan file unreadable | InfraError | `wave-compute: read plan file "<path>": <err>` |
-| no task headings | DomainError | `wave-compute: no tasks found in plan (expected "### Task N: <title>" headings)` |
+| topic file, or no task headings | DomainError | `PS1` or `PS3` message and fix of `validate` `plan_source` |
 | missing or invalid Complexity/Risk | DomainError | `wave-compute: plan task metadata invalid: <issues>` |
 | dependency cycle or bad reference | DomainError | `wave-compute: <err>` / fix the Depends-on reference |
 
@@ -251,6 +251,29 @@ The `wave-compute` action SHALL parse the plan at `planPath` and return a wave s
 #### Scenario: Circular dependency
 - **WHEN** Task 1 depends on Task 2 and Task 2 depends on Task 1
 - **THEN** the tool fails with a DomainError
+
+#### Scenario: Topic file with task headings
+- **WHEN** `planPath` is a preplan topic file with a `### Task 1: a` heading
+- **THEN** the tool fails with a DomainError whose message contains `is a preplan topic file, not a plan`
+- **AND** its Suggestion starts with `Run /sdlc:plan`
+
+#### Scenario: File with no task heading
+- **WHEN** the plan file has no `### Task N: <title>` heading outside a code fence
+- **THEN** the tool fails with a DomainError whose message contains `is not an implementation plan`
+- **AND** its Suggestion ends with `Do not add task headings by hand.`
+
+#### Scenario: Plan over 8 MiB
+- **WHEN** the plan file is over 8 MiB
+- **THEN** the tool fails with the InfraError of an unreadable plan file
+- **AND** its Suggestion is `Pass a planPath that is a readable regular file of at most 8 MiB, then retry.`
+
+#### Scenario: Relative plan path
+- **WHEN** `planPath` is relative and the active worktree is a linked worktree
+- **THEN** the tool reads the file of the linked worktree
+
+#### Scenario: Secret in the plan path
+- **WHEN** the plan file cannot be read and its path holds a token
+- **THEN** the message holds no token
 
 ### Requirement: resolve-config action
 The `resolve-config` action SHALL return the effective `auto`, `quality`, `commitWaves`, and `highRiskAutoApprove` values with per-key provenance, without reading or writing any run state file.
@@ -1539,7 +1562,7 @@ The `init` action SHALL write `plannedTasks` with one `{id, name}` for each `###
 
 #### Scenario: Plan with no task headings
 - **WHEN** the plan file has no task heading
-- **THEN** the state has `plannedTasks: []`
+- **THEN** `init` returns a DomainError and writes no state
 
 ### Requirement: First ledger check-in writes the review run meta
 When `run.meta` is absent, the first `ledger_checkin` of a run id SHALL create `.sdlc-v2/runs/ledger/<runId>/run.meta` with `branch`, `startedAt`, and `shipRunId` when a ship run on the branch has its `review` step `in_progress`. `review_prepare` normally writes the file first. A later check-in SHALL not change the file. A write failure SHALL not fail the check-in.
@@ -1677,3 +1700,24 @@ The `execute_state` `read` action SHALL return `runId`, the state file name with
 #### Scenario: Read after a compaction
 - **WHEN** `execute_state` `read` runs for the branch
 - **THEN** the output has `runId` and `t3ThreadId` when the state holds it
+
+### Requirement: init refuses a file that is not a plan
+The `init` action SHALL return a DomainError when `planPath` names a preplan topic file or a file with no `### Task N: <title>` heading outside a code fence. The message and the Suggestion SHALL be the `PS1` or `PS3` message and fix of `validate` `plan_source`. The refusal SHALL occur before `init` writes an OpenSpec change or a state file. A relative `planPath` SHALL resolve against the active worktree, and the state SHALL store the absolute path.
+
+#### Scenario: Topic file
+- **WHEN** `init` gets a `planPath` that is a preplan topic file
+- **THEN** the tool fails with a DomainError whose Suggestion starts with `Run /sdlc:plan`
+- **AND** no execute state file and no OpenSpec change is written
+
+#### Scenario: File with no task heading
+- **WHEN** `init` gets a `planPath` of a notes file with no task heading
+- **THEN** the tool fails with a DomainError whose message contains `is not an implementation plan`
+
+#### Scenario: Relative plan path of init
+- **WHEN** `init` gets a relative `planPath` and the active worktree is a linked worktree
+- **THEN** the state holds the absolute path of the file in the linked worktree
+
+#### Scenario: Plan over 8 MiB
+- **WHEN** the plan file is over 8 MiB
+- **THEN** `init` succeeds
+- **AND** `warnings` contains `init: openspec ref stamp skipped: plan unreadable:`
