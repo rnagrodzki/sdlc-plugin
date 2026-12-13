@@ -119,6 +119,19 @@ those same guardrails:
   outcome. This extends the shared-input-policy bullet above, which compares
   how two actions treat the same input, not the output of one action as the
   input of the other.
+- A check whose findings reach the caller through more than one path (a
+  validator that a prepare action, an init action and a gate each call, or an
+  inner result that an outer handler relays and also computes again) MUST show
+  each finding once per run. List each handler that calls the check and each
+  place that renders its findings (a Warnings list, a Next text, a Summary, an
+  error Msg). Then walk the entry that runs them in sequence, for example a
+  ship run that calls the prepare action and then the execute init action. A
+  finding that the caller sees twice, or from two sources with different text,
+  is a finding unless the tool description names the repeat and the reason. A
+  test calls the registered tools in sequence and asserts the whole output of
+  each call, including that the finding appears once in the combined result.
+  This extends the shared-input-policy bullet above, which compares how two
+  actions treat one input, and not a finding that two paths both emit.
 - When a handler action writes a state file owned by another tool (a
   cross-tool side effect), verify: (1) the action's description in the
   tool registration names the side effect and its recovery contract; (2)

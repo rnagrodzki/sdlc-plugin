@@ -25,6 +25,16 @@ severity: high
   what it requires, for example a rule that says the skill never adds a
   section heading while a step adds one. A step that breaks such a
   statement is a finding.
+- **Condition wording.** A condition that gates a check, a step or a route
+  (a phrase such as 'when the plan is missing', 'if the file is not ready',
+  'when nothing changed') names the field, value or state that it tests, in
+  words that have one reading. For each such phrase, list the readings it
+  allows (an absent file, an empty file, an unreadable file; a flag not
+  passed, a flag set to false) and the route each reading takes. A phrase
+  that allows two readings with different routes is a finding. The text
+  states the test and the route for each reading, or names the one reading
+  that holds. This extends the Gate consistency bullet, which compares
+  conditions across steps and not the wording of one condition.
 - **Arguments-table / Workflow parity.** Every flag documented in the
   Arguments table must be referenced by name somewhere in Workflow, and
   every flag referenced in Workflow must appear in the Arguments table.
