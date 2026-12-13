@@ -13,7 +13,7 @@ Continues an interrupted run from the saved progress. The plan path comes from t
 ## Before the run
 
 - **The plan file path is required.** The skill never guesses which plan to execute, also when you discussed a plan in the same session. Always pass the path, except when you resume.
-- **Give a plan, not a topic file.** The skill stops on a preplan topic file and on a file with no `### Task N: <title>` heading. It makes no branch and prints the `/sdlc:plan` command. Run that command, then give the plan file to the skill. Do not add task headings manually.
+- **Give a plan, not a topic file.** The skill stops on a preplan topic file and on a file with no `### Task N: <title>` heading outside a code fence. It makes no branch and prints the `/sdlc:plan` command. See [Plan file check](./flags-and-configuration.md#plan-file-check). Run that command, then give the plan file to the skill. Do not add task headings manually.
 - **Exit plan mode first.** The skill edits files and runs commands. In plan mode it prints a message and stops.
 - **A plan needs 2 tasks or more.** The skill stops on a plan with one task: one task needs no orchestration.
 - **An unauthored OpenSpec plan is refused.** `execute_state` init fails, and writes no state file, for a plan that has an `**OpenSpec-Create:**` line and no `**OpenSpec-Staging:**` or `**OpenSpec-Saved:**` line, or that has a `**OpenSpec-Staging:**` line and an OpenSpec Appendix that starts with `[TBD`. A plan with an `**OpenSpec-Saved:**` line is never refused by this check. Run `/sdlc:plan` on the plan again to finish the OpenSpec authoring.

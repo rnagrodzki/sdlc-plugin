@@ -46,7 +46,7 @@ What happens:
 | Fact | Value |
 |---|---|
 | Starts | With `/sdlc:preplan [topic]`. The skill creates or reopens the topic file of the topic. |
-| Ends | After Step 5, when the user starts plan, starts a new idea or stops. The user can cancel at any step, and the status becomes `paused`. When the user does not start plan, the skill prints that the topic file is not a plan, and the /sdlc:plan command to run next. |
+| Ends | After Step 5, when the user starts plan, starts a new idea or stops. The user can cancel at any step, and the status becomes `paused`. When the user stops, starts a different new idea or cancels the new topic question, the skill prints the [next-step message](preplan/dialogue.md#next-step-message). |
 | Asks the user | One question at a time, for the topic when it is absent and then for each gap in the topic file. |
 | Resume | Run `/sdlc:preplan <topic>` again. The topic file is the only state, so the skill continues from it. |
 
@@ -88,7 +88,7 @@ The file `2026-10-12-auth-flow.md` already exists, so a run on a later day conti
 /sdlc:plan .sdlc-v2/preplan/2026-10-12-auth-flow.md
 ```
 
-Use this after you chose "Stop" at the handoff, or when the plan skill stopped with an error. The skill prints this command when you stop. Give only the plan file to /sdlc:ship or /sdlc:execute: both stop on a topic file.
+Use this after you chose "Stop" at the handoff, or when the plan skill stopped with an error. The skill prints this command when you stop. Give only the plan file to `/sdlc:ship` or `/sdlc:execute`: both stop on a topic file.
 
 ## Flags
 

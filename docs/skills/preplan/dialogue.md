@@ -171,11 +171,12 @@ succeeds, the skill shows the end card and asks you to choose:
 - **Start a new idea:** the skill asks the name of the next topic, then runs
   `/sdlc:preplan <topic>` in the same session. This file stays `ready for plan`,
   unless the topic name matches this file; the new run then sets it to
-  `in progress`. If you cancel at the topic question, the skill ends, and
-  this file stays `ready for plan`. The skill prints the next step: run
-  `/sdlc:plan` with this file.
-- **Stop:** the skill ends. The status stays `ready for plan`. The skill prints
-  the next step: run `/sdlc:plan` with this file.
+  `in progress`. When the name is a different topic, the skill prints the
+  [next-step message](#next-step-message) before the new run. If you cancel
+  at the topic question, the skill prints the message and ends, and this file
+  stays `ready for plan`.
+- **Stop:** the skill prints the [next-step message](#next-step-message) and
+  ends. The status stays `ready for plan`.
 - **Check against OpenSpec:** offered only when `openspec/config.yaml`
   exists. The skill runs `/sdlc:verify-requirements --topic <topic>` and
   prints its report. The check changes no file. Then the skill asks you to
@@ -193,3 +194,21 @@ run sets the status to `in progress` and asks its questions again.
 If the plan skill stops with an error, the skill prints the error. The
 topic file stays `ready for plan`. Run `/sdlc:plan` with the same topic-file
 paths to try again.
+
+### Next-step message
+
+The skill prints this message in three cases: you choose **Stop**, you choose
+**Start a new idea** with a different topic, or you cancel the question for the
+new topic. The path after `--plan` is a placeholder, because the plan file does
+not exist yet.
+
+```text
+Topic file ready: <path>
+This is not an implementation plan. It does not lock all technical decisions.
+Next: /sdlc:plan "<path>"
+Then: /sdlc:ship --plan <plan file that plan writes>
+Do not give this topic file to /sdlc:ship or /sdlc:execute. Both stop.
+```
+
+It does not print the message when you start plan, or when you cancel before
+the topic file is ready.

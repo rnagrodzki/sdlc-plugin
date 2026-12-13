@@ -113,8 +113,8 @@ func TestExecState_Init(t *testing.T) {
 	if data["skill"] != "execute" {
 		t.Errorf("skill = %v, want execute", data["skill"])
 	}
-	if data["planPath"] != "plan.md" {
-		t.Errorf("planPath = %v, want plan.md", data["planPath"])
+	if want := filepath.Join(root, "plan.md"); data["planPath"] != want {
+		t.Errorf("planPath = %v, want the absolute path %v", data["planPath"], want)
 	}
 
 	if m["migration"] != nil {
@@ -430,22 +430,7 @@ func assertInitRefused(t *testing.T, root, workDir, planPath, wantMsg, wantFix s
 		Quality:  "standard",
 		PlanPath: planPath,
 	}, fixedClock(testNow))
-	var de *mcpserver.DomainError
-	if !errors.As(err, &de) {
-		t.Fatalf("err is %T (%v), want *mcpserver.DomainError", err, err)
-	}
-	if de.Msg != wantMsg {
-		t.Errorf("Msg = %q, want %q", de.Msg, wantMsg)
-	}
-	if de.Suggestion != wantFix {
-		t.Errorf("Suggestion = %q, want %q", de.Suggestion, wantFix)
-	}
-	if de.Cause != nil {
-		t.Errorf("Cause = %v, want nil: a refusal wraps no cause", de.Cause)
-	}
-	if !strings.Contains(de.Msg, planPath) {
-		t.Errorf("Msg = %q, want it to name the refused path %q", de.Msg, planPath)
-	}
+	assertPlanRefusal(t, err, wantMsg, wantFix)
 	if after := treeListing(t, root); !reflect.DeepEqual(before, after) {
 		t.Errorf("init wrote files after a refusal:\nbefore %v\nafter  %v", before, after)
 	}
@@ -514,7 +499,8 @@ func TestExecState_Init_EmptyPlanPathStartsRun(t *testing.T) {
 }
 
 // TestExecState_Init_RelativePlanPathUsesWorktree covers a relative planPath:
-// it resolves from the active worktree, not from the main root.
+// it resolves from the active worktree, not from the main root, and the state
+// stores the absolute path of the file that init read.
 func TestExecState_Init_RelativePlanPathUsesWorktree(t *testing.T) {
 	root, worktree := t.TempDir(), t.TempDir()
 	seedInitConfig(t, root)
@@ -526,8 +512,12 @@ func TestExecState_Init_RelativePlanPathUsesWorktree(t *testing.T) {
 		t.Fatalf("init: %v", err)
 	}
 	want := []any{map[string]any{"id": "1", "name": "From the worktree"}}
-	if got := readExecState(t, root, "feat/test")["plannedTasks"]; !reflect.DeepEqual(got, want) {
+	data := readExecState(t, root, "feat/test")
+	if got := data["plannedTasks"]; !reflect.DeepEqual(got, want) {
 		t.Errorf("plannedTasks = %#v, want %#v", got, want)
+	}
+	if want := filepath.Join(worktree, "plan.md"); data["planPath"] != want {
+		t.Errorf("planPath = %v, want %v", data["planPath"], want)
 	}
 }
 
@@ -545,13 +535,11 @@ func TestExecState_Init_UnreadablePlanWarningMasksToken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("init: %v (an absent plan must stay warning-only)", err)
 	}
-	want := []string{"init: openspec ref stamp skipped: plan unreadable: " +
-		planSourceText(fmt.Sprintf("open %s: no such file or directory", path))}
+	want := []string{"init: openspec ref stamp skipped: plan unreadable: cannot read " +
+		filepath.Join(root, "Bearer [REDACTED]", "missing.md") +
+		": no such file or directory. Check the path, or give a readable regular file of at most 8 MiB."}
 	if got := initResultWarnings(t, result); !reflect.DeepEqual(got, want) {
 		t.Errorf("warnings = %q, want %q", got, want)
-	}
-	if strings.Contains(want[0], "abcdefghij") {
-		t.Errorf("expected warning holds a token: %q", want[0])
 	}
 }
 
@@ -585,16 +573,13 @@ func TestExecState_Init_PlanSizeLimit(t *testing.T) {
 			if hasTasks != tt.wantTasks {
 				t.Errorf("plannedTasks present = %v, want %v", hasTasks, tt.wantTasks)
 			}
-			warnings := initResultWarnings(t, result)
-			wantWarn := 1
-			if tt.wantTasks {
-				wantWarn = 0
+			var want []string
+			if !tt.wantTasks {
+				want = []string{"init: openspec ref stamp skipped: plan unreadable: cannot read " + path +
+					": file is 8388609 bytes, over the 8 MiB limit (8388608 bytes). Check the path, or give a readable regular file of at most 8 MiB."}
 			}
-			if len(warnings) != wantWarn {
-				t.Errorf("warnings = %q, want %d", warnings, wantWarn)
-			}
-			if !tt.wantTasks && !strings.Contains(warnings[0], "over the 8 MiB limit") {
-				t.Errorf("warning = %q, want the 8 MiB limit cause", warnings[0])
+			if got := initResultWarnings(t, result); !slices.Equal(got, want) {
+				t.Errorf("warnings = %q, want %q", got, want)
 			}
 		})
 	}

@@ -565,7 +565,7 @@ Mid-execution state: wave 0 completed, wave 1 in progress, wave 2 pending.
   "skill": "execute",
   "startedAt": "2026-03-28T14:30:00Z",
   "branch": "feat/my-feature",
-  "planPath": "tasks/plan.md",
+  "planPath": "/Users/dev/myrepo/tasks/plan.md",
   "planHash": "sha256:3f2a1b9c7e4d8a5f6b0c2d9e1a4f7b3c8d2e5f0a1b6c9d4e7f2a5b8c3d6e9f0",
   "quality": "balanced",
   "totalTasks": 8,

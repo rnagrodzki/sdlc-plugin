@@ -3274,29 +3274,35 @@ func TestShipPrepareOpenspecHeaders(t *testing.T) {
 // the OpenSpec header check does not run on the refused file (exactly 2 entries,
 // although the topic file has an **OpenSpec-Create:** line).
 func TestShipPrepareRefusesNonPlan(t *testing.T) {
+	const (
+		ps1 = " is a preplan topic file, not a plan. It does not lock all technical decisions."
+		ps3 = ` is not an implementation plan: it has no "### Task N: <title>" heading outside a code fence.`
+	)
 	cases := []struct {
-		name      string
-		rel       string // path of the file, relative to the repo
-		content   string
-		wantInMsg string
+		name    string
+		rel     string // path of the file, relative to the repo
+		content string
+		wantMsg string // the text after the path
+		wantFix string // the text after the PS1 fix
 	}{
 		{
-			name:      "topic file in the preplan folder",
-			rel:       filepath.Join(paths.DataDir, paths.PreplanSubdir, "2026-12-12-topic.md"),
-			content:   preplanTopicMarker + " a topic\n\n**OpenSpec-Create:** add-widget\n",
-			wantInMsg: "is a preplan topic file, not a plan",
+			name:    "topic file in the preplan folder",
+			rel:     filepath.Join(paths.DataDir, paths.PreplanSubdir, "2026-12-12-topic.md"),
+			content: preplanTopicMarker + " a topic\n\n**OpenSpec-Create:** add-widget\n",
+			wantMsg: ps1,
 		},
 		{
-			name:      "topic file with the marker outside the preplan folder",
-			rel:       "topic.md",
-			content:   preplanTopicMarker + " a topic\n\n**OpenSpec-Create:** add-widget\n",
-			wantInMsg: "is a preplan topic file, not a plan",
+			name:    "topic file with the marker outside the preplan folder",
+			rel:     "topic.md",
+			content: preplanTopicMarker + " a topic\n\n**OpenSpec-Create:** add-widget\n",
+			wantMsg: ps1,
 		},
 		{
-			name:      "file with no task heading",
-			rel:       "notes.md",
-			content:   "# Notes\n\n**OpenSpec-Create:** add-widget\n\nNo tasks here.\n",
-			wantInMsg: "is not an implementation plan",
+			name:    "file with no task heading",
+			rel:     "notes.md",
+			content: "# Notes\n\n**OpenSpec-Create:** add-widget\n\nNo tasks here.\n",
+			wantMsg: ps3,
+			wantFix: planRefusalNoHand,
 		},
 	}
 	for _, tc := range cases {
@@ -3315,14 +3321,9 @@ func TestShipPrepareRefusesNonPlan(t *testing.T) {
 			if err != nil {
 				t.Fatalf("shipPrepare: %v", err)
 			}
-			if len(out.Errors) != 2 {
-				t.Fatalf("Errors = %q, want exactly 2 entries (message, fix)", out.Errors)
-			}
-			if !strings.Contains(out.Errors[0], tc.wantInMsg) {
-				t.Errorf("Errors[0] = %q, want it to contain %q", out.Errors[0], tc.wantInMsg)
-			}
-			if !strings.Contains(out.Errors[1], "/sdlc:plan") {
-				t.Errorf("Errors[1] = %q, want the fix to name /sdlc:plan", out.Errors[1])
+			want := []string{planPath + tc.wantMsg, planRefusalFix(planPath) + tc.wantFix}
+			if !reflect.DeepEqual(out.Errors, want) {
+				t.Errorf("Errors = %q, want %q", out.Errors, want)
 			}
 			if out.StateFile != "" {
 				t.Errorf("StateFile = %q, want none", out.StateFile)
@@ -3341,23 +3342,40 @@ func TestShipPrepareRefusesNonPlan(t *testing.T) {
 	}
 }
 
-// TestShipPrepareUnreadablePlan: an absent file, a folder and a plan over 8 MiB
-// each give the plan unreadable warning and no refusal. A token in the path is
-// masked in the warning. A relative planFile resolves from the active worktree.
+// shipPlanWarnings returns the plan unreadable warnings of out.
+func shipPlanWarnings(out ShipPrepareOut) []string {
+	var got []string
+	for _, w := range out.Warnings {
+		if strings.HasPrefix(w, "plan unreadable") {
+			got = append(got, w)
+		}
+	}
+	return got
+}
+
+// TestShipPrepareUnreadablePlan: an absent file, a folder and a plan one byte
+// over 8 MiB each give one warning with the path, the cause and the next step,
+// and no refusal. A token in the path is masked in the warning. A plan of
+// exactly 8 MiB is read. A relative planFile resolves from the active worktree.
 func TestShipPrepareUnreadablePlan(t *testing.T) {
-	token := "eyJ" + strings.Repeat("b", 20) + ".cccc.dddd" // a JWT: telemetry.Redact masks it
 	cases := []struct {
-		name  string
-		setup func(t *testing.T, dir string) string // returns the planFile to pass
+		name      string
+		setup     func(t *testing.T, dir string) string // returns the planFile to pass
+		wantPath  string                                // the path in the warning, relative to the repo
+		wantCause string                                // empty for a plan that is read
 	}{
 		{
-			name: "absent file with a token in the path",
+			name:      "absent file with a token in the path",
+			wantPath:  filepath.Join("Bearer [REDACTED]", "plan.md"),
+			wantCause: "no such file or directory",
 			setup: func(t *testing.T, dir string) string {
-				return filepath.Join(dir, token, "plan.md")
+				return filepath.Join(dir, "Bearer abcdefghijklmnopqrstuvwxyz", "plan.md")
 			},
 		},
 		{
-			name: "folder",
+			name:      "folder",
+			wantPath:  "plan-dir",
+			wantCause: "not a regular file",
 			setup: func(t *testing.T, dir string) string {
 				p := filepath.Join(dir, "plan-dir")
 				if err := os.MkdirAll(p, 0o755); err != nil {
@@ -3367,10 +3385,20 @@ func TestShipPrepareUnreadablePlan(t *testing.T) {
 			},
 		},
 		{
-			name: "plan over 8 MiB",
+			name: "plan of exactly 8 MiB",
 			setup: func(t *testing.T, dir string) string {
 				p := filepath.Join(dir, "big.md")
-				writeFile(t, p, demoTask+strings.Repeat("x", maxPlanFileBytes))
+				writeFile(t, p, planSourceSized(maxPlanFileBytes))
+				return p
+			},
+		},
+		{
+			name:      "plan one byte over 8 MiB",
+			wantPath:  "big.md",
+			wantCause: "file is 8388609 bytes, over the 8 MiB limit (8388608 bytes)",
+			setup: func(t *testing.T, dir string) string {
+				p := filepath.Join(dir, "big.md")
+				writeFile(t, p, planSourceSized(maxPlanFileBytes+1))
 				return p
 			},
 		},
@@ -3391,20 +3419,14 @@ func TestShipPrepareUnreadablePlan(t *testing.T) {
 					t.Errorf("unexpected refusal in errors: %q", e)
 				}
 			}
-			var warning string
-			for _, w := range out.Warnings {
-				if strings.HasPrefix(w, "plan unreadable") {
-					warning = w
-				}
+			var want []string
+			if tc.wantCause != "" {
+				want = []string{"plan unreadable, openspec change detection and materialize skipped: cannot read " +
+					filepath.Join(dir, tc.wantPath) + ": " + tc.wantCause +
+					". Check the path, or give a readable regular file of at most 8 MiB."}
 			}
-			if warning == "" {
-				t.Fatalf("Warnings = %q, want a plan unreadable warning", out.Warnings)
-			}
-			if strings.Contains(warning, token) {
-				t.Errorf("warning %q holds the raw token", warning)
-			}
-			if strings.Contains(warning, "PS1") || strings.Contains(warning, "PS2") || strings.Contains(warning, "PS3") {
-				t.Errorf("warning %q holds finding text", warning)
+			if got := shipPlanWarnings(out); !reflect.DeepEqual(got, want) {
+				t.Errorf("plan warnings = %q, want %q", got, want)
 			}
 		})
 	}
@@ -3415,8 +3437,11 @@ func TestShipPrepareUnreadablePlan(t *testing.T) {
 		gitCommit(t, dir, "initial")
 		checkoutBranch(t, dir, "feat/openspec")
 		writeFile(t, filepath.Join(dir, "plan.md"), "# Plan\n\n**OpenSpec-Create:** add-widget\n"+demoTask)
+		// The main worktree has a file of the same name that ship_prepare refuses.
+		mainRoot := t.TempDir()
+		writeFile(t, filepath.Join(mainRoot, "plan.md"), preplanTopicMarker+" a topic\n")
 
-		out, err := shipPrepare(dir, dir, ShipPrepareIn{SkipConfigCheck: true, PlanFile: "plan.md", DryRun: true})
+		out, err := shipPrepare(mainRoot, dir, ShipPrepareIn{SkipConfigCheck: true, PlanFile: "plan.md", DryRun: true})
 		if err != nil {
 			t.Fatalf("shipPrepare: %v", err)
 		}
@@ -3426,14 +3451,15 @@ func TestShipPrepareUnreadablePlan(t *testing.T) {
 			if strings.Contains(e, "OpenSpec-Create") {
 				found = true
 			}
+			if strings.Contains(e, "preplan topic file") {
+				t.Errorf("the main worktree file was read: %q", e)
+			}
 		}
 		if !found {
 			t.Errorf("Errors = %q, want the OpenSpec header error of the relative plan", out.Errors)
 		}
-		for _, w := range out.Warnings {
-			if strings.HasPrefix(w, "plan unreadable") {
-				t.Errorf("unexpected warning: %q", w)
-			}
+		if got := shipPlanWarnings(out); len(got) != 0 {
+			t.Errorf("unexpected warnings: %q", got)
 		}
 	})
 }

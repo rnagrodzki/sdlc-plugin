@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: init refuses a file that is not a plan
-The `init` action SHALL return a DomainError when `planPath` names a preplan topic file or a file with no `### Task N: <title>` heading outside a code fence. The message and the Suggestion SHALL be the `PS1` or `PS3` message and fix of `validate` `plan_source`. The refusal SHALL occur before `init` writes an OpenSpec change or a state file. A relative `planPath` SHALL resolve against the active worktree.
+The `init` action SHALL return a DomainError when `planPath` names a preplan topic file or a file with no `### Task N: <title>` heading outside a code fence. The message and the Suggestion SHALL be the `PS1` or `PS3` message and fix of `validate` `plan_source`. The refusal SHALL occur before `init` writes an OpenSpec change or a state file. A relative `planPath` SHALL resolve against the active worktree, and the state SHALL store the absolute path.
 
 #### Scenario: Topic file
 - **WHEN** `init` gets a `planPath` that is a preplan topic file
@@ -13,6 +13,10 @@ The `init` action SHALL return a DomainError when `planPath` names a preplan top
 #### Scenario: File with no task heading
 - **WHEN** `init` gets a `planPath` of a notes file with no task heading
 - **THEN** the tool fails with a DomainError whose message contains `is not an implementation plan`
+
+#### Scenario: Relative plan path of init
+- **WHEN** `init` gets a relative `planPath` and the active worktree is a linked worktree
+- **THEN** the state holds the absolute path of the file in the linked worktree
 
 #### Scenario: Plan over 8 MiB
 - **WHEN** the plan file is over 8 MiB

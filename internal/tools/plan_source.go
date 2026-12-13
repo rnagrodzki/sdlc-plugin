@@ -3,6 +3,7 @@ package tools
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,22 +11,21 @@ import (
 	"github.com/rnagrodzki/sdlc-plugin/internal/discovery"
 	"github.com/rnagrodzki/sdlc-plugin/internal/mcpserver"
 	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
-	"github.com/rnagrodzki/sdlc-plugin/internal/telemetry"
 )
 
 // This file holds the one rule that tells whether a file is an implementation
 // plan. Every place that takes a plan file uses classifyPlanSource, so they
 // cannot give different answers for the same file.
 
-// planSourceTextCap is the largest number of runes of a path or a cause in a
-// message.
-const planSourceTextCap = 300
+// planSourceMaxPathBytes is the longest absolute path that plan_source accepts.
+const planSourceMaxPathBytes = 4096
 
-// planSourceText masks secrets in s, then cuts it at planSourceTextCap runes.
-// The mask runs first: a cut can split a token so that no redactor matches it.
-func planSourceText(s string) string {
-	return telemetry.TruncateRunes(telemetry.Redact(s), planSourceTextCap)
-}
+// errPlanNotRegular and errPlanTooLarge are the causes of an unreadable plan
+// file that do not come from the operating system.
+var (
+	errPlanNotRegular = errors.New("not a regular file")
+	errPlanTooLarge   = errors.New("over the " + maxPlanFileText + " limit")
+)
 
 // planSourceKind is the type that classifyPlanSource gives a file.
 type planSourceKind int
@@ -81,30 +81,59 @@ func insidePreplanDir(mainRoot, path string) bool {
 }
 
 // readPlanSource reads a regular file of at most maxPlanFileBytes. The type and
-// size checks run before the read, because a read of a pipe can block forever.
-// A failed os.Stat falls through to os.ReadFile, which returns the error.
+// size checks run before the open, because an open of a pipe can block forever.
+// The read has its own bound: the file can grow after the size check.
 func readPlanSource(path string) (string, error) {
-	if fi, err := os.Stat(path); err == nil {
-		if !fi.Mode().IsRegular() {
-			return "", errors.New("not a regular file")
-		}
-		if fi.Size() > maxPlanFileBytes {
-			return "", fmt.Errorf("file is %d bytes, over the %s limit (%d bytes)", fi.Size(), maxPlanFileText, maxPlanFileBytes)
-		}
-	}
-	data, err := os.ReadFile(path)
+	fi, err := os.Stat(path)
 	if err != nil {
 		return "", err
+	}
+	if !fi.Mode().IsRegular() {
+		return "", errPlanNotRegular
+	}
+	if fi.Size() > maxPlanFileBytes {
+		return "", planTooLarge(fi.Size())
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	return readPlanBounded(f)
+}
+
+// readPlanBounded reads r to its end, and at most one byte over
+// maxPlanFileBytes.
+func readPlanBounded(r io.Reader) (string, error) {
+	data, err := io.ReadAll(io.LimitReader(r, maxPlanFileBytes+1))
+	if err != nil {
+		return "", err
+	}
+	if len(data) > maxPlanFileBytes {
+		return "", planTooLarge(int64(len(data)))
 	}
 	return string(data), nil
 }
 
+func planTooLarge(size int64) error {
+	return fmt.Errorf("file is %d bytes, %w (%d bytes)", size, errPlanTooLarge, maxPlanFileBytes)
+}
+
+// unreadableText returns the path, the cause and the next step for the warning
+// of a caller that continues without the plan text. The path and the cause are
+// masked and cut.
+func (s planSource) unreadableText() string {
+	return fmt.Sprintf("cannot read %s: %s. Check the path, or give a readable regular file of at most %s.",
+		maskedText(s.Path), maskedText(verifyCause(s.ReadErr)), maxPlanFileText)
+}
+
 // finding returns the PS1, PS2 or PS3 finding, and nil for a plan. Message
 // holds a masked and cut path. Path and Fix keep the full path, because a
-// changed path makes the printed command fail.
+// changed path makes the printed command fail. The command quotes the path with
+// %q, so a quote or a newline in the path stays inside the quotes.
 func (s planSource) finding() *discovery.Finding {
-	shown := planSourceText(s.Path)
-	runPlan := fmt.Sprintf(`Run /sdlc:plan "%s" first. Then give the plan file that plan writes to /sdlc:ship --plan or /sdlc:execute.`, s.Path)
+	shown := maskedText(s.Path)
+	runPlan := fmt.Sprintf(`Run /sdlc:plan %q first. Then give the plan file that plan writes to /sdlc:ship --plan or /sdlc:execute.`, s.Path)
 	switch s.Kind {
 	case planSourceTopicFile:
 		return &discovery.Finding{
@@ -118,7 +147,7 @@ func (s planSource) finding() *discovery.Finding {
 		return &discovery.Finding{
 			ID:       "PS2",
 			Severity: "warning",
-			Message:  fmt.Sprintf("Cannot read %s: %s. The plan check did not run on its content.", shown, planSourceText(verifyCause(s.ReadErr))),
+			Message:  fmt.Sprintf("Cannot read %s: %s. The plan check did not run on its content.", shown, maskedText(verifyCause(s.ReadErr))),
 			Path:     s.Path,
 			Fix:      "Check the path of the plan file.",
 		}
@@ -135,18 +164,14 @@ func (s planSource) finding() *discovery.Finding {
 }
 
 // refusal returns the PS1 or PS3 finding as a DomainError, and nil for a plan
-// and for an unreadable file. Check the result for nil before you return it as
-// an error: a nil *DomainError in an error value is not nil.
-func (s planSource) refusal() *mcpserver.DomainError {
+// and for an unreadable file.
+func (s planSource) refusal() error {
 	if s.Kind != planSourceTopicFile && s.Kind != planSourceNotAPlan {
 		return nil
 	}
 	f := s.finding()
 	return &mcpserver.DomainError{Msg: f.Message, Suggestion: f.Fix}
 }
-
-// planSourceMaxPathBytes is the longest absolute path that plan_source accepts.
-const planSourceMaxPathBytes = 4096
 
 // anchorPlanSourceFile makes a relative plan_source file absolute from the
 // active worktree. Every other action, an empty file and an absolute file pass
@@ -165,7 +190,9 @@ func anchorPlanSourceFile(in ValidateIn, activeRoot func() (string, error)) (Val
 }
 
 // validatePlanSource checks file, then returns the finding of classifyPlanSource.
-// file is absolute here, so mainRoot goes to classifyPlanSource as both roots.
+// Precondition: file is empty or absolute. The registered handler calls
+// anchorPlanSourceFile first, so mainRoot goes to classifyPlanSource as both
+// roots. A relative file would resolve against the main worktree.
 func validatePlanSource(mainRoot, file string) ([]discovery.Finding, error) {
 	if file == "" {
 		return nil, &mcpserver.DomainError{

@@ -45,13 +45,13 @@ func execActionWaveCompute(root, workDir string, in ExecuteStateIn) (any, error)
 	}
 
 	src := classifyPlanSource(root, workDir, in.PlanPath)
-	if refusal := src.refusal(); refusal != nil {
-		return nil, refusal
+	if err := src.refusal(); err != nil {
+		return nil, err
 	}
 	if src.ReadErr != nil {
 		return nil, &mcpserver.InfraError{
-			Msg:        fmt.Sprintf("wave-compute: read plan file %q: %s", planSourceText(in.PlanPath), planSourceText(src.ReadErr.Error())),
-			Suggestion: "Pass a planPath that is a readable regular file of at most 8 MiB, then retry.",
+			Msg:        fmt.Sprintf("wave-compute: read plan file %q: %s", maskedText(in.PlanPath), maskedText(src.ReadErr.Error())),
+			Suggestion: "Pass a planPath that is a readable regular file of at most " + maxPlanFileText + ", then retry.",
 			Cause:      src.ReadErr,
 		}
 	}

@@ -3,12 +3,15 @@ package tools
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"syscall"
 	"testing"
+	"testing/iotest"
 
 	"github.com/rnagrodzki/sdlc-plugin/internal/discovery"
 	"github.com/rnagrodzki/sdlc-plugin/internal/mcpserver"
@@ -68,7 +71,8 @@ func TestClassifyPlanSource(t *testing.T) {
 		name    string
 		setup   func(t *testing.T, mainRoot, activeRoot string) string
 		want    planSourceKind
-		wantErr string // verifyCause of ReadErr; "*" accepts each text
+		wantErr error  // errors.Is target of ReadErr
+		wantMsg string // the whole text of ReadErr, when the plan check writes it
 	}{
 		// Topic files.
 		{name: "topic file in the preplan folder", setup: planSourceInMain(preplan+"/a.md", planSourceTestTopic), want: planSourceTopicFile},
@@ -101,6 +105,12 @@ func TestClassifyPlanSource(t *testing.T) {
 				writeFile(t, filepath.Join(activeRoot, "a.md"), planSourceTestTopic)
 				return "a.md"
 			}},
+		{name: "name that starts with two dots in the preplan folder", setup: planSourceInMain(preplan+"/..a.md", planSourceTestPlan), want: planSourceTopicFile},
+		{name: "folder in the preplan folder", want: planSourceTopicFile,
+			setup: func(t *testing.T, mainRoot, _ string) string {
+				writeFile(t, filepath.Join(preplanDir(mainRoot), "old", "a.md"), planSourceTestTopic)
+				return filepath.Join(preplanDir(mainRoot), "old")
+			}},
 		{name: "other letter case of the folder, topic title", setup: planSourceInMain(paths.DataDir+"/Preplan/a.md", planSourceTestTopic), want: planSourceTopicFile},
 
 		// Plans.
@@ -110,6 +120,14 @@ func TestClassifyPlanSource(t *testing.T) {
 		{name: "source line names a topic file", setup: planSourceAt("a.md", "# A Implementation Plan\n\n**Source:** "+preplan+"/a.md\n\n### Task 1: a\n"), want: planSourcePlan},
 		{name: "folder next to the preplan folder", setup: planSourceInMain(paths.DataDir+"/preplan-old/a.md", planSourceTestPlan), want: planSourcePlan},
 		{name: "other letter case of the folder, changed line 1 and task headings", setup: planSourceInMain(paths.DataDir+"/Preplan/a.md", planSourceTestPlan), want: planSourcePlan},
+		{name: "link in the preplan folder to a plan outside it", want: planSourcePlan,
+			setup: func(t *testing.T, mainRoot, activeRoot string) string {
+				target := filepath.Join(activeRoot, "plan.md")
+				writeFile(t, target, planSourceTestPlan)
+				link := filepath.Join(preplanDir(mainRoot), "link.md")
+				planSourceSymlink(t, target, link)
+				return link
+			}},
 		{name: "one task heading", setup: planSourceAt("a.md", "### Task 1: a\n"), want: planSourcePlan},
 		{name: "CR LF line ends", setup: planSourceAt("a.md", strings.ReplaceAll(planSourceTestPlan, "\n", "\r\n")), want: planSourcePlan},
 		{name: "heading as the last line with no line end", setup: planSourceAt("a.md", "# A\n\n### Task 1: a"), want: planSourcePlan},
@@ -123,27 +141,35 @@ func TestClassifyPlanSource(t *testing.T) {
 		{name: "task heading only in a code fence", setup: planSourceAt("a.md", "# A\n\n```\n### Task 1: a\n```\n"), want: planSourceNotAPlan},
 		{name: "empty file", setup: planSourceAt("a.md", ""), want: planSourceNotAPlan},
 
-		// Files that cannot be read.
-		{name: "absent file", want: planSourceUnreadable, wantErr: "*",
+		// Files that cannot be read. The device and the link loop rows also run
+		// as root and with no mkfifo, where the permission and pipe rows skip.
+		{name: "absent file", want: planSourceUnreadable, wantErr: fs.ErrNotExist,
 			setup: func(*testing.T, string, string) string { return "absent.md" }},
-		{name: "folder", want: planSourceUnreadable, wantErr: "not a regular file",
+		{name: "folder", want: planSourceUnreadable, wantErr: errPlanNotRegular, wantMsg: "not a regular file",
 			setup: func(t *testing.T, _, activeRoot string) string {
 				writeFile(t, filepath.Join(activeRoot, "docs", "a.md"), planSourceTestPlan)
 				return "docs"
 			}},
-		{name: "the preplan folder itself", want: planSourceUnreadable, wantErr: "not a regular file",
+		{name: "the preplan folder itself", want: planSourceUnreadable, wantErr: errPlanNotRegular, wantMsg: "not a regular file",
 			setup: func(t *testing.T, mainRoot, _ string) string {
 				writeFile(t, filepath.Join(preplanDir(mainRoot), "a.md"), planSourceTestTopic)
 				return preplanDir(mainRoot)
 			}},
-		{name: "pipe", want: planSourceUnreadable, wantErr: "not a regular file",
+		{name: "device", want: planSourceUnreadable, wantErr: errPlanNotRegular, wantMsg: "not a regular file",
+			setup: func(*testing.T, string, string) string { return os.DevNull }},
+		{name: "link loop", want: planSourceUnreadable, wantErr: syscall.ELOOP,
+			setup: func(t *testing.T, _, activeRoot string) string {
+				planSourceSymlink(t, "loop.md", filepath.Join(activeRoot, "loop.md"))
+				return "loop.md"
+			}},
+		{name: "pipe", want: planSourceUnreadable, wantErr: errPlanNotRegular, wantMsg: "not a regular file",
 			setup: func(t *testing.T, _, activeRoot string) string {
 				if err := syscall.Mkfifo(filepath.Join(activeRoot, "pipe"), 0o644); err != nil {
 					t.Skipf("mkfifo not available (%v)", err)
 				}
 				return "pipe"
 			}},
-		{name: "no read permission", want: planSourceUnreadable, wantErr: "permission denied",
+		{name: "no read permission", want: planSourceUnreadable, wantErr: fs.ErrPermission,
 			setup: func(t *testing.T, _, activeRoot string) string {
 				if os.Geteuid() == 0 {
 					t.Skip("root ignores file permissions")
@@ -156,7 +182,7 @@ func TestClassifyPlanSource(t *testing.T) {
 				return "a.md"
 			}},
 		{name: "one byte over the size limit", setup: planSourceAt("a.md", planSourceSized(maxPlanFileBytes+1)), want: planSourceUnreadable,
-			wantErr: fmt.Sprintf("file is %d bytes, over the 8 MiB limit (8388608 bytes)", maxPlanFileBytes+1)},
+			wantErr: errPlanTooLarge, wantMsg: fmt.Sprintf("file is %d bytes, over the 8 MiB limit (8388608 bytes)", maxPlanFileBytes+1)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -178,8 +204,11 @@ func TestClassifyPlanSource(t *testing.T) {
 				if got.ReadErr == nil {
 					t.Fatal("ReadErr = nil, want an error")
 				}
-				if cause := verifyCause(got.ReadErr); tc.wantErr != "*" && cause != tc.wantErr {
-					t.Errorf("cause = %q, want %q", cause, tc.wantErr)
+				if !errors.Is(got.ReadErr, tc.wantErr) {
+					t.Errorf("ReadErr = %v, want errors.Is %v", got.ReadErr, tc.wantErr)
+				}
+				if tc.wantMsg != "" && got.ReadErr.Error() != tc.wantMsg {
+					t.Errorf("ReadErr = %q, want %q", got.ReadErr, tc.wantMsg)
 				}
 			}
 
@@ -196,6 +225,47 @@ func TestClassifyPlanSource(t *testing.T) {
 				t.Errorf("Content has %d bytes, want %d", len(got.Content), len(wantContent))
 			}
 		})
+	}
+}
+
+// The file can grow after the size check, so the read has its own bound.
+func TestReadPlanBounded(t *testing.T) {
+	atLimit := planSourceSized(maxPlanFileBytes)
+	if got, err := readPlanBounded(strings.NewReader(atLimit)); err != nil || got != atLimit {
+		t.Errorf("at the limit: got %d bytes, %v; want %d bytes and no error", len(got), err, len(atLimit))
+	}
+
+	rest := strings.NewReader(planSourceSized(maxPlanFileBytes + 100))
+	got, err := readPlanBounded(rest)
+	if !errors.Is(err, errPlanTooLarge) || got != "" {
+		t.Errorf("over the limit: got %d bytes, %v; want no text and errPlanTooLarge", len(got), err)
+	}
+	if rest.Len() != 99 {
+		t.Errorf("%d bytes left, want 99: the read must stop one byte over the limit", rest.Len())
+	}
+
+	boom := errors.New("boom")
+	if _, err := readPlanBounded(iotest.ErrReader(boom)); !errors.Is(err, boom) {
+		t.Errorf("err = %v, want the read error", err)
+	}
+}
+
+// The printed command keeps a path with a quote or a newline inside its quotes.
+func TestPlanSourceFixQuotesPath(t *testing.T) {
+	f := planSource{Path: "/repo/a\" b\nc.md", Kind: planSourceTopicFile}.finding()
+	want := `Run /sdlc:plan "/repo/a\" b\nc.md" first. Then give the plan file that plan writes to /sdlc:ship --plan or /sdlc:execute.`
+	if f.Fix != want {
+		t.Errorf("Fix = %q, want %q", f.Fix, want)
+	}
+}
+
+func TestPlanSourceUnreadableText(t *testing.T) {
+	token := "eyJ" + strings.Repeat("b", 20) + ".cccc.dddd" // a JWT: telemetry.Redact masks it
+	path := "/repo/" + token + "/a.md"
+	got := planSource{Path: path, Kind: planSourceUnreadable, ReadErr: &os.PathError{Op: "stat", Path: path, Err: syscall.ENOENT}}.unreadableText()
+	want := regexp.MustCompile(`^cannot read /repo/\[jwt:[^\]]*\]/a\.md: no such file or directory\. Check the path, or give a readable regular file of at most 8 MiB\.$`)
+	if !want.MatchString(got) {
+		t.Errorf("unreadableText = %q, want a match of %s", got, want)
 	}
 }
 
@@ -227,39 +297,58 @@ func TestPlanSourceFindingAndRefusal(t *testing.T) {
 			if (got == nil) != (tc.want == nil) || (got != nil && *got != *tc.want) {
 				t.Errorf("finding() = %+v, want %+v", got, tc.want)
 			}
-			refusal := tc.src.refusal()
-			if (refusal != nil) != tc.wantRefusal {
-				t.Fatalf("refusal() = %v, want a refusal: %v", refusal, tc.wantRefusal)
+			err := tc.src.refusal()
+			if (err != nil) != tc.wantRefusal {
+				t.Fatalf("refusal() = %v, want a refusal: %v", err, tc.wantRefusal)
 			}
-			if refusal != nil && (refusal.Msg != tc.want.Message || refusal.Suggestion != tc.want.Fix) {
-				t.Errorf("refusal() = %+v, want Msg and Suggestion of %+v", refusal, tc.want)
+			if err != nil {
+				assertPlanRefusal(t, err, tc.want.Message, tc.want.Fix)
 			}
 		})
 	}
 }
 
+// assertPlanRefusal checks the whole refusal: a DomainError with wantMsg and
+// wantFix, and no wrapped cause.
+func assertPlanRefusal(t *testing.T, err error, wantMsg, wantFix string) {
+	t.Helper()
+	var de *mcpserver.DomainError
+	if !errors.As(err, &de) {
+		t.Fatalf("err = %v (%T), want *mcpserver.DomainError", err, err)
+	}
+	if de.Msg != wantMsg {
+		t.Errorf("Msg = %q, want %q", de.Msg, wantMsg)
+	}
+	if de.Suggestion != wantFix {
+		t.Errorf("Suggestion = %q, want %q", de.Suggestion, wantFix)
+	}
+	if de.Cause != nil {
+		t.Errorf("Cause = %v, want nil: a refusal wraps no cause", de.Cause)
+	}
+}
+
 func TestPlanSourceTextLimit(t *testing.T) {
-	atLimit := strings.Repeat("a", planSourceTextCap)
-	if got := planSourceText(atLimit); got != atLimit {
+	atLimit := strings.Repeat("a", maskedTextCap)
+	if got := maskedText(atLimit); got != atLimit {
 		t.Errorf("text at the limit changed: %q", got)
 	}
 }
 
 func TestPlanSourceTextOverLimit(t *testing.T) {
-	got := planSourceText(strings.Repeat("a", planSourceTextCap+1))
-	if want := strings.Repeat("a", planSourceTextCap) + "…"; got != want {
-		t.Errorf("planSourceText = %q, want %q", got, want)
+	got := maskedText(strings.Repeat("a", maskedTextCap+1))
+	if want := strings.Repeat("a", maskedTextCap) + "…"; got != want {
+		t.Errorf("maskedText = %q, want %q", got, want)
 	}
 }
 
 // The cut counts runes, so a multi-byte rune at the cut stays whole.
 func TestPlanSourceTextMultiByteAtCut(t *testing.T) {
-	keep := strings.Repeat("a", planSourceTextCap-1) + "ż"
-	if got := planSourceText(keep); got != keep {
+	keep := strings.Repeat("a", maskedTextCap-1) + "ż"
+	if got := maskedText(keep); got != keep {
 		t.Errorf("text at the limit changed: %q", got)
 	}
-	if got, want := planSourceText(keep+"ż"), keep+"…"; got != want {
-		t.Errorf("planSourceText = %q, want %q", got, want)
+	if got, want := maskedText(keep+"ż"), keep+"…"; got != want {
+		t.Errorf("maskedText = %q, want %q", got, want)
 	}
 }
 
@@ -273,7 +362,7 @@ func TestPlanSourceTextMasksBeforeCut(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			pad := "/" + strings.Repeat("a", planSourceTextCap-1-len(tc.lead)-len(tc.shown)) + tc.lead
+			pad := "/" + strings.Repeat("a", maskedTextCap-1-len(tc.lead)-len(tc.shown)) + tc.lead
 			path := pad + tc.token + "/a.md"
 			src := planSource{Path: path, Kind: planSourceTopicFile}
 			f := src.finding()
@@ -290,20 +379,34 @@ func TestPlanSourceTextMasksBeforeCut(t *testing.T) {
 			if !strings.Contains(f.Fix, `"`+path+`"`) {
 				t.Errorf("Fix = %q, want the full path", f.Fix)
 			}
-			if r := src.refusal(); r.Msg != f.Message || r.Suggestion != f.Fix {
-				t.Errorf("refusal() = %+v, want the texts of the finding", r)
-			}
+			assertPlanRefusal(t, src.refusal(), f.Message, f.Fix)
 		})
+	}
+}
+
+// Invalid UTF-8 never panics. Text at the limit stays as it is. A cut text
+// holds the replacement character for each invalid byte, so it is valid UTF-8.
+func TestPlanSourceTextInvalidUTF8(t *testing.T) {
+	atLimit := strings.Repeat("\xff", maskedTextCap)
+	if got := maskedText(atLimit); got != atLimit {
+		t.Errorf("text at the limit changed: %q", got)
+	}
+	got := maskedText(atLimit + "\xff")
+	if want := strings.Repeat("\uFFFD", maskedTextCap) + "…"; got != want {
+		t.Errorf("maskedText = %q, want %q", got, want)
+	}
+	if got := maskedText("\xff Bearer abcdefghijklmnop"); got != "\xff Bearer [REDACTED]" {
+		t.Errorf("maskedText = %q, want the token masked after an invalid byte", got)
 	}
 }
 
 // The cause of PS2 has its own mask and cut, apart from the path.
 func TestPlanSourceTextCauseMaskedAndCut(t *testing.T) {
-	cause := "Bearer abcdefghijklmnop " + strings.Repeat("a", planSourceTextCap)
+	cause := "Bearer abcdefghijklmnop " + strings.Repeat("a", maskedTextCap)
 	f := planSource{Path: "/a.md", Kind: planSourceUnreadable, ReadErr: errors.New(cause)}.finding()
 
 	masked := "Bearer [REDACTED] "
-	want := "Cannot read /a.md: " + masked + strings.Repeat("a", planSourceTextCap-len(masked)) + "…. The plan check did not run on its content."
+	want := "Cannot read /a.md: " + masked + strings.Repeat("a", maskedTextCap-len(masked)) + "…. The plan check did not run on its content."
 	if f.Message != want {
 		t.Errorf("Message = %q, want %q", f.Message, want)
 	}
@@ -390,8 +493,12 @@ func TestPlanSource_InputErrors(t *testing.T) {
 
 	t.Run("file empty", func(t *testing.T) {
 		_, err := validate(root, ValidateIn{Action: "plan_source"})
-		if de := planSourceDomainError(t, err); de.Msg != "plan_source: file is required" {
+		de := planSourceDomainError(t, err)
+		if de.Msg != "plan_source: file is required" {
 			t.Errorf("Msg = %q", de.Msg)
+		}
+		if want := "Pass file: the path of the plan file, absolute or relative to the active worktree."; de.Suggestion != want {
+			t.Errorf("Suggestion = %q, want %q", de.Suggestion, want)
 		}
 	})
 
@@ -408,8 +515,12 @@ func TestPlanSource_InputErrors(t *testing.T) {
 	t.Run("path over the limit", func(t *testing.T) {
 		_, err := validate(root, ValidateIn{Action: "plan_source", File: planSourcePathOfLen(t, root, planSourceMaxPathBytes+1)})
 		want := fmt.Sprintf("plan_source: the absolute path of file is %d bytes, over the %d byte limit", planSourceMaxPathBytes+1, planSourceMaxPathBytes)
-		if de := planSourceDomainError(t, err); de.Msg != want {
+		de := planSourceDomainError(t, err)
+		if de.Msg != want {
 			t.Errorf("Msg = %q, want %q", de.Msg, want)
+		}
+		if want := "Pass the path of one plan file."; de.Suggestion != want {
+			t.Errorf("Suggestion = %q, want %q", de.Suggestion, want)
 		}
 	})
 
@@ -457,7 +568,7 @@ func TestAnchorPlanSourceFile(t *testing.T) {
 	})
 
 	t.Run("active root fails", func(t *testing.T) {
-		cause := "Bearer abcdefghijklmnop " + strings.Repeat("a", planSourceTextCap)
+		cause := "Bearer abcdefghijklmnop " + strings.Repeat("a", maskedTextCap)
 		failCause := func() (string, error) { return "", errors.New(cause) }
 		_, err := anchorPlanSourceFile(ValidateIn{Action: "plan_source", File: "a.md"}, failCause)
 		var ie *mcpserver.InfraError
@@ -465,7 +576,7 @@ func TestAnchorPlanSourceFile(t *testing.T) {
 			t.Fatalf("err = %v (%T), want InfraError", err, err)
 		}
 		masked := "Bearer [REDACTED] "
-		want := "resolve active worktree for plan_source: " + masked + strings.Repeat("a", planSourceTextCap-len(masked)) + "…"
+		want := "resolve active worktree for plan_source: " + masked + strings.Repeat("a", maskedTextCap-len(masked)) + "…"
 		if ie.Msg != want {
 			t.Errorf("Msg = %q, want %q", ie.Msg, want)
 		}
@@ -588,6 +699,10 @@ func TestPlanSource_ActionWiring(t *testing.T) {
 	if !strings.Contains(f.Tag.Get("jsonschema_description"), "plan_gates and plan_source actions") {
 		t.Errorf("File description does not name plan_source: %q", f.Tag.Get("jsonschema_description"))
 	}
+	// A struct tag cannot use a constant, so this pins its literal.
+	if want := fmt.Sprintf("at most %d bytes", planSourceMaxPathBytes); !strings.Contains(f.Tag.Get("jsonschema_description"), want) {
+		t.Errorf("File description does not hold %q: %q", want, f.Tag.Get("jsonschema_description"))
+	}
 	_, err := validate(t.TempDir(), ValidateIn{Action: "nope"})
 	var de *mcpserver.DomainError
 	if !errors.As(err, &de) || !strings.Contains(de.Suggestion, "plan_gates, plan_source") {
@@ -598,7 +713,7 @@ func TestPlanSource_ActionWiring(t *testing.T) {
 // TestActiveRootOrInfraErr_MasksAndCutsCause covers the generic worktree error
 // that every fail-loud action shares: the cause is masked first, then cut.
 func TestActiveRootOrInfraErr_MasksAndCutsCause(t *testing.T) {
-	cause := "Bearer abcdefghijklmnop " + strings.Repeat("a", planSourceTextCap)
+	cause := "Bearer abcdefghijklmnop " + strings.Repeat("a", maskedTextCap)
 	failCause := func() (string, error) { return "", errors.New(cause) }
 	_, err := activeRootOrInfraErr(failCause, "plan_gates", "run inside the worktree")
 	var ie *mcpserver.InfraError
@@ -606,7 +721,7 @@ func TestActiveRootOrInfraErr_MasksAndCutsCause(t *testing.T) {
 		t.Fatalf("err = %v (%T), want InfraError", err, err)
 	}
 	masked := "Bearer [REDACTED] "
-	wantMsg := "resolve active worktree for plan_gates: " + masked + strings.Repeat("a", planSourceTextCap-len(masked)) + "…"
+	wantMsg := "resolve active worktree for plan_gates: " + masked + strings.Repeat("a", maskedTextCap-len(masked)) + "…"
 	if ie.Msg != wantMsg {
 		t.Errorf("Msg = %q, want %q", ie.Msg, wantMsg)
 	}

@@ -3,7 +3,7 @@
 ## ADDED Requirements
 
 ### Requirement: Next-step message at the handoff
-When the topic file is ready for plan and the user does not start plan, the preplan skill SHALL print the message below one time, as its last text for this topic file.
+When the topic file is ready for plan and the user does not start plan, the preplan skill SHALL print the message below one time, as its last text for this topic file. It SHALL NOT print the message when the user starts a new idea with the name of this same topic, because the new run opens this file again.
 
 ```text
 Topic file ready: <path>
@@ -20,6 +20,11 @@ Do not give this topic file to /sdlc:ship or /sdlc:execute. Both stop.
 #### Scenario: New idea
 - **WHEN** the user picks Start a new idea and answers `export flow`
 - **THEN** the skill prints the message for this topic file before it runs `/sdlc:preplan export flow`
+
+#### Scenario: New idea with the same topic
+- **WHEN** the user picks Start a new idea and answers with the name of this topic
+- **THEN** the skill does not print the message
+- **AND** the new run sets the topic file to `in progress`
 
 #### Scenario: New idea cancelled
 - **WHEN** the user picks Start a new idea and cancels the topic question

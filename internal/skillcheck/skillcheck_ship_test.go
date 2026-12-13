@@ -395,6 +395,8 @@ func TestShipSkillPlanSourceCheckOrder(t *testing.T) {
 		`validate({ action: "plan_source", file: "<path>" })`,
 		"Only when `--plan <path>` is present.",
 		"`--auto`, `--dry-run` and `--steps` without `execute` do not skip this item.",
+		"this check does not run, also when `--plan` is present. When `--resume` finds no run and a fresh run starts, `ship_prepare` refuses the same files.",
+		"Print the texts of the tool in one fenced `text` block with the label `validate plan_source:`.",
 		"| finding `PS1` or `PS3` | print its `message`, its `fix` and `Run card: not shown, the run did not start.`, then stop. Ask no question. No flag continues with this file |",
 		"| finding `PS2` | print its `message`, then go to item 2 |",
 		"| no finding | print nothing, then go to item 2 |",

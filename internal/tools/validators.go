@@ -73,6 +73,7 @@ import (
 	"github.com/rnagrodzki/sdlc-plugin/internal/openspec"
 	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
 	"github.com/rnagrodzki/sdlc-plugin/internal/prtemplate"
+	"github.com/rnagrodzki/sdlc-plugin/internal/telemetry"
 	"github.com/rnagrodzki/sdlc-plugin/internal/worktree"
 )
 
@@ -172,7 +173,7 @@ validate only reports; the calling skill step decides the next action from findi
 - plan_format: Check a plan .md against PF1-PF7, PF11, PF12, PF13 (style limits from [style] and [planStyle]) and PF14 (Mermaid diagram color contrast, whole file), plus PF9 and PF10 when final is true, plus PF15 (OpenSpec handoff rule) when handoff is true. Requires file. Optional: final (adds the scorecard check PF9 and, with template, the section check PF10), handoff (adds PF15; the plan skill sets it at the handoff only), template (plan template path: its required sections for PF10 and its narrative sections for PF13; omit it to skip PF10 and measure Context, Research Findings, Key Decisions and Final Shape). A file over `+maxPlanFileText+` returns a DomainError that names the size and the limit.
 - plan_style: Measure a plan against the [planStyle] limits (and the strict STE rules when writingStandard is ste). Requires file. Optional: template (narrative sections to measure). Returns findings (PF13 failures) and styleReport on every call, pass or fail; styleReport.instructions lists the custom plan instructions for the handoff self-check. A file over `+maxPlanFileText+` returns a DomainError that names the size and the limit.
 - plan_gates: Check a plan .md against the count and lookup gates G3, G4, G8, G9, G10 and G12, plus the G18 floor (a Contract with no code block, table or diagram). Requires file. No optional fields. Reads the plan file (`+maxPlanFileText+` limit) and stats each Modify path. Both resolve against the ACTIVE worktree (a relative file path too); an unresolvable active worktree is an infrastructure error, never a silent fallback. Writes nothing. Returns findings with id G3, G4, G8, G9, G10, G12 or G18 and path = the plan file. Severity: G8 and G9 are warning; G3, G4, G10, G12 and G18 are error, except the G10 warnings for a task with no **Files:** block and for a Create, Modify or Test bullet with no path. Findings are sorted by gate number, then task number, then message. A Modify path that the plan text makes impossible to check (a parent is a file, a name too long, a symbolic link loop) is a G10 error finding; any other failed check of a Modify path (for example permission denied) returns an infrastructure error. A file with no "### Task N:" heading returns a DomainError: no gate was checked.
-- plan_source: Tell whether one file is an implementation plan. ship and execute call it before any change. Requires file. No optional fields. A relative path resolves against the ACTIVE worktree; an unresolvable active worktree is an infrastructure error, never a silent fallback. Follows links, reads the file (8 MiB limit), reads no config and writes nothing. A plan is not a topic file, has one or more "### Task N: <title>" headings outside code fences, and gives no finding. Every other file gives one finding with path = the absolute path: PS1 (error), a preplan topic file, that is a file in <main-worktree>/.sdlc-v2/preplan/ or a file whose first line starts with "# Preplan:", also when it has task headings; PS2 (warning), a file that cannot be read: absent, a folder, not a regular file, no permission, or over the limit; PS3 (error), a file with no task heading. On PS1 and PS3 the caller prints message and fix, then stops. On PS2 the caller prints message, then continues: that is why plan_source returns a finding where plan_format, plan_style and plan_gates return a DomainError. message masks secrets and cuts a path or a cause over 300 characters with …; path and fix keep the full path. An empty file value, or an absolute path over 4096 bytes, returns a DomainError.
+- plan_source: Tell whether one file is an implementation plan. ship and execute call it before any change. Requires file. No optional fields. A relative path resolves against the ACTIVE worktree; an unresolvable active worktree is an infrastructure error, never a silent fallback. Follows links, reads the file (`+maxPlanFileText+` limit), reads no config and writes nothing. A plan is not a topic file, has one or more "### Task N: <title>" headings outside code fences, and gives no finding. Every other file gives one finding with path = the absolute path: PS1 (error), a preplan topic file, that is any path inside <main-worktree>/.sdlc-v2/preplan/ (the path alone decides, so an absent file or a folder in there gives PS1 too) or a file whose first line starts with "# Preplan:", also when it has task headings; PS2 (warning), a path outside that folder that cannot be read: absent, a folder, not a regular file, no permission, or over the limit; PS3 (error), a file with no task heading. On PS1 and PS3 the caller prints message and fix, then stops. On PS2 the caller prints message, then continues: that is why plan_source returns a finding where plan_format, plan_style and plan_gates return a DomainError. message masks secrets and cuts a path or a cause over `+strconv.Itoa(maskedTextCap)+` characters (runes) with …; path and fix keep the full path, and fix quotes it. An empty file value, or an absolute path over `+strconv.Itoa(planSourceMaxPathBytes)+` bytes, returns a DomainError.
 - discovery: Check the project's discovery artifacts (PD1-PD16). No inputs.
 - pr_template: Check the PR template file itself (V1-V5) at its canonical or legacy path. No inputs.
 - cost_tiers: Compare skill/agent model tiers against the cost-tier doc tables in docs/cost-tiers.md. Optional: strict (true reports the INHERITED finding kind as severity "error" instead of "warning"). When docs/cost-tiers.md does not exist, the check is skipped and one NO_COST_DOC warning is returned.
@@ -190,7 +191,7 @@ validate only reports; the calling skill step decides the next action from findi
 		func(ctx mcpserver.Ctx, in ValidateIn) (ValidateOut, error) {
 			root, err := worktree.MainRoot()
 			if err != nil {
-				return ValidateOut{}, &mcpserver.InfraError{Msg: fmt.Sprintf("resolve project root: %s", planSourceText(err.Error())), Suggestion: "Run validate from inside a git working tree (or a linked worktree) of this project; no git repository could be found from the current directory.", Cause: err}
+				return ValidateOut{}, &mcpserver.InfraError{Msg: fmt.Sprintf("resolve project root: %s", maskedText(err.Error())), Suggestion: "Run validate from inside a git working tree (or a linked worktree) of this project; no git repository could be found from the current directory.", Cause: err}
 			}
 			root, err = validateRoot(root, in, worktree.ActiveRoot)
 			if err != nil {
@@ -205,13 +206,23 @@ validate only reports; the calling skill step decides the next action from findi
 	)
 }
 
+// maskedTextCap is the largest number of runes of a path or a cause in a
+// message.
+const maskedTextCap = 300
+
+// maskedText masks secrets in s, then cuts it at maskedTextCap runes. The mask
+// runs first: a cut can split a token so that no redactor matches it.
+func maskedText(s string) string {
+	return telemetry.TruncateRunes(telemetry.Redact(s), maskedTextCap)
+}
+
 // activeRootOrInfraErr resolves the active worktree for an action that must
 // fail loud. The InfraError names the action and carries suggestion.
 func activeRootOrInfraErr(activeRoot func() (string, error), action, suggestion string) (string, error) {
 	r, err := activeRoot()
 	if err != nil {
 		return "", &mcpserver.InfraError{
-			Msg:        fmt.Sprintf("resolve active worktree for %s: %s", action, planSourceText(err.Error())),
+			Msg:        fmt.Sprintf("resolve active worktree for %s: %s", action, maskedText(err.Error())),
 			Suggestion: suggestion,
 			Cause:      err,
 		}

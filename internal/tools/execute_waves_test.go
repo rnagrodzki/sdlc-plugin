@@ -1,7 +1,9 @@
 package tools
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -392,83 +394,80 @@ func TestExecActionWaveCompute_InvalidExtraDepsJSON(t *testing.T) {
 }
 
 func TestExecActionWaveCompute_PlanFileNotFound(t *testing.T) {
-	token := "Bearer abcdefghijklmnopqrstuvwxyz"
-	path := filepath.Join(t.TempDir(), token, "missing.md")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "Bearer abcdefghijklmnopqrstuvwxyz", "missing.md")
 	_, err := execActionWaveCompute(t.TempDir(), t.TempDir(), ExecuteStateIn{PlanPath: path})
-	infra, ok := err.(*mcpserver.InfraError)
-	if !ok {
-		t.Fatalf("err is %T, want *mcpserver.InfraError", err)
+	masked := filepath.Join(dir, "Bearer [REDACTED]", "missing.md")
+	assertWaveComputeUnreadable(t, err, fs.ErrNotExist,
+		fmt.Sprintf("wave-compute: read plan file %q: stat %s: no such file or directory", masked, masked))
+}
+
+// assertWaveComputeUnreadable checks the whole error of an unreadable plan: an
+// InfraError with wantMsg and the fixed Suggestion, that wraps wantCause.
+func assertWaveComputeUnreadable(t *testing.T, err, wantCause error, wantMsg string) {
+	t.Helper()
+	var infra *mcpserver.InfraError
+	if !errors.As(err, &infra) {
+		t.Fatalf("err is %T (%v), want *mcpserver.InfraError", err, err)
 	}
-	if !strings.Contains(infra.Msg, "wave-compute: read plan file") {
-		t.Errorf("Msg = %q, want the read plan file text", infra.Msg)
+	if infra.Msg != wantMsg {
+		t.Errorf("Msg = %q, want %q", infra.Msg, wantMsg)
 	}
-	if strings.Contains(infra.Msg, "abcdefghij") {
-		t.Errorf("Msg holds a token: %q", infra.Msg)
+	if want := "Pass a planPath that is a readable regular file of at most 8 MiB, then retry."; infra.Suggestion != want {
+		t.Errorf("Suggestion = %q, want %q", infra.Suggestion, want)
+	}
+	if !errors.Is(err, wantCause) {
+		t.Errorf("err = %v, want errors.Is %v", err, wantCause)
+	}
+}
+
+// A plan of exactly 8 MiB is read: the error is about its task fields, not
+// about the file.
+func TestExecActionWaveCompute_PlanFileAtLimit(t *testing.T) {
+	path := waveComputeWritePlan(t, planSourceSized(maxPlanFileBytes))
+	_, err := execActionWaveCompute(t.TempDir(), t.TempDir(), ExecuteStateIn{PlanPath: path})
+	var de *mcpserver.DomainError
+	if !errors.As(err, &de) {
+		t.Fatalf("err is %T (%v), want *mcpserver.DomainError", err, err)
+	}
+	if want := "wave-compute: plan task metadata invalid: Task 1: missing **Complexity:**; Task 1: missing **Risk:**"; de.Msg != want {
+		t.Errorf("Msg = %q, want %q", de.Msg, want)
 	}
 }
 
 func TestExecActionWaveCompute_PlanFileOverLimit(t *testing.T) {
 	path := waveComputeWritePlan(t, planSourceSized(maxPlanFileBytes+1))
 	_, err := execActionWaveCompute(t.TempDir(), t.TempDir(), ExecuteStateIn{PlanPath: path})
-	infra, ok := err.(*mcpserver.InfraError)
-	if !ok {
-		t.Fatalf("err is %T, want *mcpserver.InfraError", err)
-	}
-	if !strings.Contains(infra.Suggestion, "8 MiB") {
-		t.Errorf("Suggestion = %q, want it to name the limit", infra.Suggestion)
-	}
+	assertWaveComputeUnreadable(t, err, errPlanTooLarge,
+		fmt.Sprintf("wave-compute: read plan file %q: file is 8388609 bytes, over the 8 MiB limit (8388608 bytes)", path))
 }
 
-func TestExecActionWaveCompute_NoTasksInPlan(t *testing.T) {
-	path := waveComputeWritePlan(t, "# Just a heading, no ### Task sections\n")
-	_, err := execActionWaveCompute(t.TempDir(), t.TempDir(), ExecuteStateIn{PlanPath: path})
-	de, ok := err.(*mcpserver.DomainError)
-	if !ok {
-		t.Fatalf("err is %T, want *mcpserver.DomainError", err)
+// A file that is not a plan is refused with the whole PS1 or PS3 text, which
+// names the refused path.
+func TestExecActionWaveCompute_RefusesNonPlan(t *testing.T) {
+	const (
+		ps1 = " is a preplan topic file, not a plan. It does not lock all technical decisions."
+		ps3 = ` is not an implementation plan: it has no "### Task N: <title>" heading outside a code fence.`
+	)
+	cases := []struct {
+		name    string
+		rel     string // path of the file, relative to the main worktree
+		content string
+		wantMsg string // the text after the path
+		wantFix string // the text after the PS1 fix
+	}{
+		{"no task heading", "plan.md", "# Just a heading, no ### Task sections\n", ps3, planRefusalNoHand},
+		{"topic file in the preplan folder", filepath.Join(paths.DataDir, paths.PreplanSubdir, "idea.md"), independentTasksFixture, ps1, ""},
+		{"topic marker with task headings", "idea.md", preplanTopicMarker + " idea\n\n" + independentTasksFixture, ps1, ""},
 	}
-	if !strings.Contains(de.Msg, "is not an implementation plan") {
-		t.Errorf("Msg = %q, want the PS3 message", de.Msg)
-	}
-	if !strings.Contains(de.Suggestion, "/sdlc:plan") {
-		t.Errorf("Suggestion = %q, want it to name /sdlc:plan", de.Suggestion)
-	}
-	if strings.Contains(de.Msg+de.Suggestion, "Add at least one") {
-		t.Errorf("error text holds the old advice: %q %q", de.Msg, de.Suggestion)
-	}
-}
-
-func TestExecActionWaveCompute_TopicFile(t *testing.T) {
-	root := t.TempDir()
-	dir := filepath.Join(root, paths.DataDir, paths.PreplanSubdir)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, "idea.md")
-	if err := os.WriteFile(path, []byte(independentTasksFixture), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	_, err := execActionWaveCompute(root, root, ExecuteStateIn{PlanPath: path})
-	de, ok := err.(*mcpserver.DomainError)
-	if !ok {
-		t.Fatalf("err is %T, want *mcpserver.DomainError", err)
-	}
-	if !strings.Contains(de.Msg, "is a preplan topic file") {
-		t.Errorf("Msg = %q, want the PS1 message", de.Msg)
-	}
-	if !strings.Contains(de.Suggestion, "/sdlc:plan") {
-		t.Errorf("Suggestion = %q, want it to name /sdlc:plan", de.Suggestion)
-	}
-}
-
-func TestExecActionWaveCompute_TopicMarkerWithTaskHeadings(t *testing.T) {
-	path := waveComputeWritePlan(t, preplanTopicMarker+" idea\n\n"+independentTasksFixture)
-	_, err := execActionWaveCompute(t.TempDir(), t.TempDir(), ExecuteStateIn{PlanPath: path})
-	de, ok := err.(*mcpserver.DomainError)
-	if !ok {
-		t.Fatalf("err is %T, want *mcpserver.DomainError", err)
-	}
-	if !strings.Contains(de.Msg, "is a preplan topic file") {
-		t.Errorf("Msg = %q, want the PS1 message", de.Msg)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			path := filepath.Join(root, tc.rel)
+			writeFile(t, path, tc.content)
+			_, err := execActionWaveCompute(root, root, ExecuteStateIn{PlanPath: path})
+			assertPlanRefusal(t, err, path+tc.wantMsg, planRefusalFix(path)+tc.wantFix)
+		})
 	}
 }
 

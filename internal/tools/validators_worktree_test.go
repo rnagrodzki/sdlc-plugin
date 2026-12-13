@@ -207,6 +207,36 @@ func TestValidate_PlanSourceActiveRoot(t *testing.T) {
 		t.Errorf("a file in the main preplan folder must give PS1:\n%s", text)
 	}
 
+	// The whole rendered finding of each refusal and of the warning.
+	fix := func(path string) string {
+		return `Run /sdlc:plan "` + path + `" first. Then give the plan file that plan writes to /sdlc:ship --plan or /sdlc:execute.`
+	}
+	notes := filepath.Join(linkedDir, "notes.md")
+	writeFile(t, notes, "# Notes\n\nno task heading\n")
+	absent := filepath.Join(linkedDir, "absent.md")
+	for _, row := range []struct {
+		file, id, severity, message, fix string
+	}{
+		{topic, "PS1", "error", topic + " is a preplan topic file, not a plan. It does not lock all technical decisions.", fix(topic)},
+		{absent, "PS2", "warning", "Cannot read " + absent + ": no such file or directory. The plan check did not run on its content.", "Check the path of the plan file."},
+		{notes, "PS3", "error", notes + ` is not an implementation plan: it has no "### Task N: <title>" heading outside a code fence.`, fix(notes) + " Do not add task headings by hand."},
+	} {
+		t.Run(row.id, func(t *testing.T) {
+			res, text := callRegisteredValidate(t, map[string]any{"action": "plan_source", "file": row.file})
+			if res.IsError {
+				t.Fatalf("plan_source returned an error:\n%s", text)
+			}
+			for _, line := range []string{"id: " + row.id, "severity: " + row.severity, "message: " + row.message, "path: " + row.file, "fix: " + row.fix} {
+				if !strings.Contains(text, "- "+line+"\n") {
+					t.Errorf("rendered finding lacks %q:\n%s", line, text)
+				}
+			}
+			if strings.Contains(text, "findings[1]") {
+				t.Errorf("want exactly one finding:\n%s", text)
+			}
+		})
+	}
+
 	t.Chdir(filepath.Join(mainDir, ".git"))
 	res, text = callRegisteredValidate(t, map[string]any{"action": "plan_source", "file": "plan.md"})
 	if !res.IsError || !strings.Contains(text, "resolve active worktree for plan_source") {
