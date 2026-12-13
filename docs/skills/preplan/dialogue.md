@@ -172,8 +172,10 @@ succeeds, the skill shows the end card and asks you to choose:
   `/sdlc:preplan <topic>` in the same session. This file stays `ready for plan`,
   unless the topic name matches this file; the new run then sets it to
   `in progress`. If you cancel at the topic question, the skill ends, and
-  this file stays `ready for plan`.
-- **Stop:** the skill ends. The status stays `ready for plan`.
+  this file stays `ready for plan`. The skill prints the next step: run
+  `/sdlc:plan` with this file.
+- **Stop:** the skill ends. The status stays `ready for plan`. The skill prints
+  the next step: run `/sdlc:plan` with this file.
 - **Check against OpenSpec:** offered only when `openspec/config.yaml`
   exists. The skill runs `/sdlc:verify-requirements --topic <topic>` and
   prints its report. The check changes no file. Then the skill asks you to
