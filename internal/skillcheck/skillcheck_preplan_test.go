@@ -282,7 +282,7 @@ func TestPreplanSkillNextStepMessage(t *testing.T) {
 		"- **Stop** — prints the next step for this file, then ends this skill.",
 
 		// The two route rows.
-		"with a cancel option. Then print the **Next-step message** | `Skill(sdlc:preplan, \"<topic>\")`. Cancel: end |",
+		"with a cancel option. Then print the **Next-step message** | `Skill(sdlc:preplan, \"<topic>\")`. Cancel: print the **Next-step message**, then end |",
 		"| Stop | any | print the **Next-step message** | end. Status stays `ready for plan` |",
 
 		// The three exit rows.

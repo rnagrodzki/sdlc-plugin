@@ -594,3 +594,26 @@ func TestPlanSource_ActionWiring(t *testing.T) {
 		t.Errorf("unknown action error must list plan_source: %v", err)
 	}
 }
+
+// TestActiveRootOrInfraErr_MasksAndCutsCause covers the generic worktree error
+// that every fail-loud action shares: the cause is masked first, then cut.
+func TestActiveRootOrInfraErr_MasksAndCutsCause(t *testing.T) {
+	cause := "Bearer abcdefghijklmnop " + strings.Repeat("a", planSourceTextCap)
+	failCause := func() (string, error) { return "", errors.New(cause) }
+	_, err := activeRootOrInfraErr(failCause, "plan_gates", "run inside the worktree")
+	var ie *mcpserver.InfraError
+	if !errors.As(err, &ie) {
+		t.Fatalf("err = %v (%T), want InfraError", err, err)
+	}
+	masked := "Bearer [REDACTED] "
+	wantMsg := "resolve active worktree for plan_gates: " + masked + strings.Repeat("a", planSourceTextCap-len(masked)) + "…"
+	if ie.Msg != wantMsg {
+		t.Errorf("Msg = %q, want %q", ie.Msg, wantMsg)
+	}
+	if ie.Suggestion != "run inside the worktree" {
+		t.Errorf("Suggestion = %q, want the caller suggestion", ie.Suggestion)
+	}
+	if ie.Cause == nil || ie.Cause.Error() != cause {
+		t.Errorf("Cause = %v, want the unmasked original", ie.Cause)
+	}
+}
