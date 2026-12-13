@@ -23,7 +23,7 @@ Runs the fastest quality tier without stopping for confirmation.
 | Flag | Description | Default |
 |------|-------------|---------|
 | `<plan-file-path>` | Path to the plan file. Required unless you resume. | none |
-| `--plan <path>` | Another way to give the plan file path. | none |
+| `--plan <path>` | Another way to give the plan file path. The file must be an implementation plan: the skill stops on a preplan topic file and on a file with no task headings. | none |
 | `--quality <level>` | Quality tier: `full`, `balanced`, or `minimal`. See [Quality tiers](#quality-tiers). | A prompt. When `executePrefs.quality` is set, that value fixes the tier and no prompt shows. See [Configuration](#configuration). |
 | `--resume` | Resume from the saved progress after an interruption. | off |
 | `--rebase <mode>` | Rebase onto the base branch before the run: `auto`, `skip`, or `prompt`. `auto` rebases when the branch is behind and continues on the current base after a conflict. `prompt` asks first. | `skip` |
