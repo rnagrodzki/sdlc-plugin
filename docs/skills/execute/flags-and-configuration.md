@@ -97,6 +97,7 @@ state: the skill runs the list in the session and keeps no record.
 | Exit | The list runs | Next |
 |---|---|---|
 | a config error in `[instructions]` at Step 0 | no | the error and its fix. No wave runs and no state is written. Correct the file, then run the skill again. |
+| the plan file is a topic file or has no task heading (Step 0 check, or `wave-compute` or `init` refusal) | no | the error and its fix. No branch, no rebase and no new state is written. Run `/sdlc:plan`, then run the skill again with the plan file. |
 | a wave `cancel` | no | the state stays resumable |
 | a failed or partial run | no | the state stays resumable, and the instructions stay pending |
 | all tasks completed | yes, before cleanup | cleanup, then the summary line |

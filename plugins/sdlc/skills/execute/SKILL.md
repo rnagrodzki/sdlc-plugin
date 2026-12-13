@@ -70,6 +70,17 @@ STOP here. Do NOT use AskUserQuestion to request a path interactively, and do NO
 
 **Parse `--branch <name>`:** internal flag set by ship in pipeline mode — capture as `EXECUTE_NEW_BRANCH` and skip Workspace auto-detection below entirely (the caller's branch/cwd are trusted as authoritative). Standalone invocations never pass this.
 
+**Plan-source check (layer 1):** Only when `EXPLICIT_PLAN_FILE` is set, also together with `--resume`. Call `validate({ action: "plan_source", file: "<EXPLICIT_PLAN_FILE>" })` before the Workspace step and the Pre-execution rebase. EXECUTE_AUTO does not skip it. A path from the saved state gets no check here.
+
+| Result | Action |
+|---|---|
+| finding `PS1` or `PS3` | print its `message` and its `fix`, then stop. Ask no question. No flag continues with this file |
+| finding `PS2` | print its `message`, then continue |
+| no finding | print nothing, then continue |
+| tool error | print the error and its suggestion, then stop |
+
+On a stop, when EXECUTE_SHIP_DISPATCHED is false, also print once: `Run card: not shown, the run did not start.`
+
 **Workspace auto-detection (no flag):** After plan validation, derive the workspace — it is not user-selectable. The only prompt here is the branch-name confirmation in the `branch` outcome below, and only when EXECUTE_AUTO is false.
 
 **Base branch (`<base>`):** Read `<main-worktree>/.sdlc-v2/config.toml`'s `[git] baseBranch` (the same file Step 1's guardrail loading reads; this key is not one of the four values `resolve-config` owns). Absent file or key, or an empty value → the default branch (`git symbolic-ref refs/remotes/origin/HEAD`, fallback `main`). Resolve `<base>` even when `--branch` was passed — Pre-execution rebase uses it.
@@ -475,6 +486,8 @@ A `--resume` run turns the running record into failed, runs the rest of the list
 | Exit route | List runs | State write | Next instruction |
 |---|---|---|---|
 | resolve error (Step 0) | no | none | print the error and its suggestion, stop. The user fixes the config. |
+| plan-source stop (Step 0): `PS1`, `PS3` or a tool error of `validate` | no | none. No branch and no rebase. On `--resume`, the existing state stays resumable | print the texts of the Plan-source check, stop. The user runs `/sdlc:plan`, or fixes the cause that a tool error names. Started by ship: the stop is a failed step of ship |
+| plan refused by `wave-compute` (Step 2) or `init` (`## Wave loop`) | no | none on a new run. On `--resume`, the existing state stays | print the error and its suggestion, stop. On a new run with EXECUTE_SHIP_DISPATCHED false, also print `Run card: not shown, the run did not start.` On `--resume`, print no card line: the resume line is already in the chat. Started by ship: print no card line, because ship shows the card. The user runs `/sdlc:plan` |
 | wave `cancel` (`## Wave loop` stage 1: the high-risk gate or the pre-wave guardrail; stage 6: the post-wave guardrail) | no | existing, state stays resumable | end card, then the "Execution state preserved at ..." line |
 | failed or partial run (Step 6) | no | existing. Records stay pending. | end card, then the "Execution state preserved at ..." line |
 | plan hash mismatch (`## Wave loop` stage 1) | no | existing, no `cleanup` | end card, then `reason` and `next` of the response |

@@ -498,3 +498,37 @@ func TestExecuteSkillRunCardRule(t *testing.T) {
 		}
 	}
 }
+
+// TestExecuteSkillPlanSourceCheck pins the plan-source check of the execute
+// skill. The skill must call validate with the plan_source action, and the
+// call must come after the --plan parse line and before the Workspace step.
+// The exit table holds the two new rows, and the pre-existing "resolve error
+// (Step 0)" row stays once.
+func TestExecuteSkillPlanSourceCheck(t *testing.T) {
+	const label = "skills/execute/SKILL.md"
+	flagParityAssertToolsResolve(t, "execute", "validate:plan_source")
+
+	skill := executeSkillsReadFile(t, filepath.Join(executeSkillsRepoRoot(t), "skills", "execute", "SKILL.md"))
+
+	executeSkillsHeadingOrder(t, label, skill, []string{
+		"**Parse `--plan <path>` / positional argument:**",
+		"**Plan-source check (layer 1):**",
+		"**Workspace auto-detection (no flag):**",
+	})
+
+	for _, want := range []string{
+		`validate({ action: "plan_source", file: "<EXPLICIT_PLAN_FILE>" })`,
+		"Only when `EXPLICIT_PLAN_FILE` is set, also together with `--resume`.",
+		"EXECUTE_AUTO does not skip it. A path from the saved state gets no check here.",
+		"| finding `PS1` or `PS3` | print its `message` and its `fix`, then stop. Ask no question. No flag continues with this file |",
+		"| finding `PS2` | print its `message`, then continue |",
+		"| no finding | print nothing, then continue |",
+		"| tool error | print the error and its suggestion, then stop |",
+		"On a stop, when EXECUTE_SHIP_DISPATCHED is false, also print once: `Run card: not shown, the run did not start.`",
+		"| plan-source stop (Step 0): `PS1`, `PS3` or a tool error of `validate` | no | none. No branch and no rebase.",
+		"| plan refused by `wave-compute` (Step 2) or `init` (`## Wave loop`) | no | none on a new run.",
+		"| resolve error (Step 0) | no |",
+	} {
+		hardenSkillsAssertOnce(t, label, skill, want)
+	}
+}
