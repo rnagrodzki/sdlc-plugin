@@ -363,7 +363,47 @@ func TestShipSkillsStepActionCrossCheck(t *testing.T) {
 // commit-check, because begin-step in the same section satisfies it.
 func TestShipSkillActionsAreRegistered(t *testing.T) {
 	flagParityAssertToolsResolve(t, "ship", "ship_state:commit-check",
-		"ship_state:instructions-next", "ship_state:instruction-record")
+		"ship_state:instructions-next", "ship_state:instruction-record",
+		"validate:plan_source")
+}
+
+// TestShipSkillPlanSourceCheckOrder pins item 1a of the ship skill. The
+// entry modes of item 1 come first, so --resume, --gc and --init-config never
+// reach the check. The check comes before the state read of item 2 and the
+// branch setup of item 3. The exit table holds the stop row, and the
+// pre-existing "config error at prepare" row stays once.
+func TestShipSkillPlanSourceCheckOrder(t *testing.T) {
+	root := shipSkillsRepoRoot(t)
+	content := shipSkillsReadFile(t, root, "skills/ship/SKILL.md")
+
+	prev := -1
+	for _, heading := range []string{
+		"**1. Entry modes.**",
+		"**1a. Plan-source check (layer 1).**",
+		"**2. Load State (mandatory)",
+		"**3. Pre-`ship_prepare` branch setup.**",
+	} {
+		hardenSkillsAssertOnce(t, "skills/ship/SKILL.md", content, heading)
+		idx := strings.Index(content, heading)
+		if idx <= prev {
+			t.Errorf("skills/ship/SKILL.md: %q is not after the previous item", heading)
+		}
+		prev = idx
+	}
+
+	for _, pin := range []string{
+		`validate({ action: "plan_source", file: "<path>" })`,
+		"Only when `--plan <path>` is present.",
+		"`--auto`, `--dry-run` and `--steps` without `execute` do not skip this item.",
+		"| finding `PS1` or `PS3` | print its `message`, its `fix` and `Run card: not shown, the run did not start.`, then stop. Ask no question. No flag continues with this file |",
+		"| finding `PS2` | print its `message`, then go to item 2 |",
+		"| no finding | print nothing, then go to item 2 |",
+		"| plan-source stop: `PS1`, `PS3` or a tool error of `validate` | none (no state).",
+		"| config error at prepare | none (no state) |",
+		"The plan-source row is the exception: no card is in the chat, so item 1a prints its \"not shown\" line.",
+	} {
+		hardenSkillsAssertOnce(t, "skills/ship/SKILL.md", content, pin)
+	}
 }
 
 // shipSkillsDispatchRe matches a line of ship/SKILL.md that dispatches a

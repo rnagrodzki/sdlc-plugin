@@ -38,6 +38,15 @@ here.
 
 **1. Entry modes.** If `$ARGUMENTS` has `--init-config`, `--gc`, or `--resume`, read [`entry-modes.md`](entry-modes.md) and follow that handler, then stop (or continue from its resume point). Otherwise parse `--auto`, `--steps <csv>` (a set of step names, the order does not matter), `--quick`, `--quality`, `--bump`, `--draft`, `--dry-run`, `--plan <path>`, `--openspec-change <name>`, `--ttl-days <N>`.
 
+**1a. Plan-source check (layer 1).** Only when `--plan <path>` is present. Call `validate({ action: "plan_source", file: "<path>" })` before item 2. This item makes no branch and writes no state. An unfinished run of this branch stays as it is. `--auto`, `--dry-run` and `--steps` without `execute` do not skip this item.
+
+| Result | Action |
+|---|---|
+| finding `PS1` or `PS3` | print its `message`, its `fix` and `Run card: not shown, the run did not start.`, then stop. Ask no question. No flag continues with this file |
+| finding `PS2` | print its `message`, then go to item 2 |
+| no finding | print nothing, then go to item 2 |
+| tool error | print the error, its suggestion and `Run card: not shown, the run did not start.`, then stop |
+
 **2. Load State (mandatory) — implicit resume check.** Call `ship_state({action:"read"})` before any other `ship_state`/`ship_prepare` action, even without `--resume` — a stale in-flight run can exist from a prior session. Use the returned structured data for all downstream resume/fresh-run decisions; do NOT read `.sdlc-v2/` ship-state JSON files directly to determine resume status. If the response carries `resumeBriefing` **and** `--resume` was explicitly passed (or `--auto` was not), follow [`entry-modes.md`](entry-modes.md)'s `--resume` handler now (render `resumeBriefing.display` verbatim, resume from `resumeBriefing.next`) — do not call `ship_prepare`. If `--auto` was passed **without** `--resume`, do not auto-follow `resumeBriefing`, and do not start fresh silently either: `ship_prepare` (step 4) deletes that resumable file as a side effect of writing new state (`state.Write`'s same-branch prune-on-write), and it cannot be recovered. Render `resumeBriefing.display` verbatim, then ask with `AskUserQuestion` — the one prompt `--auto` does not skip:
 
 > A ship run on this branch is still in flight (last step: {lastStep}, {lastStepStatus}).
@@ -166,6 +175,7 @@ If t3ThreadId is not in context, read it again: ship_state({action:"read"}) retu
      | step failure | `fail` sweeps: a pending record becomes `not run` (`step failed or stopped`), a running record becomes `failed` (`result not recorded, not run again`) | Error Recovery table |
      | user stop or stall of a worker | the step's own `TaskStop` rule when it has one. Otherwise: `TaskStop` once when the Agent call returned a task ID. With no task ID (none returned, or a compaction lost it), or a `TaskStop` ownership/authorization error (ship nested): no retry, record `ship_state({action:"decide", step:"<step>", detail:{text:"<step> worker possibly still running: <worker> <task id, or no task ID>"}})`. A background `sleep` of a poll step follows the wait-worker cleanup table in Decisions & gates instead. Then `fail`, which sweeps | Error Recovery table |
      | config error at prepare | none (no state) | print the errors, stop (item 4) |
+     | plan-source stop: `PS1`, `PS3` or a tool error of `validate` | none (no state). An unfinished run of this branch stays as it is | print the texts of item 1a, stop. The user runs `/sdlc:plan`, or fixes the cause that a tool error names |
      | `--dry-run` | records seeded, none run | show the table, stop (item 4) |
      | a step fails after a commit push | `fail` sweeps | Error Recovery table. Ship does not undo the push. The pr step pushes again with a lease |
      | record call error | none (warning) | continue the loop |
@@ -173,7 +183,7 @@ If t3ThreadId is not in context, read it again: ship_state({action:"read"}) retu
      | interrupt during the commit-fixes list | the record stays running | resume: received-review is completed, so the resume runs the commit-fixes loop. The next call marks the running record failed and runs the rest |
      | success | done, failed or not run | item 10 summary |
 
-     Every row above that ends the run applies the run card rule (end card): the success row after the item 10 summary (item 10a), every other row before its stop message.
+     Every row above that ends the run applies the run card rule (end card): the success row after the item 10 summary (item 10a), every other row before its stop message. The plan-source row is the exception: no card is in the chat, so item 1a prints its "not shown" line.
 
 **8. Between review's complete-step and the next configured main-loop step's begin-step** (`verify-openspec`, `archive-openspec`, `harden`, or `pr` — whichever is first in `flags.steps`), sequence by hand — none of received-review, commit-fixes, or rebase belongs to the loop above. When `review` is in `flags.steps`, received-review has a seeded `steps[]` entry with a `condition` key; commit-fixes and rebase have no entry. In order:
 

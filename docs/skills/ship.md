@@ -55,11 +55,11 @@ At the end, ship prints the step table, the decisions log and the deferred findi
 
 | Fact | Value |
 |---|---|
-| Starts | With `/sdlc:ship`. With `--plan <path>` the run starts at execute. Without it the run starts at commit. A config error in `[instructions]` stops the run before the first step. |
+| Starts | With `/sdlc:ship`. With `--plan <path>` the run starts at execute. Ship stops first when that file is not an implementation plan: a preplan topic file, or a file with no task heading. Run `/sdlc:plan` to make a plan (see [Plan file check](ship/pipeline-steps.md#plan-file-check-at-the-start-of-a-run)). Without it the run starts at commit. A config error in `[instructions]` stops the run before the first step. |
 | Ends | After the learnings-commit step and the `ship` instruction list. Ship writes the run report, cleans up the run state and prints the summary. |
 | Asks the user | Between steps, unless `--auto` is set. With `--auto`, three cases still ask: resume or replace a run in flight on the branch, file a GitHub issue for an execute-step draft, and a critical question of an instruction whose `criticalQuestions` flag is `true`. |
 | Resume | `/sdlc:ship --resume` continues from the saved progress of the run. A resumed run first runs the open instructions of the completed steps. |
-| Run card | In every client: a card in a client that supports MCP Apps, a text block in other clients. A start card, a card at each step after the first step, and an end card. No card for `--dry-run`, `--gc`, `--init-config`, `--resume`, or a stop before the confirmation ends. `--resume` prints `Run card: not shown on a resumed run.` and `--dry-run` prints `Run card: not shown in a dry run.` The run panel opens in a T3 Code thread only, when `ship_prepare` returns `t3ThreadId`. |
+| Run card | In every client: a card in a client that supports MCP Apps, a text block in other clients. A start card, a card at each step after the first step, and an end card. No card for `--dry-run`, `--gc`, `--init-config`, `--resume`, or a stop before the confirmation ends. A stop of the plan file check prints "Run card: not shown, the run did not start." `--resume` prints `Run card: not shown on a resumed run.` and `--dry-run` prints `Run card: not shown in a dry run.` The run panel opens in a T3 Code thread only, when `ship_prepare` returns `t3ThreadId`. |
 
 ## More examples
 
