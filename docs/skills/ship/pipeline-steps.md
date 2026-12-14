@@ -8,7 +8,11 @@ Read this page when a step of `/sdlc:ship` skips, fails or asks a question, and 
 /sdlc:ship --dry-run
 ```
 
-Prints the pipeline table (steps, arguments, pauses) and stops. Nothing runs, so you see which steps your configuration turns on.
+Prints the pipeline table (steps, arguments, pauses) and stops. Nothing runs, so you see which steps your configuration turns on. It also prints one line that names the four points of the [item commit](#log-step-learnings-commit):
+
+```text
+Item commit: 4 points (before a due rebase, before the pull request, before the run report when the step list has no pr, after closed follow-ups). Not called in a dry run.
+```
 
 ## Default pipeline steps
 
@@ -119,9 +123,13 @@ the step.
 
 ### Log step (`learnings-commit`)
 
-Writes one failure log entry for the run and commits the item files. It runs
-directly before `pr`. The item commit never blocks the run: an error is
-recorded as a decision, and the next point commits the files.
+Writes one failure log entry for the run. It runs directly before `pr`. The
+step is in the default list, and you can remove it from the list.
+
+The item commit is a separate action. It commits the item files of
+`.sdlc-v2/items/` and nothing else. It asks no question, also without
+`--auto`. It never blocks the run: an error is recorded as a decision, and
+the next point commits the files.
 
 The item commit runs at four points, also when `learnings-commit` is not in
 the step list:
@@ -131,7 +139,7 @@ the step list:
 | 1 | before a rebase that is due, after the commit of the review fixes |
 | 2 | before the `pr` step |
 | 3 | before the run report, when the step list has no `pr` |
-| 4 | after the follow-up triage closed at least one item. This commit is pushed |
+| 4 | after the follow-up triage closed at least one item. Ship also pushes the branch here, best effort |
 
 A failure can happen after the pull request is open. Where you see its item
 file then depends on the fix commit:
@@ -323,6 +331,11 @@ instead.
 Polls CI after the PR is created and analyzes or fixes failures. See
 [/sdlc:verify-pipeline](../verify-pipeline.md).
 
+When the agent applied a fix, ship stages the changes and runs
+[/sdlc:commit](../commit.md) with `--auto --no-instructions`. The item files
+get their own commit in the same run. Ship does not push: it pauses, and you
+push the branch.
+
 #### Waits between polls
 
 When a poll is still pending, ship records a wait on the step with
@@ -374,6 +387,16 @@ Copilot overview header. An open or missed issue is an item of the "open" or
 A poll that ends in `error` follows the same `ext.retryable` rule as the CI
 poll. A pending poll waits as the CI poll does (see
 [Waits between polls](#waits-between-polls)).
+
+#### After an actionable review
+
+1. Ship runs [/sdlc:received-review](../received-review.md) on the pull request.
+2. When that run changed files, ship stages them and runs
+   [/sdlc:commit](../commit.md) with `--auto --no-instructions`. The item
+   files get their own commit in the same run.
+3. Ship does not push. It pauses, and you push the branch.
+
+#### The overview value
 
 The approved-clean and actionable results also carry `ext.overview`:
 `approval-recommended`, `changes-recommended`, `needs-closer-look`, or empty
@@ -476,7 +499,8 @@ not run its own list. The full rules are on
   commit-fixes list runs after commit-fixes. When commit-fixes does not run,
   each commit-fixes instruction gets `not run` with the outcome
   `step did not run`.
-- The harden commits and the verify-pipeline fix commit do not push.
+- The harden commits and the fix commits of verify-pipeline and
+  await-remote-review do not push.
 - A failed instruction never fails the step or the run.
 
 Push table:

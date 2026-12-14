@@ -372,12 +372,9 @@ type dashboardItemList struct {
 // be read come with it.
 func dashboardLearnings(root string, now time.Time) ([]DashboardLearning, error) {
 	list := dashboardItems(root)
-	rows := slices.Clone(list.learnings)
-	inHead, err := dashboardItemsHead(root, now, len(rows), list.warnings)
-	for i := range rows {
-		rows[i].InGit = dashboardRowInGit(rows[i].ID, rows[i].RepeatIDs, inHead)
-	}
-	return rows, err
+	return dashboardItemRows(root, now, list.learnings, list.warnings, func(row *DashboardLearning, inHead map[string]bool) {
+		row.InGit = dashboardRowInGit(row.ID, row.RepeatIDs, inHead)
+	})
 }
 
 // dashboardOpenDeferred returns one row for each deferred item of root, high
@@ -388,10 +385,19 @@ func dashboardLearnings(root string, now time.Time) ([]DashboardLearning, error)
 // be read come with it.
 func dashboardOpenDeferred(root string, now time.Time) ([]DashboardDeferred, error) {
 	list := dashboardItems(root)
-	rows := slices.Clone(list.deferred)
-	inHead, err := dashboardItemsHead(root, now, len(rows), list.warnings)
+	return dashboardItemRows(root, now, list.deferred, list.warnings, func(row *DashboardDeferred, inHead map[string]bool) {
+		row.InGit = dashboardRowInGit(row.ID, row.RepeatIDs, inHead)
+	})
+}
+
+// dashboardItemRows returns a copy of the cached rows. setInGit sets InGit of
+// one row from the item file names in the last commit. The error is nil or a
+// dashboardItemWarnings.
+func dashboardItemRows[T any](root string, now time.Time, cached []T, warnings dashboardItemWarnings, setInGit func(row *T, inHead map[string]bool)) ([]T, error) {
+	rows := slices.Clone(cached)
+	inHead, err := dashboardItemsHead(root, now, len(rows), warnings)
 	for i := range rows {
-		rows[i].InGit = dashboardRowInGit(rows[i].ID, rows[i].RepeatIDs, inHead)
+		setInGit(&rows[i], inHead)
 	}
 	return rows, err
 }
@@ -439,16 +445,16 @@ func dashboardItemFiles(root string) ([]string, error) {
 }
 
 // dashboardBuildItems reads the item files of root one time for both kinds and
-// returns their rows. The error is the error of items.List, or
+// returns their rows. The error is the error of items.Scan, or
 // errDashboardItemUnread when one file could not be read; the list then holds
 // the other files.
 func dashboardBuildItems(root string) (dashboardItemList, error) {
-	groups, warnings, err := items.List(root, "")
+	scan, err := items.Scan(root, "")
 	if err != nil {
 		return dashboardItemList{}, err
 	}
-	list := dashboardItemList{warnings: warnings}
-	for _, g := range groups {
+	list := dashboardItemList{warnings: scan.Warnings}
+	for _, g := range scan.Groups {
 		if g.Root.Kind == items.KindLearning {
 			list.learnings = append(list.learnings, dashboardLearningRow(g))
 		} else {
@@ -464,10 +470,8 @@ func dashboardBuildItems(root string) (dashboardItemList, error) {
 		}
 		return a.Created < b.Created
 	})
-	for _, w := range warnings {
-		if strings.HasPrefix(w, items.ErrRead.Error()) {
-			return list, errDashboardItemUnread
-		}
+	if slices.ContainsFunc(scan.Skipped, func(s items.Skipped) bool { return s.Unread }) {
+		return list, errDashboardItemUnread
 	}
 	return list, nil
 }

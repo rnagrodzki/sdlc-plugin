@@ -321,7 +321,8 @@ func DeferredIssueTitle(item DeferredIssue) string {
 
 // FormatDeferredSummary produces a markdown summary of open deferred issues
 // grouped by priority, suitable for display in the ship pipeline summary.
-// Each issue shows its DeferredIssueTitle.
+// Each issue shows its DeferredIssueTitle. The title and the source come from an
+// item file that any contributor can write, so each one is in a code span.
 func FormatDeferredSummary(issues []DeferredIssue) string {
 	open := OpenDeferred(issues)
 	if len(open) == 0 {
@@ -339,9 +340,32 @@ func FormatDeferredSummary(issues []DeferredIssue) string {
 		sort.Slice(items, func(i, j int) bool { return items[i].Created < items[j].Created })
 		fmt.Fprintf(&sb, "**%s:**\n", cases.Title(language.English).String(prio))
 		for _, item := range items {
-			fmt.Fprintf(&sb, "- [%s] %s (source: %s)\n", item.ID, DeferredIssueTitle(item), item.Source)
+			fmt.Fprintf(&sb, "- [%s] %s (source: %s)\n", item.ID, codeSpan(DeferredIssueTitle(item)), codeSpan(item.Source))
 		}
 		sb.WriteString("\n")
 	}
 	return sb.String()
+}
+
+// codeSpan returns the one-line text s as a markdown code span, and "(none)" for
+// an empty s. The backtick run of the span is longer than each run in s, so s
+// cannot close the span.
+func codeSpan(s string) string {
+	if s == "" {
+		return "(none)"
+	}
+	longest, run := 0, 0
+	for _, r := range s {
+		if r != '`' {
+			run = 0
+			continue
+		}
+		run++
+		longest = max(longest, run)
+	}
+	fence := strings.Repeat("`", longest+1)
+	if longest > 0 {
+		s = " " + s + " " // markdown removes one space on each side
+	}
+	return fence + s + fence
 }

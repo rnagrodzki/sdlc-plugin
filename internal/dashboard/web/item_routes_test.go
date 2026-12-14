@@ -194,11 +194,14 @@ func TestHandler_ItemRouteErrors(t *testing.T) {
 		{"get 500", itemErr(tools.ItemCodeWriteFailed, 500), "GET", itemGetURL("/repo/a", itemTestID), "", 500, tools.ItemCodeWriteFailed},
 		{"get plain error", errors.New("disk on fire"), "GET", itemGetURL("/repo/a", itemTestID), "", 500, tools.ItemCodeWriteFailed},
 		{"get domain error", &mcpserver.DomainError{Msg: "domain", Suggestion: "fix it"}, "GET", itemGetURL("/repo/a", itemTestID), "", 400, codeBadRequest},
+		{"get domain error with no suggestion", &mcpserver.DomainError{Msg: "domain"}, "GET", itemGetURL("/repo/a", itemTestID), "", 400, codeBadRequest},
 		{"save 400", itemErr(tools.ItemCodeInvalid, 400), "POST", "/api/item-save", saveBody, 400, tools.ItemCodeInvalid},
 		{"save 404", itemErr(tools.ItemCodeGone, 404), "POST", "/api/item-save", saveBody, 404, tools.ItemCodeGone},
 		{"save 409", itemErr(tools.ItemCodeChanged, 409), "POST", "/api/item-save", saveBody, 409, tools.ItemCodeChanged},
 		{"save 500", itemErr(tools.ItemCodeWriteFailed, 500), "POST", "/api/item-save", saveBody, 500, tools.ItemCodeWriteFailed},
 		{"save plain error", errors.New("disk on fire"), "POST", "/api/item-save", saveBody, 500, tools.ItemCodeWriteFailed},
+		{"save domain error", &mcpserver.DomainError{Msg: "domain", Suggestion: "fix it"}, "POST", "/api/item-save", saveBody, 400, codeBadRequest},
+		{"delete domain error", &mcpserver.DomainError{Msg: "domain"}, "POST", "/api/item-delete", deleteBody, 400, codeBadRequest},
 		{"delete 400", itemErr(tools.ItemCodeInvalid, 400), "POST", "/api/item-delete", deleteBody, 400, tools.ItemCodeInvalid},
 		{"delete 500", itemErr(tools.ItemCodeWriteFailed, 500), "POST", "/api/item-delete", deleteBody, 500, tools.ItemCodeWriteFailed},
 	}
@@ -216,6 +219,16 @@ func TestHandler_ItemRouteErrors(t *testing.T) {
 			var ie *tools.ItemError
 			if errors.As(tc.err, &ie) && (got.Error.Message != ie.Message || got.Error.Suggestion != ie.Suggestion) {
 				t.Errorf("error = %+v; want the message and suggestion of the ItemError", got.Error)
+			}
+			var de *mcpserver.DomainError
+			if errors.As(tc.err, &de) {
+				suggestion := de.Suggestion
+				if suggestion == "" {
+					suggestion = suggestBadRequest
+				}
+				if got.Error.Message != de.Msg || got.Error.Suggestion != suggestion {
+					t.Errorf("error = %+v; want the message %q and the suggestion %q", got.Error, de.Msg, suggestion)
+				}
 			}
 			if tc.status == 500 && !strings.Contains(logged.String(), "sdlc dashboard: ") {
 				t.Errorf("server log = %q; want the 500 error written to it", logged.String())

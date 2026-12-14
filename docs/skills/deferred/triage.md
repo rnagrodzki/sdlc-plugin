@@ -16,7 +16,7 @@ Triage starts with `/sdlc:deferred` and no flag. The [overview](../deferred.md#e
 
 `Resolve without filing` asks nothing after question 2. Your pick is the decision. It deletes the files of each picked item.
 
-Triage always asks. It has no auto mode. At the end, the skill prints one line with three counts: items filed, items resolved without filing, and items still open. It also prints that the next commit includes the delete.
+Triage always asks. It has no auto mode. At the end, the skill prints one line with three counts: items filed, items resolved without filing, and items still open. When it filed or resolved at least one item, it also prints that the next commit includes the delete.
 
 ### How a run ends
 
@@ -27,7 +27,7 @@ Triage always asks. It has no auto mode. At the end, the skill prints one line w
 | `--resolve <key>`, two matches | Nothing is deleted. | The error of the tool with both item ids. Run `--resolve` again with one item id. |
 | `--resolve`, an unknown key or a tool error | Nothing is deleted. | The error and its suggestion. Run `--list` to see the open items. |
 | Triage, `Skip` | Nothing changed. | Nothing more. |
-| Triage, done or stopped | Each handled item has no file. The other items stay open. | The line with three counts and the commit hint. |
+| Triage, done or stopped | Each handled item has no file. The other items stay open. | The line with three counts. The commit hint too, when at least one item was filed or resolved. |
 | Triage, interrupted | Each closed item has no file. | A new run lists the open items only. |
 
 When the skill fails after it filed an issue, the item stays open. The skill prints the issue link and the resolve command. When a later item fails, the skill prints the error, counts that item as open and goes on with the next item. A group whose repeats are deleted but whose root item is open shows again in the list. A second resolve deletes the root item.
@@ -95,12 +95,15 @@ An item with the source `harden-pending` holds rule edits that `/sdlc:harden --a
 
 ## The same triage in `/sdlc:ship`
 
-The last step of `/sdlc:ship` runs this triage on the items that are still open when a run ends. Two things differ:
+The last step of `/sdlc:ship` runs this triage on the items that are still open when a run ends. Three things differ:
 
 | | `/sdlc:deferred` | `/sdlc:ship` |
 |---|---|---|
 | No item is open | Prints `No deferred items open.` and stops. | Prints nothing and continues. |
+| After at least one closed item | Prints the commit hint. The next commit includes the delete. | Commits the deleted files at once with no question, and pushes the branch. |
 | The questions | Always asked. | Skipped in the automatic mode of ship. Ship still prints the open items, and they wait for `/sdlc:deferred`. |
+
+An item with [pending rule edits](#pending-rule-edits) gets the same answer in both: the `/sdlc:harden` command, and no issue.
 
 ## For contributors
 

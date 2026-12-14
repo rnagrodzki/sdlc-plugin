@@ -331,8 +331,8 @@ Only when **both** calls fail: name the finding as UNACCOUNTED in the Step 12 le
 Never drop it, and never abort the step over it.
 
 The second outcome is a finding that the `defer` call holds in the run state only, with no item
-file by design: the run entry of the finding has `itemHeld: true`, and the narration says
-`No item file: the pull request is open and no fix commit follows`. The item file would stay
+file by design: the `defer` result and the run entry of the finding both have `itemHeld: true`,
+and the narration says `No item file: the pull request is open and no fix commit follows`. The item file would stay
 uncommitted, so the tool writes none. This is not a failure. Do not call `deferred_add` for it,
 and do not retry `defer`. The run report names the finding. A held finding is not UNACCOUNTED.
 

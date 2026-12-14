@@ -459,14 +459,16 @@ migrate({ action: "import", dryRun: false }) → { ok, result, changed[], skippe
 ```
 
 This non-destructively imports config (`config.toml`/`local.toml`, or `config.json`/
-`local.json` when no TOML source exists), templates, jira-templates, learnings, and
+`local.json` when no TOML source exists), templates, jira-templates, and
 review-dimensions from the old data directory into `.sdlc-v2/`. `config.toml` and
 `local.toml` merge per top-level key. A legacy value is written when the new file lacks the
 key, or when the key still holds the default from the template `setup_init` wrote in Step 0.
 A key the user already changed is never overwritten. Only the replaced table's text changes,
 so the template comments elsewhere stay. Everything else (`pr-template.md`,
 `plan-template.md`, `jira-templates/`, `learnings/`, `review-dimensions/`) is skipped
-whole-file/whole-dir when the destination already exists. `result` is either
+whole-file/whole-dir when the destination already exists. The tool still copies an old
+`learnings/` folder, but no skill reads it: failure log entries are item files in
+`.sdlc-v2/items/`. `result` is either
 `"up-to-date: nothing to import"` or `"imported: [<path> <path> ...]"` (or
 `"would-import: [...]"` when `dryRun` is true). `skippedKeys` (omitted when empty) lists
 legacy top-level keys left out: `<dest path>: <key>` when the destination file does not allow

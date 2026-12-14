@@ -2,6 +2,7 @@
 // exists: Get, Save and Delete. Each one calls CheckFile, so List, Get, Save and
 // Delete accept and refuse the same files and give the same text for a refused
 // file.
+
 package items
 
 import (
@@ -10,16 +11,15 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
 	"github.com/rnagrodzki/sdlc-plugin/internal/frontmatter"
 	"github.com/rnagrodzki/sdlc-plugin/internal/fsx"
-	"github.com/rnagrodzki/sdlc-plugin/internal/history"
 )
 
 // Error classes of Get, Save and Delete. A caller maps them with errors.Is.
@@ -55,19 +55,26 @@ type Versioned struct {
 }
 
 // DeleteFailure is an id that Delete could not close, with the reason.
-type DeleteFailure struct{ ID, Error string }
+// Error is the masked text of Err. errors.Is(Err, ErrRefused) and
+// errors.Is(Err, ErrRead) tell a file that the store cannot use from a file that
+// the system does not delete.
+type DeleteFailure struct {
+	ID, Error string
+	Err       error
+}
 
 // Deleted is the result of Delete.
 type Deleted struct {
-	Groups      int // groups deleted
+	Groups      int      // groups deleted
+	IDs         []string // for each deleted group, the first id of the caller that names it
 	Files       int
 	AlreadyGone []string
 	Failed      []DeleteFailure
 }
 
 // Get returns the item with the id id and the version of its file. A file that
-// CheckFile refuses gives ErrInvalid with the text of CheckFile, and a file
-// that does not exist gives ErrGone.
+// CheckFile refuses gives ErrRefused with the text of CheckFile, and a file
+// that does not exist gives ErrGone. A bad id gives ErrInvalid.
 func Get(worktreeRoot, id string) (Versioned, error) {
 	if !ValidID(id) {
 		return Versioned{}, errBadID()
@@ -90,18 +97,18 @@ func Save(worktreeRoot, id, version, body string, priority *string) (Versioned, 
 		return Versioned{}, errBadID()
 	}
 	if version == "" {
-		return Versioned{}, fmt.Errorf("%w: the version is empty", ErrInvalid)
+		return Versioned{}, invalid("the version is empty")
 	}
 	// ParseItem reads CR LF as LF, so the item is the same before and after the write.
 	text := MaskText(strings.ReplaceAll(body, "\r\n", "\n"))
 	if strings.TrimSpace(text) == "" {
-		return Versioned{}, fmt.Errorf("%w: the body is empty", ErrInvalid)
+		return Versioned{}, invalid("the body is empty")
 	}
 	if len(text) > BodyMaxBytes {
-		return Versioned{}, fmt.Errorf("%w: the body has %d bytes, the limit is %d", ErrInvalid, len(text), BodyMaxBytes)
+		return Versioned{}, invalid("the body has %d bytes, the limit is %d", len(text), BodyMaxBytes)
 	}
-	if priority != nil && !validPriority(*priority) {
-		return Versioned{}, fmt.Errorf("%w: unknown priority %q", ErrInvalid, MaskLine(*priority))
+	if priority != nil && !ValidPriority(*priority) {
+		return Versioned{}, invalid("unknown priority %q", MaskLine(*priority))
 	}
 
 	changeMu.Lock()
@@ -115,7 +122,7 @@ func Save(worktreeRoot, id, version, body string, priority *string) (Versioned, 
 		return Versioned{}, ErrChanged
 	}
 	if priority != nil && cur.Item.Kind == KindLearning {
-		return Versioned{}, fmt.Errorf("%w: a learning item has no priority", ErrInvalid)
+		return Versioned{}, invalid("a learning item has no priority")
 	}
 
 	out, err := rewrite(raw, text, priority)
@@ -124,7 +131,7 @@ func Save(worktreeRoot, id, version, body string, priority *string) (Versioned, 
 	}
 	if len(out) > FileMaxBytes {
 		// List skips a file over the limit, so the item would vanish.
-		return Versioned{}, fmt.Errorf("%w: the item file has %d bytes, the limit is %d", ErrInvalid, len(out), FileMaxBytes)
+		return Versioned{}, invalid("the item file has %d bytes, the limit is %d", len(out), FileMaxBytes)
 	}
 
 	// The new file must read back as the old item with the two new values.
@@ -135,10 +142,10 @@ func Save(worktreeRoot, id, version, body string, priority *string) (Versioned, 
 	}
 	next, err := ParseItem(id, out)
 	if err != nil || next != want {
-		return Versioned{}, fmt.Errorf("%w: the header cannot take the new values", ErrInvalid)
+		return Versioned{}, fmt.Errorf("%w: the header cannot take the new values", ErrRefused)
 	}
 
-	if err := replaceFile(filepath.Join(Dir(worktreeRoot), id+fileExt), out, itemFileMode); err != nil {
+	if err := replaceFile(filepath.Join(Dir(worktreeRoot), FileName(id)), out, itemFileMode); err != nil {
 		return Versioned{}, fmt.Errorf("%w: %w", ErrWrite, err)
 	}
 	return Versioned{Item: next, Version: versionOf(out)}, nil
@@ -155,15 +162,15 @@ func Save(worktreeRoot, id, version, body string, priority *string) (Versioned, 
 // CheckFile.
 func Delete(worktreeRoot, kind string, ids []string) (Deleted, error) {
 	if len(ids) == 0 {
-		return Deleted{}, fmt.Errorf("%w: the list of ids is empty", ErrInvalid)
+		return Deleted{}, invalid("the list of ids is empty")
 	}
 	if len(ids) > MaxIDs {
-		return Deleted{}, fmt.Errorf("%w: %d ids, the limit is %d", ErrInvalid, len(ids), MaxIDs)
+		return Deleted{}, invalid("%d ids, the limit is %d", len(ids), MaxIDs)
 	}
 	switch kind {
 	case "", KindDeferred, KindLearning:
 	default:
-		return Deleted{}, fmt.Errorf("%w: unknown kind %q", ErrInvalid, MaskLine(kind))
+		return Deleted{}, invalid("unknown kind %q", MaskLine(kind))
 	}
 	for _, id := range ids {
 		if !ValidID(id) {
@@ -174,121 +181,111 @@ func Delete(worktreeRoot, kind string, ids []string) (Deleted, error) {
 	changeMu.Lock()
 	defer changeMu.Unlock()
 
-	names, err := readNames(worktreeRoot)
+	// Plan first, so that an id of the wrong kind stops the call before any
+	// file goes.
+	var out Deleted
+	targets, err := planDelete(worktreeRoot, kind, ids, &out)
 	if err != nil {
 		return Deleted{}, err
 	}
-	groups, _ := groupNames(worktreeRoot, "", names, ListMaxFiles)
-
-	// Plan first, so that an id of the wrong kind stops the call before any
-	// file goes.
-	type target struct {
-		id    string // the first id of the caller that names the group
-		group Group
+	for _, t := range targets {
+		removeGroup(worktreeRoot, t, &out)
 	}
-	var (
-		out     Deleted
-		targets []target
-		asked   = map[string]bool{}
-		planned = map[string]bool{} // root ids
-	)
-	for _, id := range ids {
-		if asked[id] {
-			continue
-		}
-		asked[id] = true
+	return out, nil
+}
 
+// UniqueIDs returns ids without the repeated ones, in the order of the first use.
+func UniqueIDs(ids []string) []string {
+	unique := make([]string, 0, len(ids))
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if !seen[id] {
+			seen[id] = true
+			unique = append(unique, id)
+		}
+	}
+	return unique
+}
+
+// deleteTarget is one group that Delete removes.
+type deleteTarget struct {
+	id    string // the first id of the caller that names the group
+	group Group
+}
+
+// planDelete returns the groups that ids name, each one time. An id with no file
+// goes to out.AlreadyGone, and an id with a file that the store cannot use goes
+// to out.Failed. It deletes nothing.
+func planDelete(worktreeRoot, kind string, ids []string, out *Deleted) ([]deleteTarget, error) {
+	list, err := Scan(worktreeRoot, "")
+	if err != nil {
+		return nil, err
+	}
+	var targets []deleteTarget
+	planned := map[string]bool{} // root ids
+	for _, id := range UniqueIDs(ids) {
 		var g Group
-		if found := Find(groups, id); len(found) > 0 {
+		if found := Find(list.Groups, id); len(found) > 0 {
 			g = found[0]
 		} else {
 			// No listed group holds the id: the file is missing, is refused, or
 			// came after the list was read.
-			it, err := CheckFile(worktreeRoot, id+fileExt)
+			it, err := CheckFile(worktreeRoot, FileName(id))
 			switch {
 			case errors.Is(err, fs.ErrNotExist):
 				out.AlreadyGone = append(out.AlreadyGone, id)
 				continue
 			case err != nil:
-				out.Failed = append(out.Failed, DeleteFailure{ID: id, Error: MaskLine(err.Error())})
+				out.Failed = append(out.Failed, DeleteFailure{ID: id, Error: MaskLine(err.Error()), Err: checkError(id, err)})
 				continue
 			}
 			g = Group{Root: it}
 		}
 		if kind != "" && g.Root.Kind != kind {
-			return Deleted{}, fmt.Errorf("%w: the item is not of kind %s", ErrInvalid, kind)
+			return nil, invalid("the item is not of kind %s", kind)
 		}
 		if planned[g.Root.ID] {
 			continue
 		}
 		planned[g.Root.ID] = true
-		targets = append(targets, target{id: id, group: g})
+		targets = append(targets, deleteTarget{id: id, group: g})
 	}
-
-	for _, t := range targets {
-		files := make([]string, 0, 1+len(t.group.Repeats))
-		for _, r := range t.group.Repeats {
-			files = append(files, r.ID)
-		}
-		// The root item goes last: when a repeat fails, the group stays.
-		files = append(files, t.group.Root.ID)
-
-		removed, failed := 0, false
-		for _, fid := range files {
-			err := removeFile(filepath.Join(Dir(worktreeRoot), fid+fileExt))
-			if err == nil {
-				removed++
-				continue
-			}
-			if errors.Is(err, fs.ErrNotExist) {
-				continue
-			}
-			out.Failed = append(out.Failed, DeleteFailure{ID: t.id, Error: removeText(fid, err)})
-			failed = true
-			break
-		}
-		out.Files += removed
-		switch {
-		case failed:
-		case removed == 0:
-			// Another call closed the group after the read of the directory.
-			out.AlreadyGone = append(out.AlreadyGone, t.id)
-		default:
-			out.Groups++
-		}
-	}
-	return out, nil
+	return targets, nil
 }
 
-// load runs CheckFile on the file of id, then reads its bytes for the version.
-// The item comes from the same bytes as the version, so the two always match.
+// removeGroup deletes the files of one group and adds the result to out. The
+// root item goes last: when a repeat fails, the group stays.
+func removeGroup(worktreeRoot string, t deleteTarget, out *Deleted) {
+	removed := 0
+	for _, it := range append(slices.Clone(t.group.Repeats), t.group.Root) {
+		err := removeFile(filepath.Join(Dir(worktreeRoot), FileName(it.ID)))
+		switch {
+		case err == nil:
+			removed++
+		case !errors.Is(err, fs.ErrNotExist):
+			out.Files += removed
+			out.Failed = append(out.Failed, DeleteFailure{ID: t.id, Error: removeText(it.ID, err), Err: fmt.Errorf("%w: %w", ErrWrite, err)})
+			return
+		}
+	}
+	out.Files += removed
+	if removed == 0 {
+		// Another call closed the group after the read of the directory.
+		out.AlreadyGone = append(out.AlreadyGone, t.id)
+		return
+	}
+	out.Groups++
+	out.IDs = append(out.IDs, t.id)
+}
+
+// load returns the item of id, the version of its file and the bytes of the
+// file. All three come from one read, so they always match.
 func load(worktreeRoot, id string) (Versioned, []byte, error) {
-	if _, err := CheckFile(worktreeRoot, id+fileExt); err != nil {
+	it, raw, err := readItem(worktreeRoot, FileName(id))
+	if err != nil {
 		return Versioned{}, nil, checkError(id, err)
 	}
-	raw, err := readLimited(filepath.Join(Dir(worktreeRoot), id+fileExt))
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return Versioned{}, nil, fmt.Errorf("%w: %s", ErrGone, id)
-		}
-		return Versioned{}, nil, readError(err)
-	}
-	it, err := ParseItem(id, raw)
-	if len(raw) > FileMaxBytes || err != nil {
-		// The file changed between the check and the read.
-		return Versioned{}, nil, ErrChanged
-	}
 	return Versioned{Item: it, Version: versionOf(raw)}, raw, nil
-}
-
-// readLimited reads at most FileMaxBytes+1 bytes of the file at path.
-func readLimited(path string) ([]byte, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
-	return io.ReadAll(io.LimitReader(f, FileMaxBytes+1))
 }
 
 // checkError maps an error of CheckFile to the class that Get and Save return.
@@ -297,18 +294,18 @@ func checkError(id string, err error) error {
 	case errors.Is(err, fs.ErrNotExist):
 		return fmt.Errorf("%w: %s", ErrGone, id)
 	case errors.Is(err, ErrRead):
-		return readError(err)
+		return &maskedError{err: err}
 	default:
 		// The text of CheckFile is masked already.
-		return fmt.Errorf("%w: %w", ErrInvalid, err)
+		return fmt.Errorf("%w: %w", ErrRefused, err)
 	}
 }
 
-// readError keeps the class ErrRead and masks the text, which can hold a path.
-func readError(err error) error {
-	text := strings.TrimPrefix(err.Error(), ErrRead.Error()+": ")
-	return fmt.Errorf("%w: %s", ErrRead, MaskLine(text))
-}
+// maskedError keeps the classes of err and masks its text, which can hold a path.
+type maskedError struct{ err error }
+
+func (e *maskedError) Error() string { return MaskLine(e.err.Error()) }
+func (e *maskedError) Unwrap() error { return e.err }
 
 // removeText is the text of Failed for a file that cannot be removed. It leaves
 // out the path of the system error.
@@ -317,19 +314,11 @@ func removeText(id string, err error) string {
 	if errors.As(err, &pe) {
 		err = pe.Err
 	}
-	return MaskLine(fmt.Sprintf("items: %s%s: the file cannot be removed: %v", id, fileExt, err))
+	return MaskLine(fmt.Sprintf("items: %s: the file cannot be removed: %v", FileName(id), err))
 }
 
 func errBadID() error {
-	return fmt.Errorf("%w: the id is not valid", ErrInvalid)
-}
-
-func validPriority(p string) bool {
-	switch p {
-	case history.PriorityHigh, history.PriorityMedium, history.PriorityLow:
-		return true
-	}
-	return false
+	return invalid("the id is not valid")
 }
 
 func versionOf(raw []byte) string {
@@ -344,7 +333,7 @@ func versionOf(raw []byte) string {
 func rewrite(raw []byte, body string, priority *string) ([]byte, error) {
 	header, _, err := frontmatter.Split(bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n")))
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
+		return nil, fmt.Errorf("%w: %w", ErrRefused, err)
 	}
 	h := string(header)
 	if priority != nil {

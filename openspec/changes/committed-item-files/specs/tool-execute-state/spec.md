@@ -167,7 +167,7 @@ The `issue-draft` action SHALL append a GitHub issue draft to the state's `pendi
 | `added` | true |
 | `totalDrafts` | number of drafts now on the state |
 | `deferredId` | the item id; omitted when the item write failed |
-| `warnings` | set only when the item write failed |
+| `warnings` | omitted when there is none |
 | `next` | nothing more needed, or the exact `ship_state action=deferred_add` recovery call |
 
 | Condition | Class | Message |
@@ -179,10 +179,16 @@ The `issue-draft` action SHALL append a GitHub issue draft to the state's `pendi
 - **WHEN** `issue-draft` is called twice
 - **THEN** `pendingIssueDrafts` has two entries and `totalDrafts` is 2
 - **AND** two item files with source `execute-drift` and two different keys exist
+- **AND** each result has the key of its item in `deferredKey` and the path of its item file in `itemFile`
+
+#### Scenario: File that the write skips
+- **WHEN** the item directory has a file that no reader accepts and `issue-draft` is called
+- **THEN** the item file is written
+- **AND** `warnings` names the skipped file
 
 #### Scenario: Durable write fails
 - **WHEN** the item file cannot be written
-- **THEN** the call still succeeds with `warnings` and without `deferredId`
+- **THEN** the call still succeeds with `warnings` and without `deferredId`, `deferredKey` and `itemFile`
 - **AND** `next` names `ship_state action=deferred_add` and says not to retry `issue-draft`
 
 ### Requirement: report action

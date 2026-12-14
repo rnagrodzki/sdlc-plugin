@@ -11646,7 +11646,11 @@ func TestExecState_StageFailures(t *testing.T) {
 				if !strings.Contains(ie.Msg, row) {
 					t.Errorf("Msg = %q, want it to name %q", ie.Msg, row)
 				}
-				for _, w := range []string{"Inspect the repository with git status", "retry " + action.name} {
+				recovery := "Inspect the repository with git status"
+				if row == "git status" { // this row sets an output limit of 1 byte
+					recovery = gitCapCause + "Remove the generated files from the worktree or add them to .gitignore"
+				}
+				for _, w := range []string{recovery, "retry " + action.name} {
 					if !strings.Contains(ie.Suggestion, w) {
 						t.Errorf("Suggestion = %q, want it to contain %q", ie.Suggestion, w)
 					}

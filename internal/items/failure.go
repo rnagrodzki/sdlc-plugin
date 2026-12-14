@@ -22,7 +22,7 @@ var failureLineBreak = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ")
 
 // RecordFailure writes one learning item for f. Before Create, it looks for an
 // open item with the same key (day, class and tool). When one exists, it writes
-// nothing, also when the error text differs, as telemetry.Record does today. New is
+// nothing, also when the error text differs. New is
 // then false and GroupID names that item, so the caller can report the result.
 func RecordFailure(worktreeRoot string, f telemetry.Failure, now time.Time) (Created, error) {
 	now = now.UTC()

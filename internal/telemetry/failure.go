@@ -3,14 +3,14 @@
 //
 // Key decisions:
 //
-//   - KD5 (resolution order): ResolveSessionID tries param first, then the
+//   - Resolution order: ResolveSessionID tries param first, then the
 //     on-disk marker at .sdlc-v2/state/mcp-session.id, then the SDLC_SESSION_ID
 //     env var.  This is a deliberate reshuffle from the JS source (which
 //     checks env first) for the MCP-server context where the param carries
 //     the caller's session.  The function is read-only; it never generates
 //     the marker file.
 //
-//   - KD6 (dedup scope): internal/items.RecordFailure writes the failure as an
+//   - Dedup scope: internal/items.RecordFailure writes the failure as an
 //     item file and gives one item for each day (UTC), class and tool. Two
 //     different errors for the same tool and class on the same day collapse to
 //     a single item.

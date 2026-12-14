@@ -111,19 +111,22 @@ deferred findings. Six parts of that summary are worth knowing about:
   text. A run with no instruction prints no instructions line. A failed instruction
   does not change the result of the run.
 
-- **Item commit.** The log step commits the item files of
-  `.sdlc-v2/items/` as their own commit. The summary shows one line:
+- **Item commit.** Ship commits the item files of
+  `.sdlc-v2/items/` as their own commit. The summary shows one line for each
+  commit:
 
       Item commit: 2 file(s), 4f9c1a7
 
-  The commit runs at up to four points. The summary repeats the line and the
-  warnings of the points that ran. Other exits print other text:
+  The commit runs at up to
+  [four points](pipeline-steps.md#log-step-learnings-commit). The summary
+  repeats the line and the warnings of points 1 to 3. Point 4 runs after the
+  summary, so ship prints its result at once. Other exits print other text:
 
   | Outcome | What the summary shows |
   |---|---|
   | The item commit fails or returns an error | The warning, plus a decision `item commit failed: <warning>`. The run goes on. The next point commits the files |
   | The log entry fails | A decision `log entry failed: <error>`. The step does not fail. The item commit still runs |
-  | A dry run | No item commit call and no item file |
+  | A dry run | No item commit call and no item file. The preview prints the four points |
   | The run is cancelled or stops early | The files stay in the worktree. `--resume` commits them at the next point |
   | A run that an older version started, with the pull request open | `Log step: skipped, the pull request is open.` No item commit |
   | An item file has no commit at run end | `Item files with no commit: <paths>`. A stopped run names the same files in its stop message |
@@ -140,10 +143,11 @@ deferred findings. Six parts of that summary are worth knowing about:
     when every stored rule edit is applied or rejected. Otherwise the item
     stays open.
   - With `--auto`, the open items are still listed but the triage question is
-    not asked — they stay open for a later run.
-  - The execute-step issue drafts are the exception: they are offered even
-    under `--auto`, because creating a GitHub issue always needs your
-    approval.
+    not asked — they stay open for a later run. This includes the issue
+    drafts of the execute step: run [/sdlc:deferred](../deferred.md) to file
+    them.
+  - When the triage closes at least one item, ship commits the deleted files
+    and pushes the branch. This commit asks no question.
   - Nothing is lost either way — every deferred item has an item file, or
     the run report names it.
 

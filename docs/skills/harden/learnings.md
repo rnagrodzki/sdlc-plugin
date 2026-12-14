@@ -10,7 +10,8 @@ come from.
 
 `/sdlc:harden` reads the failure log entries of `.sdlc-v2/items/` and triages each entry that it
 did not write itself (entries with the header `## YYYY-MM-DD — harden:` are
-skipped). It needs no `--skill`: it reads the skill name from the header of
+skipped). When it skips an entry, it prints
+`Skipped <n> harden-owned entries: <ids>.` It needs no `--skill`: it reads the skill name from the header of
 each entry. It is not valid with `--auto`, because it deletes learnings entries
 and needs a person.
 
@@ -23,8 +24,10 @@ and needs a person.
 - **A pre-flight repair or a dead-reference proposal shows once.** Each entry
   drafts the same proposals for them, so `/sdlc:harden` shows each one with the
   first entry only.
-- **Applied entries are closed.** An entry with at least one applied
-  proposal is closed: one call at the end deletes its files. A pre-flight
+- **Two kinds of entries are closed.** An entry with at least one applied
+  proposal is closed. An entry that an existing rule already covers is closed
+  too, and the skill prints `[<id>] rule already present: <rule id or file>`.
+  One call at the end deletes the files of both kinds. A pre-flight
   repair or a dead-reference proposal does not count, because it does not
   fix the entry. The skill reads all pages of the log first, then closes by
   item id, so a close never moves an entry that is not read yet.
@@ -41,7 +44,7 @@ and needs a person.
 
 | Exit | State of the entries | Next step |
 |---|---|---|
-| `--from-learnings`, done | Each entry with an applied proposal is deleted. The other entries stay open. | The skill writes its own entry, then the triage run ends. |
+| `--from-learnings`, done | Each entry with an applied proposal is deleted, and each entry that an existing rule covers. The other entries stay open. | The skill writes its own entry, then the triage run ends. |
 | `--from-learnings`, no entry left to triage | Nothing changed. | The skill writes its own entry, then the triage run ends. |
 | **cancel** | Each entry stays open. | The run ends. No entry of its own. |
 | A failed read of a later page | Nothing changed. | The skill prints the error and ends. No entry is closed on a part of the log. |

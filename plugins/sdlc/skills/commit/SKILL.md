@@ -105,8 +105,8 @@ marked with the route name in bold:
 
 | State after `commit_prepare` | Route | Steps | `commit_apply` input |
 |---|---|---|---|
-| `staged.fileCount` above 0 and `itemPaths` empty | `code` | 1 to 6 | `message` |
-| `staged.fileCount` above 0 and `itemPaths` not empty | `code and items` | 1 to 6 | `message` and `itemsMessage` |
+| `staged.fileCount` above 0, `itemPaths` empty and `errors` empty | `code` | 1 to 6 | `message` |
+| `staged.fileCount` above 0, `itemPaths` not empty and `errors` empty | `code and items` | 1 to 6 | `message` and `itemsMessage` |
 | `staged.fileCount` is 0, `itemPaths` not empty and `errors` empty | `items only` | 5 and 6 | `itemsOnly: true` and `itemsMessage` |
 | `errors` not empty | `nothing` | none | no call |
 
@@ -153,8 +153,8 @@ except any under `.sdlc-v2/`. The list holds no item file. Split it on the prefi
 when you render the plan: the files under that prefix stay left out.
 
 `itemPaths` holds the item files under `.sdlc-v2/items/` that have a change. `commit_apply`
-commits them in a second commit, after the code commit. `untracked.files` is never committed,
-with one exception: the item files in `itemPaths`.
+commits them in a second commit, after the code commit. `untracked.files` is never committed, and
+it never lists an item file.
 
 ### Step 1c (WIP-commit squash detection — reporting only)
 
@@ -235,9 +235,9 @@ On route `items only`, skip both steps.
 **This port commits every tracked change except under `.sdlc-v2/`, plus what is already
 staged, in one code commit. The item files in `itemPaths` go in a second commit, the item
 commit. Other untracked files are never staged for you, and there is no stash-isolation and no
-amend support.** At least one file must already be staged, or `itemPaths` must hold a file.
-`commit_prepare` fails with "no files staged for commit" otherwise, so Step 0 would already
-have stopped.
+amend support.** At least one file must already be staged. The one exception is a run with
+item files in `itemPaths` and no tracked change at all, staged or not staged. In each other case,
+`commit_prepare` fails with "no files staged for commit", so Step 0 would already have stopped.
 
 **Failure log entry (before the plan).** Skip this part on route `items only`. When Step 1 or
 Step 2 showed a lesson about this project's commit style, or an edge case, write the entry now,
@@ -385,8 +385,8 @@ rejects only the item commit, the code commit exists: Step 6 prints the warning 
 
 ### Step 6 (CRITIQUE): Verify
 
-A non-empty `sha` means the code commit succeeded. A non-empty `itemsSha` means the item commit
-succeeded. No further command is needed to verify either. `commit_apply` also returns
+`sha` is `(none)` when no code commit was made, and `itemsSha` is `(none)` when no item commit was
+made. Any other value is the id of a commit that landed. No further command is needed to verify either. `commit_apply` also returns
 `itemPaths`, `summary`, `skippedUntrackedPaths`, `skippedTrackedPaths` and a `**Next:**` line —
 read all of them. **Never report a skipped path as committed.** The result `No item file
 changed. Continue.` ends the skill at What's Next: nothing was committed, so Step 7 does not run.
@@ -411,9 +411,10 @@ do not recompute the file count or invent a diff stat; `commit_apply` returns ne
 **Item commit failed:** When `warnings` says that the item commit failed, the code commit
 exists and the item files are NOT committed. Print the warning verbatim. Then print the
 recovery: fix the cause the warning names, then run `/commit` again. The preparation finds
-item files only and takes route `items only`.
+item files only and takes route `items only`. A warning that says that the item commit may already
+have landed names its own check: print it verbatim and do that check first.
 
-**Push warnings:** When the result has `warnings` (only with `--push`), print each warning after
+**Push warnings:** When the result has push warnings (only with `--push`), print each one after
 the result block, verbatim. A push warning never fails the commit: the commit landed. Example:
 `push skipped: main is the default branch`.
 

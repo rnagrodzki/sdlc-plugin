@@ -394,7 +394,7 @@ func TestShipState_BeginStep_ConditionalPendingDoesNotBlock(t *testing.T) {
 }
 
 // shipPrepareSeededFixture runs ship_prepare with the built-in default steps
-// (execute, commit, review, archive-openspec, pr, learnings-commit), which
+// (execute, commit, review, archive-openspec, learnings-commit, pr), which
 // seeds the pending received-review entry after review, and returns the state
 // file path.
 func shipPrepareSeededFixture(t *testing.T, dir, branch string) string {
@@ -1938,11 +1938,11 @@ func TestShipState_Defer_DescriptionCarriesReasoning(t *testing.T) {
 	}
 }
 
-// deferNotWrittenNext is the next text of a defer call whose item write
-// failed, for the key and the title of the finding.
-func deferNotWrittenNext(key, title string) string {
-	return "Call ship_state with action deferred_add, detail.id " + key + " and detail.description " + title +
-		", then continue. Do not repeat the first call."
+// deferNotWrittenNext is the next text of a defer call with severity medium whose
+// item write failed, for the key and the recovery text of the finding.
+func deferNotWrittenNext(key, description string) string {
+	return fmt.Sprintf("Call ship_state with action deferred_add and these values, each a JSON string: detail.id %q, detail.source %q, detail.priority %q, detail.description %q. Then continue. Do not repeat the first call.",
+		key, history.SourceReviewBelowThreshold, history.PriorityMedium, description)
 }
 
 // TestShipStateDefer_UnusableStoreNamesHandFixBeforeDeferredAdd pins a defer call whose item write
@@ -1982,7 +1982,7 @@ func TestShipStateDefer_UnusableStoreNamesHandFixBeforeDeferredAdd(t *testing.T)
 				if !strings.HasPrefix(n.Summary, summary) {
 					t.Errorf("summary = %q, want prefix %q", n.Summary, summary)
 				}
-				wantNext := deferNotWrittenNext(key, "unchecked error")
+				wantNext := deferNotWrittenNext(key, "internal/foo.go [medium] unchecked error — reason: below-threshold.")
 				if tt.wantKind == shipErrData { // a full directory: deferred_add fails too
 					wantNext = tt.wantSugg + " " + wantNext
 				}
@@ -2032,11 +2032,14 @@ func TestShipStateDefer_ParallelCallsInOneSecond(t *testing.T) {
 	}
 }
 
-// TestItemNotWritten pins that both texts mask the cause, the key and the
-// title, so a token in a finding never reaches the output.
+// TestItemNotWritten pins that both texts mask the cause and each value of the
+// row, so a token in a finding never reaches the output, and that each value of
+// the recovery call is a JSON string on one line.
 func TestItemNotWritten(t *testing.T) {
 	token := "ghp_" + strings.Repeat("a", 36)
-	warning, next := itemNotWritten(fmt.Errorf("%w: cannot write %s", items.ErrWrite, token), "k "+token, "title "+token, true)
+	warning, next := itemNotWritten(fmt.Errorf("%w: cannot write %s", items.ErrWrite, token), history.DeferredIssue{
+		Key: "k " + token, Source: "received-review " + token, Priority: history.PriorityHigh, Description: "first \"quoted\" line\nsecond, detail.id x " + token,
+	}, true)
 	for name, text := range map[string]string{"warning": warning, "next": next} {
 		if strings.Contains(text, token) {
 			t.Errorf("%s = %q, want the token masked", name, text)
@@ -2044,6 +2047,11 @@ func TestItemNotWritten(t *testing.T) {
 	}
 	if !strings.Contains(warning, items.ErrWrite.Error()) {
 		t.Errorf("warning = %q, want the cause", warning)
+	}
+	for _, want := range []string{`detail.id "k `, `detail.source "received-review `, `detail.priority "high"`, `detail.description "first \"quoted\" line\nsecond, detail.id x `} {
+		if !strings.Contains(next, want) {
+			t.Errorf("next = %q, want it to contain %q", next, want)
+		}
 	}
 }
 
@@ -2165,7 +2173,7 @@ var itemStoreDamages = []struct {
 		name:      "read fails",
 		setup:     blockItemDir,
 		wantKind:  shipErrInfra,
-		wantSugg:  "Check the access rights of .sdlc-v2/items, then try again.",
+		wantSugg:  itemsAccessRecovery,
 		wantCause: "items: read failed",
 	},
 	{
@@ -2177,7 +2185,7 @@ var itemStoreDamages = []struct {
 			shipErrChmod(t, items.Dir(root), 0o555)
 		},
 		wantKind:   shipErrInfra,
-		wantSugg:   "Check the access rights of .sdlc-v2/items, then try again.",
+		wantSugg:   itemsAccessRecovery,
 		wantCause:  "items: write failed",
 		skipAsRoot: true,
 	},
@@ -2318,9 +2326,15 @@ func TestShipStateDeferredAdd_RepeatHoldsOnlyNewLines(t *testing.T) {
 	add := func(desc string) map[string]any {
 		return deferredAddOnce(t, root, map[string]any{"id": key, "description": desc, "source": "harden-pending"})
 	}
-	want := func(got map[string]any, id string, changed bool, repeats int, next string) {
+	// text and file are those of the file that holds the text after the call.
+	want := func(got map[string]any, id string, changed bool, repeats int, file, text, next string) {
 		t.Helper()
-		w := map[string]any{"ok": true, "id": id, "key": key, "changed": changed, "repeats": repeats, "warnings": []string{}, "next": next}
+		w := map[string]any{"ok": true, "id": id, "key": key, "changed": changed, "repeats": repeats,
+			"file": ".sdlc-v2/items/" + file, "created": got["created"], "source": "harden-pending", "priority": "medium", "description": text,
+			"warnings": []string{}, "next": next}
+		if created, _ := got["created"].(string); created == "" {
+			t.Errorf("output = %v, want created", got)
+		}
 		if !reflect.DeepEqual(got, w) {
 			t.Errorf("output = %v, want %v", got, w)
 		}
@@ -2332,7 +2346,7 @@ func TestShipStateDeferredAdd_RepeatHoldsOnlyNewLines(t *testing.T) {
 		t.Fatalf("item files = %v, want 1", files)
 	}
 	id := strings.TrimSuffix(files[0], ".md")
-	want(first, id, true, 0, "Item file written. The next commit_apply commits it.")
+	want(first, id, true, 0, files[0], "plan A is pending", "Item file written. The next commit_apply commits it.")
 	rootFile := itemFileContents(t, root)[files[0]]
 	for _, line := range []string{"kind: deferred\n", "key: " + key + "\n", "source: harden-pending\n", "priority: medium\n"} {
 		if !strings.Contains(rootFile, line) {
@@ -2340,8 +2354,15 @@ func TestShipStateDeferredAdd_RepeatHoldsOnlyNewLines(t *testing.T) {
 		}
 	}
 
-	want(add("plan A is pending\nplan B is pending"), id, true, 1, "Item file written. The next commit_apply commits it.")
+	second := add("plan A is pending\nplan B is pending")
 	contents := itemFileContents(t, root)
+	repeatFile := ""
+	for name := range contents {
+		if name != files[0] {
+			repeatFile = name
+		}
+	}
+	want(second, id, true, 1, repeatFile, "plan B is pending", "Item file written. The next commit_apply commits it.")
 	if len(contents) != 2 || contents[files[0]] != rootFile {
 		t.Fatalf("item files = %v, want the unchanged root and one repeat", contents)
 	}
@@ -2352,7 +2373,7 @@ func TestShipStateDeferredAdd_RepeatHoldsOnlyNewLines(t *testing.T) {
 		}
 	}
 
-	want(add("plan A is pending\nplan B is pending"), id, false, 1, "No new text, no file. Continue.")
+	want(add("plan A is pending\nplan B is pending"), id, false, 1, files[0], "plan A is pending", "No new text, no file. Continue.")
 	if files := itemFileNames(t, root); len(files) != 2 {
 		t.Errorf("item files after the repeat call = %v, want 2", files)
 	}
@@ -2375,7 +2396,11 @@ func TestShipStateDeferredAdd_RefusedInputs(t *testing.T) {
 		"blank id":         {map[string]any{"id": "  "}, "key is empty"},
 		"no description":   {map[string]any{"description": ""}, "deferred_add: detail.description is required"},
 		"blank text":       {map[string]any{"description": " \n "}, "the body is empty"},
-		"unknown priority": {map[string]any{"priority": "urgent"}, "A priority is high, medium or low."},
+		"id a number":      {map[string]any{"id": float64(7)}, "It is the key that names the item. Nothing was written."},
+		"priority a list":  {map[string]any{"priority": []any{"high"}}, "Use one of: high, medium, low. Nothing was written."},
+		"source a number":  {map[string]any{"source": float64(7)}, "It names the tool or step that records the item. Nothing was written."},
+		"created a number": {map[string]any{"created": float64(7)}, "It is an RFC 3339 time"},
+		"unknown priority": {map[string]any{"priority": "urgent"}, "A priority is one of: high, medium, low."},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
@@ -2450,17 +2475,6 @@ func TestItemsError(t *testing.T) {
 	}
 }
 
-// TestNextDeferredKey pins the smallest free number, also between two used ones.
-func TestNextDeferredKey(t *testing.T) {
-	rows := []history.DeferredIssue{{Key: "p-1"}, {Key: "p-3"}, {Key: "other-2"}}
-	if got := nextDeferredKey(rows, "p"); got != "p-2" {
-		t.Errorf("nextDeferredKey = %q, want p-2", got)
-	}
-	if got := nextDeferredKey(nil, "p"); got != "p-1" {
-		t.Errorf("nextDeferredKey with no rows = %q, want p-1", got)
-	}
-}
-
 // TestShipStateDeferredReaders_StoreFailureSuggestion covers a directory that
 // cannot be read: deferred_list, deferred_propose_followups and
 // deferred_resolve (by id and by key) give an InfraError with the recovery.
@@ -2531,7 +2545,7 @@ func TestShipStateDeferredResolve_DeletesGroup(t *testing.T) {
 			in := map[string]string{"key": "d1", "root id": id, "repeat id": items.Find(groups, id)[0].Repeats[0].ID}[by]
 
 			got, err := deferredResolve(root, in)
-			want := map[string]any{"ok": true, "id": in, "alreadyClosed": false, "warnings": []string{}, "next": "Item files deleted. The next commit_apply commits the delete."}
+			want := map[string]any{"ok": true, "id": id, "key": "d1", "deletedFiles": 2, "alreadyClosed": false, "warnings": []string{}, "next": "Item files deleted. The next commit_apply commits the delete."}
 			if err != nil || !reflect.DeepEqual(got, want) {
 				t.Errorf("output = %v, %v, want %v", got, err, want)
 			}
@@ -2540,7 +2554,8 @@ func TestShipStateDeferredResolve_DeletesGroup(t *testing.T) {
 			}
 
 			got, err = deferredResolve(root, id)
-			want = map[string]any{"ok": true, "id": id, "alreadyClosed": true, "warnings": []string{}, "next": "The item is closed already. Continue."}
+			want = map[string]any{"ok": true, "id": id, "key": "", "deletedFiles": 0, "alreadyClosed": true, "warnings": []string{},
+				"next": "No file has this id, so the item is closed already. If you expected an open item, call deferred_list and compare the id. Continue."}
 			if err != nil || !reflect.DeepEqual(got, want) {
 				t.Errorf("repeat by id = %v, %v, want %v", got, err, want)
 			}
@@ -5700,8 +5715,8 @@ func TestShipState_DeferredResolve_Success(t *testing.T) {
 	if m["ok"] != true {
 		t.Errorf("ok = %v, want true", m["ok"])
 	}
-	if m["id"] != "resolve-me" {
-		t.Errorf("id = %v, want resolve-me", m["id"])
+	if id, _ := m["id"].(string); !items.ValidID(id) || m["key"] != "resolve-me" || m["deletedFiles"] != 1 {
+		t.Errorf("output = %v, want the item id, the key resolve-me and one deleted file", m)
 	}
 
 	// Verify via list that the issue is no longer open.
@@ -9548,7 +9563,7 @@ func TestShipStateDefer_StateWriteFailsAfterDeferredWrite(t *testing.T) {
 	id := rows[0].ID
 	for _, want := range []string{
 		"retry ship_state defer.",
-		"Deferred item " + id + " is written. If you retry, run deferred_resolve with id " + id + " first: a retry adds a second item. Retry without it only when you accept the second item.",
+		"Deferred item " + id + " is written. If you retry, call ship_state with action deferred_resolve and detail.id " + id + " first: a retry adds a second item. Retry without it only when you accept the second item.",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("error text = %q, want it to contain %q", text, want)
@@ -9907,6 +9922,48 @@ func TestShipStateHealingRecord_FixedDeferredIDUnknown(t *testing.T) {
 	})
 }
 
+// TestShipStateHealingRecord_FixedDeferredIDBothWritesFail pins a fixed record
+// whose item delete and ship state write both fail: the error names both, the
+// item files and the state stay, and the retry after the repair closes the item.
+func TestShipStateHealingRecord_FixedDeferredIDBothWritesFail(t *testing.T) {
+	shipErrSkipAsRoot(t)
+	branch := "feat/heal-deferred-both-fail"
+	dir, path, id := deferredFixedFixture(t, branch)
+	stateBefore, itemsBefore := shipErrReadFile(t, path), itemFileContents(t, dir)
+	shipErrChmod(t, items.Dir(dir), 0o555)
+	shipErrChmod(t, filepath.Dir(path), 0o555)
+
+	_, err := healingFixedWithID(dir, branch, id, nil)
+	text, _ := requireShipErr(t, err, shipErrInfra)
+	for _, want := range []string{
+		"write ship state to " + path,
+		"then retry ship_state healing_record. Deferred item " + id + " is still open: ",
+		"the file cannot be removed",
+		"The retry tries the delete again and sets fixedInRun.",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("error text = %q, want it to contain %q", text, want)
+		}
+	}
+	if !bytes.Equal(stateBefore, shipErrReadFile(t, path)) || !reflect.DeepEqual(itemsBefore, itemFileContents(t, dir)) {
+		t.Error("the ship state or the item files changed although both writes failed")
+	}
+
+	for _, d := range []string{items.Dir(dir), filepath.Dir(path)} {
+		if err := os.Chmod(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := healingFixedOut(t, dir, branch, id, nil)
+	wantFixNext(t, out, "deferred item "+id+" resolved. Continue the fix pass.")
+	if files := itemFileNames(t, dir); len(files) != 0 {
+		t.Errorf("item files after the retry = %v, want none", files)
+	}
+	if got := deferredStateEntry(t, path, 0)["fixedInRun"]; got != true {
+		t.Errorf("fixedInRun after the retry = %v, want true", got)
+	}
+}
+
 // TestShipStateHealingRecord_FixedDeferredIDStoreFailures pins a fixed record
 // with a deferredId when the item files cannot be deleted: the call succeeds,
 // the fix is recorded and flagged, a warning names the cause, and next names the
@@ -9942,7 +9999,7 @@ func TestShipStateHealingRecord_FixedDeferredIDStoreFailures(t *testing.T) {
 			if !out.Written || !out.FixedInRun || out.DeferredID != id {
 				t.Errorf("out = %+v, want a written record with fixedInRun and deferredId %s", out, id)
 			}
-			wantFixNext(t, out, "Call deferred_resolve with id "+id+". Continue the fix pass.")
+			wantFixNext(t, out, "Call ship_state with action deferred_resolve and detail.id "+id+". Continue the fix pass.")
 			if len(out.Warnings) != 1 || !strings.HasPrefix(out.Warnings[0], "Deferred item "+id+" is still open: ") || !strings.Contains(out.Warnings[0], tt.wantCause) {
 				t.Errorf("warnings = %q, want one that names %s and %q", out.Warnings, id, tt.wantCause)
 			}
@@ -11690,6 +11747,9 @@ func TestShipStateDefer_PrCompletedNoCodeChangeHoldsItem(t *testing.T) {
 	if !ok {
 		t.Fatalf("output = %#v, want ShipStepNarrationOut", out)
 	}
+	if !n.ItemHeld {
+		t.Errorf("output = %+v, want itemHeld", n)
+	}
 	if !strings.Contains(n.Summary, "No item file") || n.Next == nil || !strings.Contains(n.Next.Instruction, "run report") {
 		t.Errorf("summary = %q, next = %+v, want the held text that names the run report", n.Summary, n.Next)
 	}
@@ -11753,5 +11813,121 @@ func TestShipStateDefer_GitFailureIsInfraErrorBeforeAnyWrite(t *testing.T) {
 	}
 	if !bytes.Equal(before, shipErrReadFile(t, path)) {
 		t.Error("state file changed although the check failed")
+	}
+}
+
+// TestShipStateDefer_HeldStateWriteFails pins the error of a held finding whose
+// ship state write fails: it says that no item file was written and why, and
+// nothing is on the disk.
+func TestShipStateDefer_HeldStateWriteFails(t *testing.T) {
+	shipErrSkipAsRoot(t)
+	branch := "feat/defer-held-write"
+	dir, path := deferFixture(t, branch)
+	setStepStatus(t, path, "pr", "completed", nil)
+	before := shipErrReadFile(t, path)
+	shipErrChmod(t, filepath.Dir(path), 0o555)
+
+	_, err := deferHeldCall(t, dir, branch)
+	requireShipErr(t, err, shipErrInfra)
+	var infra *mcpserver.InfraError
+	if !errors.As(err, &infra) {
+		t.Fatalf("error = %T, want *mcpserver.InfraError", err)
+	}
+	if want := "Check write permission on the ship state file path above and free disk space on the project root, then retry ship_state defer. " +
+		"No item file was written, because the pull request is open and no code change follows. A retry gives the same result."; infra.Suggestion != want {
+		t.Errorf("suggestion = %q, want %q", infra.Suggestion, want)
+	}
+	if files := itemFileNames(t, dir); len(files) != 0 {
+		t.Errorf("item files = %v, want none", files)
+	}
+	if !bytes.Equal(before, shipErrReadFile(t, path)) {
+		t.Error("state file changed although the write failed")
+	}
+}
+
+// TestShipStateDefer_HeldSetsFixRow pins a held finding that has an open
+// fixProgress row: the row gets the status deferred and no deferredId, and the
+// summary and next name the change.
+func TestShipStateDefer_HeldSetsFixRow(t *testing.T) {
+	for _, prior := range []string{"queued", "fixing"} {
+		t.Run(prior, func(t *testing.T) {
+			branch := "feat/defer-held-row-" + prior
+			dir, path := deferFixture(t, branch)
+			setStepStatus(t, path, "pr", "completed", nil)
+			if _, err := shipState(dir, dir, ShipStateIn{Action: "healing_record", Detail: map[string]any{
+				"branch": branch, "kind": "fix-progress", "origin": "local-review", "severity": "medium",
+				"file": "internal/foo.go", "line": float64(42), "title": "unchecked error", "status": prior,
+			}}, fixedNow(time.Date(2026, 3, 4, 5, 0, 0, 0, time.UTC))); err != nil {
+				t.Fatalf("healing_record: %v", err)
+			}
+
+			out, err := deferHeldCall(t, dir, branch)
+			if err != nil {
+				t.Fatalf("defer: %v", err)
+			}
+			n := out.(ShipStepNarrationOut)
+			note := " Fix-progress row set to deferred (was " + prior + ")."
+			if want := "Deferred finding recorded in the run state only: unchecked error. No item file: the pull request is open and no fix commit follows." + note; n.Summary != want {
+				t.Errorf("summary = %q, want %q", n.Summary, want)
+			}
+			if want := "No item file written. The run report names this finding. Continue the step." + note; n.Next == nil || n.Next.Instruction != want {
+				t.Errorf("next = %+v, want %q", n.Next, want)
+			}
+			healing, _ := readStateData(t, path)["healing"].(map[string]any)
+			rows, _ := healing["fixProgress"].([]any)
+			if len(rows) != 1 {
+				t.Fatalf("fixProgress = %v, want one row", rows)
+			}
+			row, _ := rows[0].(map[string]any)
+			if _, has := row["deferredId"]; row["status"] != "deferred" || has {
+				t.Errorf("row = %v, want the status deferred and no deferredId", row)
+			}
+			if err := shipStateSchemaValidator(t)(readStateData(t, path)); err != nil {
+				t.Errorf("schema rejected the state: %v", err)
+			}
+		})
+	}
+}
+
+// TestShipStateDefer_DamagedStateIsDataError pins two damaged values of the ship
+// state: defer names the file and the repair, and writes nothing.
+func TestShipStateDefer_DamagedStateIsDataError(t *testing.T) {
+	for name, tt := range map[string]struct {
+		damage func(data map[string]any)
+		want   string
+	}{
+		"pr status a number": {func(data map[string]any) {
+			for _, s := range data["steps"].([]any) {
+				if step := s.(map[string]any); step["name"] == "pr" {
+					step["status"] = float64(7)
+				}
+			}
+		}, "Correct the status of the pr step in the state file named above"},
+		"deferredFindings an object": {func(data map[string]any) {
+			data["deferredFindings"] = map[string]any{"a": "b"}
+		}, "Set data.deferredFindings to [] in the state file named above"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			branch := "feat/defer-damaged"
+			dir, path := deferFixture(t, branch)
+			data := readStateData(t, path)
+			tt.damage(data)
+			writeStateData(t, path, data)
+			before := shipErrReadFile(t, path)
+
+			_, err := deferHeldCall(t, dir, branch)
+			text, _ := requireShipErr(t, err, shipErrData)
+			for _, want := range []string{tt.want, "then call defer again. Nothing was written.", path} {
+				if !strings.Contains(text, want) {
+					t.Errorf("error text = %q, want it to contain %q", text, want)
+				}
+			}
+			if files := itemFileNames(t, dir); len(files) != 0 {
+				t.Errorf("item files = %v, want none", files)
+			}
+			if !bytes.Equal(before, shipErrReadFile(t, path)) {
+				t.Error("state file changed by a refused call")
+			}
+		})
 	}
 }

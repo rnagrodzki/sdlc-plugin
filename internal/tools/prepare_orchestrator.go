@@ -83,11 +83,11 @@ type PrepareOrchestratorIn struct {
 	SuggestedInvestigation string `json:"suggestedInvestigation,omitempty" jsonschema_description:"Error_report mode only. Suggested next steps for investigating the failure, included in the drafted issue."`
 
 	// --- harden mode optional: history context ---
-	// HistoryPath, when set, points to .sdlc-v2/history/. The manifest
-	// includes recent run records as additional evidence for hardening
-	// proposals. The open deferred items come from the item directory of the
-	// active worktree, with or without this input.
-	HistoryPath string `json:"historyPath,omitempty" jsonschema_description:"Harden mode only. Path to .sdlc-v2/history/. When set, the manifest includes recent run records. The open deferred items come from .sdlc-v2/items/ of the active worktree, with or without this input. An item file or a directory that cannot be read is no error: readErrors names it, and the manifest has its other sections."`
+	// HistoryPath is the folder of runs.jsonl. Blank means .sdlc-v2/history/ of
+	// the main worktree. The manifest includes recent run records as more
+	// evidence for hardening proposals. The open deferred items come from the
+	// item directory of the active worktree, whatever the value of this input.
+	HistoryPath string `json:"historyPath,omitempty" jsonschema_description:"Harden mode only. Folder that holds runs.jsonl. The manifest includes its last 10 run records. Absent: .sdlc-v2/history/ of the main worktree. The open deferred items come from .sdlc-v2/items/ of the active worktree, with or without this input. An item file or a directory that cannot be read is no error: readErrors names it, and the manifest has its other sections."`
 
 	// catalog lists the registered MCP tools. It is unexported, so it is not
 	// in the input schema; the handler sets it to the server at call time, and
@@ -248,8 +248,6 @@ func prepareOrchestrator(in PrepareOrchestratorIn) (PrepareOrchestratorOut, erro
 			return PrepareOrchestratorOut{}, err
 		}
 
-		// Inject history context into the manifest when historyPath is
-		// provided (or auto-resolved from root).
 		histPath := in.HistoryPath
 		if histPath == "" {
 			histPath = paths.HistoryDir(root)
@@ -296,7 +294,7 @@ func hardenHistoryNote(readErrs []string, err error) string {
 		return fmt.Sprintf(" History was not added to the manifest: %s.", err.Error())
 	}
 	if len(readErrs) > 0 {
-		return fmt.Sprintf(" The history store could not be read, so the manifest's history section may miss runs or open deferred items (history.readErrors): %s.", strings.Join(readErrs, "; "))
+		return fmt.Sprintf(" Run records or item files could not be read, so the manifest's history section may miss runs or open deferred items (history.readErrors): %s.", strings.Join(readErrs, "; "))
 	}
 	return ""
 }

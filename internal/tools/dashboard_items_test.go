@@ -109,7 +109,7 @@ func TestDashboardItemErrors_Invalid(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		call func() error
-		sugg []string
+		want []string // texts of the message and the suggestion
 	}{
 		{"get bad id", func() error { _, err := DashboardItemGet(root, "../x"); return err },
 			[]string{"The id has 4 bytes", "20261213T101500Z-3f9a1c"}},
@@ -127,7 +127,7 @@ func TestDashboardItemErrors_Invalid(t *testing.T) {
 			_, err := DashboardItemSave(root, dashItemID, version, strPtr("a"), strPtr("urgent"))
 			return err
 		},
-			[]string{`"urgent" is not allowed`, "high, medium or low"}},
+			[]string{`"urgent" is not allowed`, "high, medium, low"}},
 		{"save priority on a learning", func() error {
 			_, err := DashboardItemSave(root, dashItemID2, dashItemVersion(t, root, dashItemID2), strPtr("a"), strPtr("high"))
 			return err
@@ -146,7 +146,19 @@ func TestDashboardItemErrors_Invalid(t *testing.T) {
 		}, []string{"The list has 501 ids", "The limit is 500 ids"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dashItemWant(t, tc.call(), ItemCodeInvalid, http.StatusBadRequest, tc.sugg...)
+			err := tc.call()
+			dashItemWant(t, err, ItemCodeInvalid, http.StatusBadRequest)
+			var ie *ItemError
+			errors.As(err, &ie)
+			// The message names the field and the rule, and the suggestion the recovery.
+			if ie.Suggestion == "" || !strings.Contains(ie.Message, tc.want[0]) {
+				t.Errorf("message %q, suggestion %q, want the message to hold %q", ie.Message, ie.Suggestion, tc.want[0])
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(ie.Message+" "+ie.Suggestion, want) {
+					t.Errorf("message %q, suggestion %q, want them to hold %q", ie.Message, ie.Suggestion, want)
+				}
+			}
 		})
 	}
 	if got := dashItemRead(t, root, dashItemID); got != before {
@@ -236,7 +248,7 @@ func TestDashboardItemErrors_Changed(t *testing.T) {
 
 // Row 5 of the error table: a read or a write fails.
 func TestDashboardItemErrors_WriteFailed(t *testing.T) {
-	const sugg = "Check the access rights of .sdlc-v2/items, then try again."
+	const sugg = itemsAccessRecovery
 	t.Run("read", func(t *testing.T) {
 		root := t.TempDir()
 		dashItemSeed(t, root, dashItemID, "text")
@@ -346,6 +358,36 @@ func TestDashboardItemDelete_CountsGroupsNotFiles(t *testing.T) {
 	}
 }
 
+// TestDashboardItemDelete_Messages pins the full sentence of each result.
+func TestDashboardItemDelete_Messages(t *testing.T) {
+	const gone, bad = "20260101T000000Z-000000", "20260101T000000Z-ffffff"
+	for _, tc := range []struct {
+		name string
+		ids  []string
+		want string
+	}{
+		{"one deleted", []string{dashItemID}, "Deleted 1 item."},
+		{"two deleted", []string{dashItemID, dashItemID2}, "Deleted 2 items."},
+		{"one gone", []string{gone}, "Deleted 0 of 1 item. 1 already gone."},
+		{"one failed", []string{bad}, "Deleted 0 of 1 item. 1 could not be deleted."},
+		{"one of each", []string{dashItemID, gone, bad}, "Deleted 1 of 3 items. 1 already gone. 1 could not be deleted."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			dashItemSeed(t, root, dashItemID, "one")
+			dashItemSeed(t, root, dashItemID2, "two")
+			writeFile(t, filepath.Join(items.Dir(root), bad+".md"), "no header\n")
+			out, err := DashboardItemDelete(root, tc.ids)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out.Message != tc.want {
+				t.Errorf("message = %q, want %q", out.Message, tc.want)
+			}
+		})
+	}
+}
+
 func TestDashboardItemDelete_MessageNamesFailure(t *testing.T) {
 	root := t.TempDir()
 	const bad = "20260101T000000Z-ffffff"
@@ -423,7 +465,7 @@ func TestCloseActions_SameState(t *testing.T) {
 				"deferred_resolve": func(root string) closeOutcome {
 					st.seed(t, root, items.KindDeferred)
 					closed, err := resolveDeferredItem(root, st.id)
-					o := closeOutcome{gone: closed}
+					o := closeOutcome{gone: closed.AlreadyClosed}
 					if err != nil {
 						o.cause = err.Error()
 					}

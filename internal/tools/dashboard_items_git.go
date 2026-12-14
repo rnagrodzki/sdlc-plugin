@@ -87,11 +87,11 @@ func hasNoCommit(root string) bool {
 // groupInGit is true when the last commit holds every file of g. inHead is the
 // answer of itemsInHead. A nil inHead holds no file.
 func groupInGit(g items.Group, inHead map[string]bool) bool {
-	if !inHead[g.Root.ID+".md"] {
+	if !inHead[items.FileName(g.Root.ID)] {
 		return false
 	}
 	for _, r := range g.Repeats {
-		if !inHead[r.ID+".md"] {
+		if !inHead[items.FileName(r.ID)] {
 			return false
 		}
 	}

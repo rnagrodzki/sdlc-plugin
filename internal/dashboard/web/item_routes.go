@@ -14,11 +14,11 @@ import (
 
 const (
 	// maxItemSaveBody is the largest body of POST /api/item-save. A save carries
-	// the full text of an item, which can hold up to 32 KiB, and JSON escapes
-	// can grow it.
+	// the full text of an item (items.BodyMaxBytes at most), and JSON escapes can
+	// grow it.
 	maxItemSaveBody = 256 << 10
-	// maxItemDeleteBody is the largest body of POST /api/item-delete. 500 ids
-	// need about 15 KiB.
+	// maxItemDeleteBody is the largest body of POST /api/item-delete. A list of
+	// items.MaxIDs ids needs about a quarter of it.
 	maxItemDeleteBody = 64 << 10
 )
 
@@ -61,50 +61,67 @@ func (h *handler) serveItem(w http.ResponseWriter, r *http.Request) {
 // serveItemSave saves the body and the priority of one item of a registered
 // repo (serveItemWrite with maxItemSaveBody).
 func (h *handler) serveItemSave(w http.ResponseWriter, r *http.Request) {
-	serveItemWrite(h, w, r, maxItemSaveBody, "Item save", h.o.ItemSave != nil,
-		func(req itemSaveRequest) string { return req.Repo },
-		func(root string, req itemSaveRequest) (any, error) {
+	serveItemWrite(h, w, r, itemWrite[itemSaveRequest]{
+		name:       "Item save",
+		maxBody:    maxItemSaveBody,
+		configured: h.o.ItemSave != nil,
+		repo:       func(req itemSaveRequest) string { return req.Repo },
+		call: func(root string, req itemSaveRequest) (any, error) {
 			return h.o.ItemSave(root, req.ID, req.Version, req.Body, req.Priority)
-		})
+		},
+	})
 }
 
 // serveItemDelete deletes the items of a list of ids in a registered repo
 // (serveItemWrite with maxItemDeleteBody). Some ids can fail: the answer is
 // still 200, with the failed list filled.
 func (h *handler) serveItemDelete(w http.ResponseWriter, r *http.Request) {
-	serveItemWrite(h, w, r, maxItemDeleteBody, "Item delete", h.o.ItemDelete != nil,
-		func(req itemDeleteRequest) string { return req.Repo },
-		func(root string, req itemDeleteRequest) (any, error) {
+	serveItemWrite(h, w, r, itemWrite[itemDeleteRequest]{
+		name:       "Item delete",
+		maxBody:    maxItemDeleteBody,
+		configured: h.o.ItemDelete != nil,
+		repo:       func(req itemDeleteRequest) string { return req.Repo },
+		call: func(root string, req itemDeleteRequest) (any, error) {
 			return h.o.ItemDelete(root, req.IDs)
-		})
+		},
+	})
+}
+
+// itemWrite describes one write route of the items to serveItemWrite.
+type itemWrite[Req any] struct {
+	name       string // the route in an error text, for example "Item save"
+	maxBody    int64  // the largest request body, in bytes
+	configured bool   // false when the server has no function for the route
+	repo       func(Req) string
+	call       func(root string, req Req) (any, error)
 }
 
 // serveItemWrite is serveWriteLimit for the item routes. It differs in two
 // ways: the body decoder refuses a field that the request type does not name,
 // and the error goes through writeItemError.
-func serveItemWrite[Req any](h *handler, w http.ResponseWriter, r *http.Request, maxBody int64, name string, configured bool,
-	repo func(Req) string, call func(root string, req Req) (any, error)) {
-	if !h.guardMutationLimit(w, r, true, maxBody) {
+func serveItemWrite[Req any](h *handler, w http.ResponseWriter, r *http.Request, route itemWrite[Req]) {
+	if !h.guardMutationLimit(w, r, true, route.maxBody) {
 		return
 	}
-	if !configured {
-		writeNotConfigured(w, name)
+	if !route.configured {
+		writeNotConfigured(w, route.name)
 		return
 	}
 	var req Req
 	if !decodeStrictBody(w, r, &req) {
 		return
 	}
-	if repoTooLong(w, repo(req)) {
+	repo := route.repo(req)
+	if repoTooLong(w, repo) {
 		return
 	}
-	root, ok := h.displayRoot(w, now(), repo(req))
+	root, ok := h.displayRoot(w, now(), repo)
 	if !ok {
 		return
 	}
-	out, err := call(root, req)
+	out, err := route.call(root, req)
 	if err != nil {
-		writeItemError(w, name, err)
+		writeItemError(w, route.name, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, out)

@@ -162,8 +162,8 @@ func RegisterLinksTools(s *mcpserver.Server) {
 
 // MCPFailureRecordIn is the input for the "mcp_failure_record" tool. Fields
 // map directly onto telemetry.Signal and telemetry.Failure; SessionID is
-// the optional explicit override for telemetry.ResolveSessionID's KD5
-// resolution chain (param first).
+// the optional explicit override for telemetry.ResolveSessionID, which tries
+// the param first.
 type MCPFailureRecordIn struct {
 	Tool           string `json:"tool" jsonschema_description:"Name of the MCP tool call that failed. Required."`
 	HTTPStatus     int    `json:"httpStatus,omitempty" jsonschema_description:"HTTP status code of the failed call, if any (e.g. 401/403 classify as auth)."`
@@ -178,20 +178,21 @@ type MCPFailureRecordIn struct {
 
 // MCPFailureRecordOut is the output for the "mcp_failure_record" tool.
 type MCPFailureRecordOut struct {
-	Class     string `json:"class"`
-	SessionID string `json:"sessionId"`
-	Recorded  bool   `json:"recorded"`
+	Class     string `json:"class" jsonschema_description:"The class of the failure: auth, workflow, transport, hook-block, schema, link-verification or unknown."`
+	SessionID string `json:"sessionId" jsonschema_description:"The session id of the call. An empty text when none was found. The item file does not hold it."`
+	Recorded  bool   `json:"recorded" jsonschema_description:"True when the call wrote the item file. False when an open item holds a failure of the same UTC day, class and tool: the call then wrote nothing."`
 	// ID is the item that holds the failure.
-	ID string `json:"id"`
+	ID string `json:"id" jsonschema_description:"The id of the item that holds the failure, also when recorded is false. The file is .sdlc-v2/items/<id>.md."`
 	// Warnings is never null. An empty list shows as (none).
-	Warnings []string `json:"warnings"`
-	Next     string   `json:"next"`
+	Warnings []string `json:"warnings" jsonschema_description:"Tells that the text was cut, or that an item of the same day, class and tool exists and the new error text is not stored. Never null."`
+	Next     string   `json:"next" jsonschema_description:"The next action of the caller."`
 }
 
 // mcpFailureRecordDescription is the description of the mcp_failure_record tool.
 const mcpFailureRecordDescription = "Records one MCP failure as an item file of kind learning in " + itemsRelDir + "/ of the active worktree.\n" +
 	"The text is masked before the write. Requires: tool. Optional: httpStatus, errorMessage, hookDenyReason, rPath, site, project, recovered, sessionId. " +
 	"The same day, class and tool give no second file: recorded is then false, and warnings names the item that holds the first failure.\n" +
+	"Returns: class, sessionId, recorded, id (the item that holds the failure), warnings, next.\n" +
 	"Errors: DomainError for bad input, DataError when the directory is full, InfraError for a file failure."
 
 // mcpFailureRecord writes the failure as an item file in the worktree at

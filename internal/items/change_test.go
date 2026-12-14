@@ -494,6 +494,9 @@ func TestDelete_FailedRepeatKeepsTheRootItem(t *testing.T) {
 	if !strings.Contains(got.Failed[0].Error, repeatID+".md") || !strings.Contains(got.Failed[0].Error, "permission denied") {
 		t.Errorf("failure text = %q", got.Failed[0].Error)
 	}
+	if !errors.Is(got.Failed[0].Err, ErrWrite) || errors.Is(got.Failed[0].Err, ErrRefused) {
+		t.Errorf("failure = %v, want the class ErrWrite", got.Failed[0].Err)
+	}
 	if strings.Contains(got.Failed[0].Error, root) {
 		t.Errorf("failure text holds the path of the system: %q", got.Failed[0].Error)
 	}
@@ -606,17 +609,18 @@ func TestChange_RefusedFilesGiveTheTextOfCheckFile(t *testing.T) {
 			if err != nil || !slices.Contains(warnings, text) {
 				t.Errorf("List: warnings %q, err %v, want %q", warnings, err, text)
 			}
-			if _, err := Get(root, id); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), text) {
-				t.Errorf("Get: err = %v, want ErrInvalid with %q", err, text)
+			if _, err := Get(root, id); !errors.Is(err, ErrRefused) || errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), text) {
+				t.Errorf("Get: err = %v, want ErrRefused with %q", err, text)
 			}
-			if _, err := Save(root, id, "v", "body", nil); !errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), text) {
-				t.Errorf("Save: err = %v, want ErrInvalid with %q", err, text)
+			if _, err := Save(root, id, "v", "body", nil); !errors.Is(err, ErrRefused) || errors.Is(err, ErrInvalid) || !strings.Contains(err.Error(), text) {
+				t.Errorf("Save: err = %v, want ErrRefused with %q", err, text)
 			}
 			del, err := Delete(root, "", []string{id})
 			if err != nil {
 				t.Fatalf("Delete: %v", err)
 			}
-			if !reflect.DeepEqual(del.Failed, []DeleteFailure{{ID: id, Error: text}}) || del.Groups != 0 || del.Files != 0 {
+			if len(del.Failed) != 1 || del.Failed[0].ID != id || del.Failed[0].Error != text || !errors.Is(del.Failed[0].Err, ErrRefused) ||
+				del.Groups != 0 || del.Files != 0 || del.IDs != nil {
 				t.Errorf("Delete: result = %+v, want one failure with %q", del, text)
 			}
 
@@ -685,5 +689,11 @@ func TestDelete_ThenGetIsGone(t *testing.T) {
 	}
 	if _, err := Save(root, it.ID, "v", "b", nil); !errors.Is(err, ErrGone) {
 		t.Errorf("Save: err = %v, want ErrGone", err)
+	}
+}
+
+func TestUniqueIDs(t *testing.T) {
+	if got := UniqueIDs([]string{"b", "a", "b", "a", "c"}); !reflect.DeepEqual(got, []string{"b", "a", "c"}) {
+		t.Errorf("UniqueIDs = %v, want the first use of each id in order", got)
 	}
 }

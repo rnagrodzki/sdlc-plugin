@@ -1,7 +1,7 @@
 // Package items stores deferred items and failure log entries as one Markdown
-// file each, so git can share them across a team.
+// file each under .sdlc-v2/items/, so git can share them across a team.
 //
-// This file holds the store: Create, List, Find and the one check that decides
+// store.go holds the store: Create, List, Find and the one check that decides
 // which files the store accepts (CheckFile). No function changes an existing
 // file. A repeat of an open item writes a new file that names its root item, so
 // two branches that add items never touch the same file.
@@ -41,16 +41,17 @@ const (
 	MaxIDs = 500
 )
 
-// fileExt ends the name of each item file. The text before it is the item id.
-const fileExt = ".md"
-
 // createTries is how many names Create tries before it gives up.
 const createTries = 5
 
 // Error classes of the store. A caller maps them with errors.Is.
 var (
-	// ErrInvalid — the caller sent an input that the store refuses.
+	// ErrInvalid — the caller sent an input that the store refuses. The error is
+	// an *InputError.
 	ErrInvalid = errors.New("items: the input is not valid")
+	// ErrRefused — the file of the item breaks a rule of CheckFile. The input of
+	// the caller is not the cause.
+	ErrRefused = errors.New("items: the item file is refused")
 	// ErrFull — the item directory holds MaxFiles files or more.
 	ErrFull = errors.New("items: the directory holds the maximum number of files")
 	// ErrRead — the item directory or an item file cannot be read.
@@ -58,6 +59,21 @@ var (
 	// ErrWrite — the item directory or an item file cannot be written.
 	ErrWrite = errors.New("items: write failed")
 )
+
+// InputError is an error of the class ErrInvalid. Rule is the masked text of the
+// rule that the input breaks, without the text of the class.
+type InputError struct{ Rule string }
+
+// Error returns the text of the class and the rule.
+func (e *InputError) Error() string { return ErrInvalid.Error() + ": " + e.Rule }
+
+// Unwrap returns the class, so errors.Is(err, ErrInvalid) is true.
+func (e *InputError) Unwrap() error { return ErrInvalid }
+
+// invalid returns an InputError for a rule.
+func invalid(format string, args ...any) error {
+	return &InputError{Rule: MaskLine(fmt.Sprintf(format, args...))}
+}
 
 // Seams for tests of a failed create. A test that replaces one must not run in
 // parallel.
@@ -96,7 +112,23 @@ type Created struct {
 	Item     Item     // the file that holds the text after the call
 	GroupID  string   // id of the root
 	New      bool     // false: no new line, no file
+	Repeats  int      // repeat files of the group after the call
 	Warnings []string // truncated text
+	Skipped  []string // one text for each file that the search for the root skipped
+}
+
+// Skipped is one file that Scan leaves out of the groups.
+type Skipped struct {
+	Name   string // the name of the directory entry
+	Unread bool   // true: the read failed (ErrRead). false: CheckFile refuses the file
+	Text   string // the masked text of CheckFile
+}
+
+// Listing is the result of Scan.
+type Listing struct {
+	Groups   []Group   // oldest first
+	Skipped  []Skipped // the files that CheckFile refuses or cannot read
+	Warnings []string  // the text of each skipped file, and a text when the directory holds too many files
 }
 
 // Dir returns the item directory of the worktree at worktreeRoot.
@@ -113,19 +145,26 @@ func Dir(worktreeRoot string) string {
 // not ErrRead. Any other failed read gives an error that matches ErrRead. The
 // text of these two can hold a path of the file system: mask it with MaskLine.
 func CheckFile(worktreeRoot, name string) (Item, error) {
-	refuse := func(format string, args ...any) (Item, error) {
-		return Item{}, errors.New(MaskLine("items: " + name + ": " + fmt.Sprintf(format, args...)))
+	it, _, err := readItem(worktreeRoot, name)
+	return it, err
+}
+
+// readItem does the work of CheckFile with one read. raw holds the bytes that
+// the item comes from.
+func readItem(worktreeRoot, name string) (it Item, raw []byte, err error) {
+	refuse := func(format string, args ...any) (Item, []byte, error) {
+		return Item{}, nil, errors.New(MaskLine("items: " + name + ": " + fmt.Sprintf(format, args...)))
 	}
-	readErr := func(err error) (Item, error) {
+	readErr := func(err error) (Item, []byte, error) {
 		if errors.Is(err, fs.ErrNotExist) {
-			return Item{}, fmt.Errorf("items: %s: the file does not exist: %w", name, err)
+			return Item{}, nil, fmt.Errorf("items: %s: the file does not exist: %w", name, err)
 		}
-		return Item{}, fmt.Errorf("%w: %s: %w", ErrRead, name, err)
+		return Item{}, nil, fmt.Errorf("%w: %s: %w", ErrRead, name, err)
 	}
 
 	// The name check comes first: a valid id cannot leave the directory.
-	id, ok := strings.CutSuffix(name, fileExt)
-	if !ok || !ValidID(id) {
+	id, ok := IDFromName(name)
+	if !ok {
 		return refuse("the file name is not <YYYYMMDDThhmmssZ>-<6 hex characters>%s", fileExt)
 	}
 
@@ -149,7 +188,7 @@ func CheckFile(worktreeRoot, name string) (Item, error) {
 	}
 	defer func() { _ = f.Close() }()
 	// One byte over the limit is enough to see that the file is too large.
-	raw, err := io.ReadAll(io.LimitReader(f, FileMaxBytes+1))
+	raw, err = io.ReadAll(io.LimitReader(f, FileMaxBytes+1))
 	if err != nil {
 		return readErr(err)
 	}
@@ -157,13 +196,13 @@ func CheckFile(worktreeRoot, name string) (Item, error) {
 		return refuse("the file is larger than the limit of %d bytes", FileMaxBytes)
 	}
 
-	it, err := ParseItem(id, raw)
+	it, err = ParseItem(id, raw)
 	if err != nil {
 		// The text of ParseItem names the file. It can also copy a header
 		// value from the disk, so it goes through the mask too.
-		return Item{}, errors.New(MaskLine(err.Error()))
+		return Item{}, nil, errors.New(MaskLine(err.Error()))
 	}
-	return it, nil
+	return it, raw, nil
 }
 
 // Create stores the text of in as a new file, or finds that an open item holds
@@ -181,33 +220,84 @@ func CheckFile(worktreeRoot, name string) (Item, error) {
 // Create ignores in.ID and in.Parent. The id comes from now, and so does
 // Created when in.Created is empty. No existing file changes.
 func Create(worktreeRoot string, in Item, now time.Time) (Created, error) {
+	createMu.Lock()
+	defer createMu.Unlock()
+
 	it, err := maskItem(in, now)
 	if err != nil {
 		return Created{}, err
 	}
-
-	createMu.Lock()
-	defer createMu.Unlock()
-
 	names, err := readNames(worktreeRoot)
 	if err != nil {
 		return Created{}, err
 	}
-	groups, _ := groupNames(worktreeRoot, it.Kind, names, ListMaxFiles)
+	return create(worktreeRoot, it, names, scanNames(worktreeRoot, it.Kind, names, ListMaxFiles), now)
+}
 
+// CreateNumbered is Create with the key <in.Key>-<n>. n is the smallest number
+// from 1 that gives a key that no open item and no repeat of the kind uses. The
+// choice of the key and the write are one step, so two parallel calls in one
+// process never get the same key.
+//
+// key is set also when err is not nil, so that the caller can name it.
+func CreateNumbered(worktreeRoot string, in Item, now time.Time) (out Created, key string, err error) {
+	createMu.Lock()
+	defer createMu.Unlock()
+
+	names, readErr := readNames(worktreeRoot)
+	var list Listing
+	if readErr == nil {
+		list = scanNames(worktreeRoot, in.Kind, names, ListMaxFiles)
+	}
+	in.Key = freeKey(list.Groups, in.Key)
+	it, err := maskItem(in, now)
+	switch {
+	case err != nil:
+		return Created{}, in.Key, err
+	case readErr != nil:
+		return Created{}, in.Key, readErr
+	}
+	out, err = create(worktreeRoot, it, names, list, now)
+	return out, in.Key, err
+}
+
+// freeKey returns prefix-n with the smallest n that no file of groups uses. A
+// repeat keeps the key of its own call, so its key counts too.
+func freeKey(groups []Group, prefix string) string {
+	used := map[string]bool{}
+	for _, g := range groups {
+		used[g.Root.Key] = true
+		for _, r := range g.Repeats {
+			used[r.Key] = true
+		}
+	}
+	for n := 1; ; n++ {
+		if key := fmt.Sprintf("%s-%d", prefix, n); !used[key] {
+			return key
+		}
+	}
+}
+
+// create does the work of Create for the masked item it. names holds the
+// entries of the directory and list its open items. The caller holds createMu.
+// On an error, the result holds only Skipped.
+func create(worktreeRoot string, it Item, names []string, list Listing, now time.Time) (Created, error) {
 	var (
-		out       Created
+		out       = Created{Skipped: list.Warnings}
+		failed    = Created{Skipped: list.Warnings}
 		text      string
 		truncated bool
+		err       error
 	)
-	if root, ok := findRoot(groups, it); ok {
+	if root, ok := findRoot(list.Groups, it); ok {
+		out.Repeats = len(root.Repeats)
 		held := root.lines()
 		text, truncated = TruncateBody(newLines(held, it.Body))
 		// The second check is for a line that is longer than the body limit.
 		// The store holds only its first part, so the full line looks new in
 		// each call. The truncated text shows that it is there already.
 		if newLines(held, text) == "" {
-			out = Created{Item: root.Root, GroupID: root.Root.ID}
+			out.Item, out.GroupID = root.Root, root.Root.ID
 			if truncated {
 				out.Warnings = []string{truncatedWarning(it.Key)}
 			}
@@ -223,26 +313,27 @@ func Create(worktreeRoot string, in Item, now time.Time) (Created, error) {
 	}
 
 	if len(names) >= MaxFiles {
-		return Created{}, fmt.Errorf("%w: %d files, the limit is %d", ErrFull, len(names), MaxFiles)
+		return failed, fmt.Errorf("%w: %d files, the limit is %d", ErrFull, len(names), MaxFiles)
 	}
 
 	data, err := it.Render()
 	if err != nil {
-		return Created{}, fmt.Errorf("%w: %w", ErrInvalid, err)
+		return failed, invalid("%s", err)
 	}
 	if len(data) > FileMaxBytes {
 		// YAML escapes some characters, so header values that are inside
 		// their own limit can still make a file that List skips.
-		return Created{}, fmt.Errorf("%w: the item file has %d bytes, the limit is %d", ErrInvalid, len(data), FileMaxBytes)
+		return failed, invalid("the item file has %d bytes, the limit is %d", len(data), FileMaxBytes)
 	}
 
 	it.ID, err = writeNew(Dir(worktreeRoot), data, now)
 	if err != nil {
-		return Created{}, err
+		return failed, err
 	}
 	out.Item, out.New, out.GroupID = it, true, it.ID
 	if it.Parent != "" {
 		out.GroupID = it.Parent
+		out.Repeats++
 	}
 	return out, nil
 }
@@ -252,17 +343,23 @@ func Create(worktreeRoot string, in Item, now time.Time) (Created, error) {
 // the text of CheckFile. A missing directory is an empty list. A directory that
 // cannot be read gives ErrRead.
 func List(worktreeRoot, kind string) (groups []Group, warnings []string, err error) {
-	return listMax(worktreeRoot, kind, ListMaxFiles)
+	list, err := Scan(worktreeRoot, kind)
+	return list.Groups, list.Warnings, err
 }
 
-// listMax does the work of List. List sends ListMaxFiles.
-func listMax(worktreeRoot, kind string, maxFiles int) (groups []Group, warnings []string, err error) {
+// Scan is List with a record for each skipped file, for a caller that needs the
+// name of the file or the reason and not only the text.
+func Scan(worktreeRoot, kind string) (Listing, error) {
+	return scanMax(worktreeRoot, kind, ListMaxFiles)
+}
+
+// scanMax does the work of Scan. Scan sends ListMaxFiles.
+func scanMax(worktreeRoot, kind string, maxFiles int) (Listing, error) {
 	names, err := readNames(worktreeRoot)
 	if err != nil {
-		return nil, nil, err
+		return Listing{}, err
 	}
-	groups, warnings = groupNames(worktreeRoot, kind, names, maxFiles)
-	return groups, warnings, nil
+	return scanNames(worktreeRoot, kind, names, maxFiles), nil
 }
 
 // Find returns the groups that idOrKey names. A valid item id names the group
@@ -288,9 +385,8 @@ func Find(groups []Group, idOrKey string) []Group {
 	return found
 }
 
-// Row returns g in the row shape of the old store, which is the output shape of
-// the tools. The description holds the root text and each repeat text, with a
-// blank line between them.
+// Row returns g in the output shape of the tools. The description holds the root
+// text and each repeat text, with a blank line between them.
 func (g Group) Row() history.DeferredIssue {
 	texts := make([]string, 0, 1+len(g.Repeats))
 	texts = append(texts, g.Root.Body)
@@ -363,7 +459,7 @@ func maskItem(in Item, now time.Time) (Item, error) {
 		it.Created = now.UTC().Format(time.RFC3339)
 	}
 	if err := it.validate(); err != nil {
-		return Item{}, fmt.Errorf("%w: %s", ErrInvalid, MaskLine(err.Error()))
+		return Item{}, invalid("%s", err)
 	}
 	return it, nil
 }
@@ -428,7 +524,7 @@ func readNames(worktreeRoot string) ([]string, error) {
 	names := make([]string, 0, len(entries))
 	var other []string
 	for _, e := range entries {
-		if id, ok := strings.CutSuffix(e.Name(), fileExt); ok && ValidID(id) {
+		if _, ok := IDFromName(e.Name()); ok {
 			names = append(names, e.Name())
 		} else {
 			other = append(other, e.Name())
@@ -437,11 +533,12 @@ func readNames(worktreeRoot string) ([]string, error) {
 	return append(names, other...), nil
 }
 
-// groupNames reads the first maxFiles files of names and returns the groups of
-// kind, with one warning for each skipped file.
-func groupNames(worktreeRoot, kind string, names []string, maxFiles int) (groups []Group, warnings []string) {
+// scanNames reads the first maxFiles files of names and returns the groups of
+// kind, with one record and one warning for each skipped file.
+func scanNames(worktreeRoot, kind string, names []string, maxFiles int) Listing {
+	var out Listing
 	if len(names) > maxFiles {
-		warnings = append(warnings, fmt.Sprintf(
+		out.Warnings = append(out.Warnings, fmt.Sprintf(
 			"The item directory holds %d files. The list shows the oldest %d files only.", len(names), maxFiles))
 		names = names[:maxFiles]
 	}
@@ -452,12 +549,15 @@ func groupNames(worktreeRoot, kind string, names []string, maxFiles int) (groups
 		case errors.Is(err, fs.ErrNotExist):
 			// Another call closed the item after the read of the directory.
 		case err != nil:
-			warnings = append(warnings, MaskLine(err.Error()))
+			s := Skipped{Name: name, Unread: errors.Is(err, ErrRead), Text: MaskLine(err.Error())}
+			out.Skipped = append(out.Skipped, s)
+			out.Warnings = append(out.Warnings, s.Text)
 		case kind == "" || it.Kind == kind:
 			list = append(list, it)
 		}
 	}
-	return groupItems(list), warnings
+	out.Groups = groupItems(list)
+	return out
 }
 
 // groupItems puts each repeat into the group of its root item. Groups and
@@ -529,7 +629,7 @@ func writeNew(dir string, data []byte, now time.Time) (string, error) {
 			return "", fmt.Errorf("%w: %w", ErrWrite, err)
 		}
 		id := stamp + "-" + part
-		err = createFile(filepath.Join(dir, id+fileExt), data)
+		err = createFile(filepath.Join(dir, FileName(id)), data)
 		if err == nil {
 			return id, nil
 		}

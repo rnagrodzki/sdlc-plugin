@@ -23,7 +23,7 @@ export const benefits = [
   },
   {
     title: 'Supervised or unattended, by your choice',
-    text: 'Each commit and each pull request waits for your `yes`. `--auto` removes the questions, and `--dry-run` shows the steps before a run.',
+    text: 'Each code commit and each pull request waits for your `yes`. `--auto` removes the questions, and `--dry-run` shows the steps before a run.',
     skills: ['ship', 'commit', 'pr'],
   },
   {

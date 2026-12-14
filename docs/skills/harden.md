@@ -41,7 +41,7 @@ For a `plugin-defect` failure, it offers to file an issue with [`/sdlc:error-rep
 | Step 4: Branch on classification | skill | Prints the classification and the proposals that were not made. It routes to Step 5, to Step 6, or to the report that no proposal is useful. | The route | no | no `--from-learnings` |
 | Step 5: Present and apply | skill | Shows each proposal, asks for approval, and checks the edit before and after the write. It reverts a bad edit. With `--auto` it applies only the safe actions and stores the rest as pending deferred items. | The edits to the hardening surfaces, and the ship state record in a ship run | no | the route has at least one proposal |
 | Step 6: Plugin-defect route | skill | Shows the error report payload and asks whether to run `error-report`. With `--auto` it only shows the payload. | The filed issue, or the shown payload | no | the classification is `plugin-defect` |
-| Step 7: Learning capture | tool | Writes one failure log entry as an item file with the classification, the counts and the route. | The learnings entry | no | always. A halt or a cancel skips it |
+| Step 7: Learning capture | tool | Writes one failure log entry as an item file with the classification, the counts and the route. In a replay it also closes each deferred item whose rule edits are all done, and prints one line for each item. | The learnings entry and the closed items | no | always, also when `--from-learnings` finds no entry to triage. A halt or a cancel skips it |
 | Step 8: Run instructions | skill | Runs each instruction of the list, then prints `Instructions (harden): …`. | The summary line | yes | no stop, no plugin-defect route, not `--from-learnings`, and the list is not empty |
 
 ### Run facts
@@ -69,7 +69,7 @@ For a `plugin-defect` failure, it offers to file an issue with [`/sdlc:error-rep
 /sdlc:harden --from-learnings
 ```
 
-`/sdlc:harden` reads the failure log entries and makes one pass for each entry that it did not write. You approve each proposal, and an entry with an applied proposal is closed.
+`/sdlc:harden` reads the failure log entries and makes one pass for each entry that it did not write. You approve each proposal, and an entry with an applied proposal or with an existing rule that covers it is closed.
 
 **Replay the rule edits that an `--auto` run left pending:**
 
@@ -77,7 +77,7 @@ For a `plugin-defect` failure, it offers to file an issue with [`/sdlc:error-rep
 /sdlc:harden --failure-text "Pending rule edits: harden-pending-plan" --skill deferred
 ```
 
-`/sdlc:harden` drafts each edit of the deferred item `harden-pending-plan` again. Each edit goes through the normal approval prompt. [`/sdlc:deferred`](deferred.md) prints this command for you.
+`/sdlc:harden` drafts each edit of the open items with the key `harden-pending-plan` again, oldest item first. Each edit goes through the normal approval prompt. [`/sdlc:deferred`](deferred.md) prints this command for you.
 
 ## Reference
 

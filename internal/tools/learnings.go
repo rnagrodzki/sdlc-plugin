@@ -19,12 +19,12 @@ import (
 // learnings_log tool
 // ---------------------------------------------------------------------------
 
-// Limits of the read action. The texts of the input schema and of the tool
-// description repeat these numbers as literals, and a test compares them.
+// Limits of the read action. A struct tag cannot use a constant, so the texts of
+// the input schema repeat these numbers, and a test compares them.
 const (
 	learningsReadMax     = 200
 	learningsReadDefault = 50
-	learningsOffsetMax   = items.ListMaxFiles // 20000
+	learningsOffsetMax   = items.ListMaxFiles
 )
 
 // LearningsLogIn is the input for the learnings_log tool.
@@ -33,7 +33,7 @@ type LearningsLogIn struct {
 	Action string `json:"action" jsonschema:"enum=append,enum=read,enum=remove,enum=stats" jsonschema_description:"Selects the operation: \"append\", \"read\", \"remove\", or \"stats\"."`
 	// Entry is the text of the failure log entry (required for "append"). Its
 	// first line is the key of the item.
-	Entry string `json:"entry,omitempty" jsonschema_description:"Markdown text of the entry (required for action \"append\"). The first line is the key: an entry with the same first line is added to the open item. Blank lines are allowed. Example: \"## 2026-12-13 — execute: short title\\nWhat failed. Rule: what to do next time\""`
+	Entry string `json:"entry,omitempty" jsonschema_description:"Markdown text of the entry (required for action \"append\"). append only. The first line is the key: an entry with the same first line is added to the open item. Blank lines are allowed. Secrets, email addresses and paths of the home directory are masked before the write. A key over 500 characters and a text over 32768 bytes are cut. Example: \"## 2026-12-13 — execute: short title\\nWhat failed. Rule: what to do next time\""`
 	// IDs, for "remove", selects which entries to delete.
 	IDs []string `json:"ids,omitempty" jsonschema_description:"JSON array of 1 to 500 item ids from read. remove only. A repeated id counts one time. Example: [\"20261213T101500Z-3f9a1c\"]"`
 	// Limit, for "read", is the number of entries in the result.
@@ -41,45 +41,42 @@ type LearningsLogIn struct {
 	// Offset, for "read", is the number of newer entries to skip.
 	Offset int `json:"offset,omitempty" jsonschema_description:"Integer 0 to 20000, entries to skip. read only. Absent: 0. Example: 50"`
 	// RunID, for "append", links the entry to an execution run.
-	RunID string `json:"runId,omitempty" jsonschema_description:"Execution run ID to tag this entry for later linkage."`
+	RunID string `json:"runId,omitempty" jsonschema_description:"Run id that links the entry to an execution run. append only. Example: \"20260912T100024\""`
 	// Branch, for "append", links the entry to the branch of the run.
-	Branch string `json:"branch,omitempty" jsonschema_description:"Branch name to tag this entry for later linkage."`
+	Branch string `json:"branch,omitempty" jsonschema_description:"Branch name of the run. append only. stats takes the category of the entry from it. Example: \"feat/x\""`
 }
 
 // LearningsLogOut is the output for the learnings_log tool.
 type LearningsLogOut struct {
-	OK     bool   `json:"ok"`
-	Action string `json:"action"`
+	OK     bool   `json:"ok" jsonschema_description:"Always true: a failed call returns an error."`
+	Action string `json:"action" jsonschema_description:"The action that ran."`
 	// Path is the item directory, from the root of the active worktree.
-	Path string `json:"path"`
-	// Exists tells if the item directory exists after the call.
-	Exists bool `json:"exists"`
+	Path   string `json:"path" jsonschema_description:"The item directory, from the root of the active worktree."`
+	Exists bool   `json:"exists" jsonschema_description:"True when the item directory exists after the call."`
 	// ID is the id of the root item, for "append".
-	ID string `json:"id,omitempty"`
+	ID string `json:"id,omitempty" jsonschema_description:"append only: the id of the item that holds the entry. A repeat gives the id of the first item with this key."`
 	// Changed is false for an append whose text is there already.
-	Changed bool `json:"changed"`
-	// Warnings names each file that a read or a remove skipped, and tells when
-	// an append truncated its text.
-	Warnings []string `json:"warnings"`
+	Changed bool `json:"changed" jsonschema_description:"True when the call wrote or deleted a file. append gives false when the item holds the text already. read and stats always give false."`
+	// Deleted and AlreadyGone hold ids of the input of a remove.
+	Deleted     []string `json:"deleted,omitempty" jsonschema_description:"remove only: each id of the input whose entry was deleted, with its repeats. Two ids of one entry give one id here. Absent when none."`
+	AlreadyGone []string `json:"alreadyGone,omitempty" jsonschema_description:"remove only: each id of the input that had no file. Absent when none."`
+	Warnings    []string `json:"warnings" jsonschema_description:"One text for each file that a read, a remove or a stats skipped or could not delete, and one text when append cut the entry. Never null."`
 	// Entries is the page of a read. It is never null.
-	Entries []LearningEntryOut `json:"entries"`
-	// Total is the number of entries of a read, on all pages.
-	Total int                `json:"total"`
-	Next  string             `json:"next"`
-	Stats *LearningsStatsOut `json:"stats,omitempty"`
+	Entries []LearningEntryOut `json:"entries" jsonschema_description:"read only: one page of entries, newest first. Never null."`
+	Total   int                `json:"total" jsonschema_description:"read only: the number of entries on all pages. stats gives the number of entries in stats.totalEntries."`
+	Next    string             `json:"next" jsonschema_description:"The next action of the caller."`
+	Stats   *LearningsStatsOut `json:"stats,omitempty" jsonschema_description:"stats only: the counts of the failure log."`
 }
 
 // LearningEntryOut is one failure log entry: a root item and its repeats.
 type LearningEntryOut struct {
-	ID      string `json:"id"`
-	Key     string `json:"key"`
-	Created string `json:"created"`
-	Run     string `json:"run,omitempty"`
-	Branch  string `json:"branch,omitempty"`
-	// Body is the text of the root item and of each repeat, with a blank line
-	// between them.
-	Body    string `json:"body"`
-	Repeats int    `json:"repeats"`
+	ID      string `json:"id" jsonschema_description:"The id of the entry. remove takes it."`
+	Key     string `json:"key" jsonschema_description:"The first line of the entry."`
+	Created string `json:"created" jsonschema_description:"The time of the first append. RFC 3339, UTC."`
+	Run     string `json:"run,omitempty" jsonschema_description:"The runId of the first append. Absent when it had none."`
+	Branch  string `json:"branch,omitempty" jsonschema_description:"The branch of the first append. Absent when it had none."`
+	Body    string `json:"body" jsonschema_description:"The text of the first append, then the new lines of each repeat, with a blank line between them."`
+	Repeats int    `json:"repeats" jsonschema_description:"The number of later appends with the same key that added lines."`
 }
 
 // LearningsStatsOut is the aggregated result of the "stats" action: entry
@@ -158,14 +155,17 @@ func learningsFinish(worktreeRoot, action string, out LearningsLogOut) Learnings
 	return out
 }
 
-// learningsCheckFields refuses limit, offset and ids with an action that does
-// not read them, and a limit or an offset out of its range. The value 0 and an
+// learningsCheckFields refuses each field with an action that does not read it,
+// and a limit or an offset out of its range. The value 0, an empty text and an
 // empty list count as absent.
 func learningsCheckFields(in LearningsLogIn) error {
 	for _, f := range []struct {
 		name, action string
 		set          bool
 	}{
+		{"entry", "append", in.Entry != ""},
+		{"runId", "append", in.RunID != ""},
+		{"branch", "append", in.Branch != ""},
 		{"limit", "read", in.Limit != 0},
 		{"offset", "read", in.Offset != 0},
 		{"ids", "remove", len(in.IDs) > 0},
@@ -270,14 +270,7 @@ func learningsRead(worktreeRoot string, limit, offset int) (LearningsLogOut, err
 func learningsRemove(worktreeRoot string, ids []string) (LearningsLogOut, error) {
 	const what = "remove the failure log entries"
 
-	unique := make([]string, 0, len(ids))
-	seen := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		if !seen[id] {
-			seen[id] = true
-			unique = append(unique, id)
-		}
-	}
+	unique := items.UniqueIDs(ids)
 	refuse := func(msg string) (LearningsLogOut, error) {
 		return LearningsLogOut{}, &mcpserver.DomainError{
 			Msg:        msg + ". Nothing was deleted",
@@ -314,15 +307,16 @@ func learningsRemove(worktreeRoot string, ids []string) (LearningsLogOut, error)
 	}
 
 	out := LearningsLogOut{
-		Changed: res.Files > 0,
+		Changed:     res.Files > 0,
+		Deleted:     res.IDs,
+		AlreadyGone: res.AlreadyGone,
 		Next: fmt.Sprintf("Deleted %d entries, %d were gone already. The next commit_apply commits the delete.",
 			res.Groups, len(res.AlreadyGone)),
 	}
 	var unreadable, noAccess bool
 	for _, f := range res.Failed {
 		out.Warnings = append(out.Warnings, f.Error)
-		// A file that the store can read failed at the delete.
-		if _, getErr := items.Get(worktreeRoot, f.ID); getErr != nil {
+		if errors.Is(f.Err, items.ErrRefused) || errors.Is(f.Err, items.ErrRead) {
 			unreadable = true
 		} else {
 			noAccess = true
@@ -350,11 +344,6 @@ const learningsRecentWindow = 20
 const learningsTopPatternsLimit = 10
 
 var (
-	// learningsRunTagRe matches the "<!-- sdlc:run=X branch=Y -->" comment of
-	// a tagged entry in the old text log, capturing the branch name. The tag
-	// is a line of its own, so it is matched at the start of any line of the
-	// entry, not only the first.
-	learningsRunTagRe = regexp.MustCompile(`(?m)^<!--[ \t]*sdlc:run=\S+[ \t]+branch=(\S*)[ \t]*-->`)
 	// learningsSkillHeadingRe matches a "## <date> — <skill>: <title>" entry
 	// heading and captures the skill segment.
 	learningsSkillHeadingRe = regexp.MustCompile(`(?m)^##\s.*—\s*([A-Za-z][A-Za-z0-9_-]*)\s*:`)
@@ -377,16 +366,6 @@ type learningsPatternAgg struct {
 
 // learningsUncategorized is the category of an entry with no run or no branch.
 const learningsUncategorized = "uncategorized"
-
-// learningsEntryCategory infers a category from the branch in the run tag of an
-// entry of the old text log.
-func learningsEntryCategory(entry string) string {
-	m := learningsRunTagRe.FindStringSubmatch(entry)
-	if m == nil {
-		return learningsUncategorized
-	}
-	return learningsBranchCategory(m[1])
-}
 
 // learningsBranchCategory returns the prefix of a branch name (e.g. "feat/x" ->
 // "feat", "fix/y" -> "fix"), matching this repo's conventional-commit-style
@@ -514,7 +493,7 @@ func learningsItemStats(worktreeRoot string) (LearningsLogOut, error) {
 			skill:    learningsEntrySkill(g.Root.Body),
 			texts:    []string{g.Root.Body},
 		}
-		// The old text log tagged an entry only when it had a run.
+		// Only the branch of a run gives a category.
 		if g.Root.Run != "" {
 			e.category = learningsBranchCategory(g.Root.Branch)
 		}
@@ -547,12 +526,14 @@ func learningsItemStats(worktreeRoot string) (LearningsLogOut, error) {
 // ---------------------------------------------------------------------------
 
 // learningsLogDescription is the description of the learnings_log tool.
-const learningsLogDescription = "Adds, reads, removes or summarizes failure log entries. Each entry is one item file of kind learning in " + itemsRelDir + "/ of the active worktree. Git tracks the files, and the next commit_apply commits them.\n" +
-	"- append — Requires: entry. Optional: runId, branch. The first line is the key.\n" +
-	"- read — Optional: limit (1 to 200, default 50), offset (0 to 20000, default 0). Newest first. Returns entries and total.\n" +
-	"- remove — Requires: ids (1 to 500 item ids from read). Deletes the files of each entry. A file that cannot be read, a symlink or a directory stays and is named in warnings.\n" +
-	"- stats — no input. Counts by skill and category.\n" +
-	"Errors: DomainError for bad input, DataError when the directory is full, InfraError for a file failure."
+var learningsLogDescription = fmt.Sprintf(`Adds, reads, removes or summarizes failure log entries. Each entry is one item file of kind learning in %[1]s/ of the active worktree. Git tracks the files, and the next commit_apply commits them.
+- append — Requires: entry. Optional: runId, branch. The first line is the key. The text is masked, and a text over %[6]d bytes is cut with a warning. Returns id and changed.
+- read — Optional: limit (1 to %[2]d, default %[3]d), offset (0 to %[4]d, default 0). Newest first. Returns entries {id, key, created, run, branch, body, repeats} and total.
+- remove — Requires: ids (1 to %[5]d item ids from read). Deletes the files of each entry. A file that cannot be read, a symlink or a directory stays and is named in warnings. Returns changed, deleted and alreadyGone.
+- stats — no input. Returns stats: counts by skill and category, the most frequent "Rule:" lessons, recentFailures and lastUpdated.
+Each action also returns path, exists, warnings and next. A field with an action that does not read it is refused.
+Errors: DomainError for bad input, DataError when the directory is full, InfraError for a file failure.`,
+	itemsRelDir, learningsReadMax, learningsReadDefault, learningsOffsetMax, items.MaxIDs, items.BodyMaxBytes)
 
 // RegisterLearningsTools registers the learnings_log tool on the server.
 func RegisterLearningsTools(s *mcpserver.Server) {

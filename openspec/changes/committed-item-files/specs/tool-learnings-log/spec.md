@@ -34,6 +34,7 @@ The `remove` action SHALL delete every file of the entry of each id in `ids`. A 
 - **WHEN** `remove` is called with one id that has a file and one id that has none
 - **THEN** the call succeeds
 - **AND** `next` contains `Deleted 1 entries, 1 were gone already`
+- **AND** `deleted` holds the first id, `alreadyGone` holds the second id, and `changed` is `true`
 
 ### Requirement: Remove id validation
 The `remove` action SHALL check the whole `ids` list before it deletes a file, and SHALL delete nothing when a check fails.
@@ -56,7 +57,7 @@ The `remove` action SHALL check the whole `ids` list before it deletes a file, a
 ## MODIFIED Requirements
 
 ### Requirement: Actions and inputs
-The tool SHALL select its operation from the `action` input and SHALL refuse `limit`, `offset` or `ids` that the action does not read.
+The tool SHALL select its operation from the `action` input and SHALL refuse a field that the action does not read.
 
 | Action | Required inputs | Optional inputs | Changes files | Result |
 |---|---|---|---|---|
@@ -111,7 +112,7 @@ The tool SHALL select its operation from the `action` input and SHALL refuse `li
 | Condition | Class | Message / Suggestion (short) |
 |---|---|---|
 | `limit` below 0 or over 200, `offset` below 0 or over 20000 | `DomainError` | names both ranges and the sent value |
-| `limit`, `offset` or `ids` with another action | `DomainError` | `Remove <field>. Only <action> reads it.` |
+| `entry`, `runId`, `branch`, `limit`, `offset` or `ids` with another action | `DomainError` | `Remove <field>. Only <action> reads it.` |
 
 #### Scenario: Entry with a blank line
 - **WHEN** `entry` has a blank line between two paragraphs

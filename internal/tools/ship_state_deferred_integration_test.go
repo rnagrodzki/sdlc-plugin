@@ -197,8 +197,8 @@ func TestIntegration_ShipStateDeferred_UnusableStore(t *testing.T) {
 
 	text := shipStateCall(t, "defer", map[string]any{"severity": "medium", "file": "internal/a.go", "title": "unchecked error"})
 	wantTexts(t, text, "Item file not written: ", "The run state holds the item until the cleanup of the run.",
-		"Call ship_state with action deferred_add, detail.id review-deferred-",
-		"and detail.description unchecked error, then continue. Do not repeat the first call.")
+		`Call ship_state with action deferred_add and these values, each a JSON string: detail.id "review-deferred-`,
+		`detail.description "internal/a.go [medium] unchecked error — reason: below-threshold.". Then continue. Do not repeat the first call.`)
 
 	res, text := callRegisteredShipStateText(t, map[string]any{
 		"action": "deferred_add",

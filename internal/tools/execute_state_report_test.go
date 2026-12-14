@@ -1118,6 +1118,32 @@ enabled = false
 	}
 }
 
+// TestExecState_Report_LearningsCountNamesSkippedFile pins that a file that the
+// count skips is a warning of the report and not a silent lower count.
+func TestExecState_Report_LearningsCountNamesSkippedFile(t *testing.T) {
+	const bad = "20260101T000000Z-ffffff.md"
+	root := t.TempDir()
+	createExecState(t, root, "feat/report", map[string]any{
+		"branch":    "feat/report",
+		"startedAt": "2025-06-15T09:00:00Z",
+	})
+	writeFile(t, filepath.Join(items.Dir(root), bad), "no header\n")
+
+	result, err := executeState(root, root, ExecuteStateIn{Action: "report", Branch: "feat/report"}, fixedClock(testNow))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	var got []string
+	for _, w := range result.(ExecutionReportOut).Warnings {
+		if strings.HasPrefix(w.Summary, linkedLearningsSkipped) {
+			got = append(got, w.Summary)
+		}
+	}
+	if len(got) != 1 || !strings.Contains(got[0], bad) {
+		t.Errorf("warnings of the count = %q, want one that names %s", got, bad)
+	}
+}
+
 func TestExecState_Report_LearningsCountError_Warning(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, paths.DataDir, "config.toml"), "")

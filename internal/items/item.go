@@ -1,9 +1,7 @@
-// Package items stores deferred items and failure log entries as one
-// Markdown file each under .sdlc-v2/items/, so git shares them across a team.
-//
 // This file holds the file format: the Item type, its writer (Render) and its
 // reader (ParseItem). Item.Body is the text after the header. A file that
 // exists is an open item, so the header has no status field.
+
 package items
 
 import (
@@ -11,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -49,6 +48,35 @@ type Item struct {
 
 var idRe = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{6}$`)
 
+// fileExt ends the name of each item file. The text before it is the item id.
+const fileExt = ".md"
+
+// FileName returns the name of the item file of id.
+func FileName(id string) string {
+	return id + fileExt
+}
+
+// IDFromName returns the item id in the file name name. ok is false when name is
+// not the name of an item file.
+func IDFromName(name string) (id string, ok bool) {
+	id, ok = strings.CutSuffix(name, fileExt)
+	if !ok || !ValidID(id) {
+		return "", false
+	}
+	return id, true
+}
+
+// Priorities returns the accepted values of Item.Priority, highest first. An
+// item can also have no priority.
+func Priorities() []string {
+	return []string{history.PriorityHigh, history.PriorityMedium, history.PriorityLow}
+}
+
+// ValidPriority reports whether p is one of Priorities.
+func ValidPriority(p string) bool {
+	return slices.Contains(Priorities(), p)
+}
+
 // ValidID reports whether id has the form <YYYYMMDDThhmmssZ>-<6 lower-case
 // hex characters>. The check also refuses each id that could leave the items
 // directory when joined to it, such as "../x", an absolute path, or a name
@@ -81,9 +109,9 @@ func (i Item) Render() ([]byte, error) {
 
 // ParseItem decodes the item file raw and gives it the id id. A line end of
 // CR LF reads as LF, one line end after the last line is optional, and an
-// unknown header field is ignored. Each error names the file, id + ".md".
+// unknown header field is ignored. Each error names the file.
 func ParseItem(id string, raw []byte) (Item, error) {
-	name := id + ".md"
+	name := FileName(id)
 	if !ValidID(id) {
 		return Item{}, fmt.Errorf("items: %s: the id is not valid", name)
 	}
@@ -124,9 +152,7 @@ func (i Item) validate() error {
 	if i.Parent != "" && !ValidID(i.Parent) {
 		return fmt.Errorf("parent %q is not a valid id", i.Parent)
 	}
-	switch i.Priority {
-	case "", history.PriorityHigh, history.PriorityMedium, history.PriorityLow:
-	default:
+	if i.Priority != "" && !ValidPriority(i.Priority) {
 		return fmt.Errorf("unknown priority %q", i.Priority)
 	}
 	if strings.TrimSpace(i.Body) == "" {

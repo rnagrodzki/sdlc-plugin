@@ -2368,6 +2368,44 @@ func TestMCPFailureRecord_IsItsOwnEntry(t *testing.T) {
 	}
 }
 
+// TestMcpFailureRecord_Registered pins the rendered output of the registered tool:
+// the first call, the second call of the same day, and a failed write.
+func TestMcpFailureRecord_Registered(t *testing.T) {
+	root := t.TempDir()
+	initGitFixture(t, root)
+	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(root))
+	t.Chdir(root)
+	args := map[string]any{"tool": "test_tool", "httpStatus": 401, "errorMessage": "unauthorized access", "sessionId": "s-1"}
+
+	call := func(wantErr bool, wants ...string) {
+		t.Helper()
+		res, text := callRegisteredTool(t, RegisterMCPFailureTools, "mcp_failure_record", args)
+		if res.IsError != wantErr {
+			t.Fatalf("IsError = %v, want %v:\n%s", res.IsError, wantErr, text)
+		}
+		for _, want := range wants {
+			if !strings.Contains(text, want) {
+				t.Errorf("output does not contain %q:\n%s", want, text)
+			}
+		}
+	}
+
+	call(false, "Item file written. The next commit_apply commits it.", "class: auth", "sessionId: s-1", "recorded: true")
+	files := itemFileNames(t, root)
+	if len(files) != 1 {
+		t.Fatalf("item files = %v, want one", files)
+	}
+	id := strings.TrimSuffix(files[0], ".md")
+	call(false, "Continue. Do not repeat the call.", "recorded: false", "id: "+id,
+		"Item "+id+" holds a failure of this tool and class from today. The new error text is not stored.")
+
+	if err := os.RemoveAll(items.Dir(root)); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, items.Dir(root), "a file, not a directory")
+	call(true, "record mcp failure", "Check the access rights of .sdlc-v2/items, then try again.")
+}
+
 func TestMcpFailureRecordRequiresTool(t *testing.T) {
 	root := t.TempDir()
 	_, err := mcpFailureRecord(root, root, MCPFailureRecordIn{})

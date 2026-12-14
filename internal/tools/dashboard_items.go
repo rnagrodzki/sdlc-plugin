@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/rnagrodzki/sdlc-plugin/internal/history"
 	"github.com/rnagrodzki/sdlc-plugin/internal/items"
 )
 
@@ -111,7 +110,7 @@ func DashboardItemGet(root, id string) (DashboardItemOut, error) {
 	}
 	v, err := items.Get(root, id)
 	if err != nil {
-		return DashboardItemOut{}, itemStoreError(id, err, true)
+		return DashboardItemOut{}, itemStoreError(id, err)
 	}
 	it := v.Item
 	return DashboardItemOut{
@@ -147,21 +146,23 @@ func DashboardItemSave(root, id, version string, body, priority *string) (Dashbo
 	case !items.ValidID(id):
 		return DashboardItemSaveOut{}, itemBadID(id)
 	case version == "":
-		return DashboardItemSaveOut{}, itemInvalid("The version is absent. Send the version that the read of the item returned.")
+		return DashboardItemSaveOut{}, itemInvalid("The version is absent.", "Send the version that the read of the item returned.")
 	case body == nil:
-		return DashboardItemSaveOut{}, itemInvalid("The body is absent. Send the full text of the item.")
+		return DashboardItemSaveOut{}, itemInvalid("The body is absent.", "Send the full text of the item.")
 	case strings.TrimSpace(*body) == "":
-		return DashboardItemSaveOut{}, itemInvalid("The body is empty. An item needs a text that is not empty.")
+		return DashboardItemSaveOut{}, itemInvalid("The body is empty.", "Send a text that is not empty, or delete the item.")
 	case len(*body) > items.BodyMaxBytes:
-		return DashboardItemSaveOut{}, itemInvalid(fmt.Sprintf("The body has %d bytes. The limit is %d bytes.", len(*body), items.BodyMaxBytes))
-	case priority != nil && !itemPriorityAllowed(*priority):
-		return DashboardItemSaveOut{}, itemInvalid(fmt.Sprintf("The priority %q is not allowed. Use %s, %s or %s.",
-			items.MaskLine(*priority), history.PriorityHigh, history.PriorityMedium, history.PriorityLow))
+		return DashboardItemSaveOut{}, itemInvalid(
+			fmt.Sprintf("The body has %d bytes. The limit is %d bytes.", len(*body), items.BodyMaxBytes), "Send a shorter text.")
+	case priority != nil && !items.ValidPriority(*priority):
+		return DashboardItemSaveOut{}, itemInvalid(
+			fmt.Sprintf("The priority %q is not allowed.", items.MaskLine(*priority)),
+			"Use one of these priorities: "+strings.Join(items.Priorities(), ", ")+".")
 	}
 
 	v, err := items.Save(root, id, version, *body, priority)
 	if err != nil {
-		return DashboardItemSaveOut{}, itemSaveError(root, id, err)
+		return DashboardItemSaveOut{}, itemStoreError(id, err)
 	}
 
 	msg := "Saved. The edit is not committed. The next item commit takes it."
@@ -180,19 +181,13 @@ func DashboardItemSave(root, id, version string, body, priority *string) (Dashbo
 // A bad id, an empty list and a list over items.MaxIDs give ITEM_INVALID, and
 // no file changes. A failed read of the item directory gives ITEM_WRITE_FAILED.
 func DashboardItemDelete(root string, ids []string) (DashboardItemDeleteOut, error) {
-	unique := make([]string, 0, len(ids))
-	seen := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		if !seen[id] {
-			seen[id] = true
-			unique = append(unique, id)
-		}
-	}
+	unique := items.UniqueIDs(ids)
 	switch {
 	case len(unique) == 0:
-		return DashboardItemDeleteOut{}, itemInvalid(fmt.Sprintf("The list of ids is empty. Send 1 to %d item ids.", items.MaxIDs))
+		return DashboardItemDeleteOut{}, itemInvalid("The list of ids is empty.", fmt.Sprintf("Send 1 to %d item ids.", items.MaxIDs))
 	case len(unique) > items.MaxIDs:
-		return DashboardItemDeleteOut{}, itemInvalid(fmt.Sprintf("The list has %d ids. The limit is %d ids.", len(unique), items.MaxIDs))
+		return DashboardItemDeleteOut{}, itemInvalid(
+			fmt.Sprintf("The list has %d ids. The limit is %d ids.", len(unique), items.MaxIDs), "Send the ids in more than one request.")
 	}
 	for _, id := range unique {
 		if !items.ValidID(id) {
@@ -203,7 +198,7 @@ func DashboardItemDelete(root string, ids []string) (DashboardItemDeleteOut, err
 	// The kind is "": the page shows both kinds.
 	res, err := items.Delete(root, "", unique)
 	if err != nil {
-		return DashboardItemDeleteOut{}, itemStoreError("", err, false)
+		return DashboardItemDeleteOut{}, itemStoreError("", err)
 	}
 
 	out := DashboardItemDeleteOut{
@@ -243,48 +238,29 @@ func itemNoun(n int) string {
 	return "items"
 }
 
-func itemPriorityAllowed(p string) bool {
-	switch p {
-	case history.PriorityHigh, history.PriorityMedium, history.PriorityLow:
-		return true
-	}
-	return false
-}
-
-// itemInvalid is the ITEM_INVALID error for an input that breaks a rule. rule
-// is the Suggestion: it names the rule, the limit and the sent size.
-func itemInvalid(rule string) *ItemError {
+// itemInvalid is the ITEM_INVALID error for an input that breaks a rule. rule is
+// the Message: it names the field, the limit and the sent size. recovery is the
+// Suggestion: it names the input that passes.
+func itemInvalid(rule, recovery string) *ItemError {
 	return &ItemError{
 		Code:       ItemCodeInvalid,
 		Status:     http.StatusBadRequest,
-		Message:    "The item request is not valid.",
-		Suggestion: rule,
+		Message:    rule,
+		Suggestion: recovery,
 	}
 }
 
 // itemBadID is the ITEM_INVALID error for an id of a wrong form. The message
 // names the sent size, not the text, because the text can hold private data.
 func itemBadID(id string) *ItemError {
-	return itemInvalid(fmt.Sprintf("The id has %d bytes and is not an item id. %s", len(id), itemIDForm))
+	return itemInvalid(fmt.Sprintf("The id has %d bytes and is not an item id.", len(id)), itemIDForm)
 }
 
-// itemSaveError maps an error of items.Save. The store gives ErrInvalid for
-// both a refused file and a rule of the input that it checks after the read, so
-// a second read tells the two apart.
-func itemSaveError(root, id string, err error) *ItemError {
-	fileRefused := false
-	if errors.Is(err, items.ErrInvalid) {
-		_, getErr := items.Get(root, id)
-		fileRefused = errors.Is(getErr, items.ErrInvalid)
-	}
-	return itemStoreError(id, err, fileRefused)
-}
-
-// itemStoreError maps an error of the item store to an ItemError. fileRefused
-// is true when an ErrInvalid comes from a file that CheckFile refuses, and false
-// when it comes from a rule of the input. id is the item of a file error.
-func itemStoreError(id string, err error, fileRefused bool) *ItemError {
+// itemStoreError maps an error of the item store to an ItemError. id is the item
+// of a file error.
+func itemStoreError(id string, err error) *ItemError {
 	text := items.MaskLine(err.Error())
+	var input *items.InputError
 	switch {
 	case errors.Is(err, items.ErrGone):
 		return &ItemError{Code: ItemCodeGone, Status: http.StatusNotFound,
@@ -292,13 +268,12 @@ func itemStoreError(id string, err error, fileRefused bool) *ItemError {
 	case errors.Is(err, items.ErrChanged):
 		return &ItemError{Code: ItemCodeChanged, Status: http.StatusConflict,
 			Message: "The item changed after the page read it.", Suggestion: itemChangedSuggestion, Cause: err}
-	case errors.Is(err, items.ErrInvalid) && fileRefused:
+	case errors.Is(err, items.ErrRefused):
 		return &ItemError{Code: ItemCodeInvalid, Status: http.StatusBadRequest,
 			Message:    "The item file cannot be used: " + text,
 			Suggestion: "Correct the header of " + itemRelPath(id) + ", or delete the file.", Cause: err}
-	case errors.Is(err, items.ErrInvalid):
-		rule := strings.TrimPrefix(err.Error(), items.ErrInvalid.Error()+": ")
-		e := itemInvalid(itemSentence(items.MaskLine(rule)))
+	case errors.As(err, &input):
+		e := itemInvalid(itemSentence(input.Rule), "Correct the input that the message names, then try again.")
 		e.Cause = err
 		return e
 	}

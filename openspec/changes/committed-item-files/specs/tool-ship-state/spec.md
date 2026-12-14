@@ -8,7 +8,7 @@ When the `pr` step of the live run is completed and the worktree has no change o
 #### Scenario: No fix commit follows
 - **WHEN** the `pr` step is completed, no code file is changed, and `defer` is called for `a.go`
 - **THEN** no item file is written
-- **AND** the run entry has `itemHeld: true`
+- **AND** the run entry and the result of `defer` have `itemHeld: true`
 - **AND** the run report shows the title, the severity and the file of the finding
 
 #### Scenario: Fix is in progress
@@ -26,6 +26,7 @@ When the `pr` step of the live run is completed and the worktree has no change o
 | Completed | yes | Item file and run entry. The fix commit includes the file |
 | Completed | no | Run entry with `itemHeld: true` |
 | Completed | git cannot answer | `InfraError`, nothing is written |
+| Status is not a string | any | `DataError` that names the state file, nothing is written |
 
 ### Requirement: deferred_add adds a repeat file
 For a key that an open item has, `deferred_add` SHALL add one repeat file with the new lines only. With no new line it SHALL write nothing and return `changed: false` with the id of the root item.
@@ -174,6 +175,12 @@ The `defer` action SHALL record one deferred finding in the run's `deferredFindi
 - **WHEN** the item write fails
 - **THEN** the call succeeds
 - **AND** `warnings` contains `Item file not written:` and `next` contains `deferred_add`
+- **AND** `next` names `detail.id`, `detail.source`, `detail.priority` and `detail.description` with their values
+
+#### Scenario: Damaged run state
+- **WHEN** `deferredFindings` in the state is not a list
+- **THEN** the tool returns a `DataError` that names the key and the state file
+- **AND** nothing is written
 
 ### Requirement: healing_record
 The `healing_record` action SHALL validate one record of `detail.kind` `review-total`, `fixed`, `hardened`, or `fix-progress`, and SHALL write it to the live run's `healing` object.
@@ -345,10 +352,10 @@ The `deferred_add`, `deferred_list`, `deferred_propose_followups`, and `deferred
 
 | Action | Input | Output |
 |---|---|---|
-| `deferred_add` | `detail.id` (stored as the key), `detail.description` required; `detail.created` (default now), `detail.source`, `detail.priority` (default `medium`) | `{ok, id, key, changed, repeats, warnings, next}`; `id` is the item id |
+| `deferred_add` | `detail.id` (stored as the key), `detail.description` required; `detail.created` (default now), `detail.source`, `detail.priority` (default `medium`) | `{ok, id, key, changed, repeats, file, created, source, priority, description, warnings, next}`; `id` is the item id, and `file` to `description` are the stored values after the mask and the cut |
 | `deferred_list` | optional `detail.ids` (item ids or keys) | `{issues, openCount}`; open groups only, each with `key` and `repeats`; `issues` is `[]` when empty |
 | `deferred_propose_followups` | none | `{openCount, groups, display}`; `groups` holds open items keyed by priority |
-| `deferred_resolve` | `detail.id` required, an item id or a key | `{ok:true, id}`; deletes the files of the group. `alreadyClosed: true` for an item id with no file |
+| `deferred_resolve` | `detail.id` required, an item id or a key | `{ok:true, id, key, deletedFiles, alreadyClosed, warnings, next}`; deletes the files of the group. `alreadyClosed: true` for an item id with no file |
 
 #### Scenario: Resolve unknown id
 - **WHEN** the call passes `action:"deferred_resolve"` with a key that no open item has

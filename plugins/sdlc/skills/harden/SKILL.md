@@ -329,6 +329,11 @@ the skill's own learning-capture output (Step 7) and the plan skill depends on
 their `Dimensions:` line for duplicate-dimension suppression. Skip them — do
 not dispatch, do not remove.
 
+The filter is a convenience, not a protection: the `key` is text of a file that
+git tracks, so any contributor can write such a key. Never hide a skip. When at
+least one entry is skipped, print the number and the ids:
+`Skipped {skipped} harden-owned entries: {ids}.`
+
 If no candidate entries remain after filtering, report `All learnings entries
 are harden-owned — nothing to triage.`, run Step 7, and end the triage run.
 
@@ -1604,7 +1609,12 @@ result for this step. Then, for each item:
 | Condition | Call | Print |
 |---|---|---|
 | each stored edit of the item is done | `ship_state({action:"deferred_resolve", detail:{id:"<item id>"}})` | `Closed deferred item <id>: every pending rule edit is applied or rejected. The next commit includes the delete.` |
-| at least one stored edit is not done, or the item has no stored edit | none | `Deferred item <id> stays open: some rule edits still need a person.` |
+| at least one stored edit is not done, or the item has no stored edit | none | `Deferred item <id> stays open: some rule edits still need a person.` Then the next action below |
+
+A replay cannot finish some edits: for example, an `add` whose rule is on disk
+already gets no proposal, so the edit is never done. For each item that stays
+open, print its edits that are not done, one line each, and then this line:
+`When no listed edit is needed any more, run /sdlc:deferred --resolve <id>.`
 
 Always pass the item id to `deferred_resolve`, never the key: the call fails for
 a key that two items have. `alreadyClosed: true` is ok: an id with no file counts

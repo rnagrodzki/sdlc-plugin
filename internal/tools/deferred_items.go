@@ -9,8 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/rnagrodzki/sdlc-plugin/internal/history"
 	"github.com/rnagrodzki/sdlc-plugin/internal/items"
@@ -20,12 +18,12 @@ import (
 
 // itemsRelDir is the item directory as the texts of the tools name it: the
 // path from the root of the active worktree.
-const itemsRelDir = paths.DataDir + "/" + paths.ItemsSubdir
+const itemsRelDir = paths.ItemsRelDir
 
 // Recovery texts of the item store errors (itemsRecovery).
 const (
 	itemsFullRecovery   = "Close deferred items with /sdlc:deferred or failure log entries with /sdlc:harden --from-learnings, then try again."
-	itemsAccessRecovery = "Check the access rights of " + itemsRelDir + ", then try again."
+	itemsAccessRecovery = "Make sure that " + itemsRelDir + " is a directory and that the disk has free space. Check the access rights of " + itemsRelDir + ", then try again."
 )
 
 // errUnknownDeferredKey is the Cause of the DomainError that
@@ -33,15 +31,10 @@ const (
 // reads it as "already resolved".
 var errUnknownDeferredKey = errors.New("no open deferred item has this key")
 
-// deferredKeyMu makes the choice of a free key and the write of the item one
-// step, so two parallel defer calls in one second never get the same key. It
-// covers one process.
-var deferredKeyMu sync.Mutex
-
 // itemRelPath returns the path of the item file of id from the root of the
 // active worktree.
 func itemRelPath(id string) string {
-	return itemsRelDir + "/" + id + ".md"
+	return itemsRelDir + "/" + items.FileName(id)
 }
 
 // groupRows returns each group as a row, in the order of groups. It never
@@ -65,13 +58,12 @@ func deferredRows(worktreeRoot string) (rows []history.DeferredIssue, warnings [
 	return groupRows(groups), warnings, nil
 }
 
-// addDeferredItem creates an item, or finds that its text is already there.
-// row.Key is the key of the item. row.ID and row.Status are not used: the store
-// makes the item id, and a file that exists is open. An empty row.Created gets
-// the time now. err is the error of the store: map it with itemsError or with
-// itemNotWritten.
-func addDeferredItem(worktreeRoot string, row history.DeferredIssue, now time.Time) (items.Created, error) {
-	return items.Create(worktreeRoot, items.Item{
+// deferredItem returns the item of kind deferred that row describes. row.Key is
+// the key of the item. row.ID and row.Status are not used: the store makes the
+// item id, and a file that exists is open. The store gives an empty row.Created
+// the time of the call.
+func deferredItem(row history.DeferredIssue) items.Item {
+	return items.Item{
 		Kind:     items.KindDeferred,
 		Key:      row.Key,
 		Created:  row.Created,
@@ -82,47 +74,42 @@ func addDeferredItem(worktreeRoot string, row history.DeferredIssue, now time.Ti
 		Line:     row.Line,
 		Reason:   row.Reason,
 		Body:     row.Description,
-	}, now)
+	}
 }
 
-// nextDeferredKey returns prefix-n with the smallest n that no open item uses.
-// rows are the rows of deferredRows.
-func nextDeferredKey(rows []history.DeferredIssue, prefix string) string {
-	used := make(map[string]bool, len(rows))
-	for _, r := range rows {
-		used[r.Key] = true
-	}
-	for n := 1; ; n++ {
-		if key := fmt.Sprintf("%s-%d", prefix, n); !used[key] {
-			return key
-		}
-	}
+// resolvedDeferred is the result of resolveDeferredItem.
+type resolvedDeferred struct {
+	ID            string   // the root item. The input when AlreadyClosed is true
+	Key           string   // the key of the root item. "" when AlreadyClosed is true
+	Files         int      // deleted files
+	AlreadyClosed bool     // the input is an item id with no file
+	Warnings      []string // one text for each file that the store skips
 }
 
 // resolveDeferredItem deletes the one group that idOrKey names: an item id (of
-// the root item or of a repeat) or a key. alreadyClosed is true for an item id
-// with no file. Every error is ready for the caller of the tool:
+// the root item or of a repeat) or a key. Every error is ready for the caller of
+// the tool:
 //
 //   - DomainError: an unknown key (Cause errUnknownDeferredKey), a key that two
 //     groups have, or the id of a failure log entry;
 //   - DataError: the file of the id cannot be read, or the store refuses it;
 //   - InfraError: the item directory cannot be read, or a file of the group
 //     cannot be deleted. The root item goes last, so the group stays open.
-func resolveDeferredItem(worktreeRoot, idOrKey string) (alreadyClosed bool, err error) {
+func resolveDeferredItem(worktreeRoot, idOrKey string) (resolvedDeferred, error) {
 	const what = "delete the deferred item"
 	// The list comes first, so a directory that cannot be read is told from one
 	// file that cannot be read.
-	groups, _, err := items.List(worktreeRoot, items.KindDeferred)
+	groups, warnings, err := items.List(worktreeRoot, items.KindDeferred)
 	if err != nil {
-		return false, itemsError(what, err)
+		return resolvedDeferred{}, itemsError(what, err)
 	}
 
 	id := idOrKey
+	found := items.Find(groups, idOrKey)
 	if !items.ValidID(idOrKey) {
-		found := items.Find(groups, idOrKey)
 		switch len(found) {
 		case 0:
-			return false, &mcpserver.DomainError{
+			return resolvedDeferred{}, &mcpserver.DomainError{
 				Msg:        fmt.Sprintf("no open deferred item in %s has the key %q", itemsRelDir, items.MaskLine(idOrKey)),
 				Suggestion: "Call deferred_list and use an id from its result.",
 				Cause:      errUnknownDeferredKey,
@@ -134,27 +121,29 @@ func resolveDeferredItem(worktreeRoot, idOrKey string) (alreadyClosed bool, err 
 			for _, g := range found {
 				ids = append(ids, g.Root.ID)
 			}
-			return false, &mcpserver.DomainError{
+			return resolvedDeferred{}, &mcpserver.DomainError{
 				Msg:        fmt.Sprintf("%d open deferred items have the key %q. Nothing was deleted", len(found), items.MaskLine(idOrKey)),
 				Suggestion: "Call deferred_resolve with one of these item ids: " + strings.Join(ids, ", ") + ".",
 			}
 		}
 	}
 
+	out := resolvedDeferred{ID: id, Warnings: warnings}
 	it, err := items.Get(worktreeRoot, id)
 	switch {
 	case errors.Is(err, items.ErrGone):
-		return true, nil
-	case errors.Is(err, items.ErrInvalid), errors.Is(err, items.ErrRead):
-		return false, &mcpserver.DataError{
+		out.AlreadyClosed = true
+		return out, nil
+	case errors.Is(err, items.ErrRefused), errors.Is(err, items.ErrRead):
+		return resolvedDeferred{}, &mcpserver.DataError{
 			Msg:        fmt.Sprintf("the item file %s cannot be used, and it stays: %s", itemRelPath(id), items.MaskLine(err.Error())),
 			Suggestion: "Correct the header of " + itemRelPath(id) + ", or delete the file.",
 			Cause:      err,
 		}
 	case err != nil:
-		return false, itemsError(what, err)
+		return resolvedDeferred{}, itemsError(what, err)
 	case it.Item.Kind != items.KindDeferred:
-		return false, &mcpserver.DomainError{
+		return resolvedDeferred{}, &mcpserver.DomainError{
 			Msg:        fmt.Sprintf("the item %s is not a deferred item. Nothing was deleted", id),
 			Suggestion: "This id is a failure log entry. Use learnings_log with action remove.",
 		}
@@ -162,12 +151,27 @@ func resolveDeferredItem(worktreeRoot, idOrKey string) (alreadyClosed bool, err 
 
 	res, err := items.Delete(worktreeRoot, items.KindDeferred, []string{id})
 	if err != nil {
-		return false, itemsError(what, err)
+		return resolvedDeferred{}, itemsError(what, err)
 	}
 	if len(res.Failed) > 0 {
-		return false, itemsError(what, errors.New(res.Failed[0].Error))
+		f := res.Failed[0]
+		return resolvedDeferred{}, &mcpserver.InfraError{
+			Msg:        what + ": " + f.Error,
+			Suggestion: itemsAccessRecovery,
+			Cause:      f.Err,
+		}
 	}
-	return len(res.AlreadyGone) > 0, nil
+	if len(res.AlreadyGone) > 0 {
+		out.AlreadyClosed = true
+		return out, nil
+	}
+	out.Files = res.Files
+	out.ID, out.Key = it.Item.ID, it.Item.Key
+	if len(found) > 0 {
+		// The id can name a repeat. The group has the id and the key of its root.
+		out.ID, out.Key = found[0].Root.ID, found[0].Root.Key
+	}
+	return out, nil
 }
 
 // itemsRecovery returns the recovery text for an error of the item store.
@@ -177,8 +181,8 @@ func itemsRecovery(err error) string {
 		return itemsFullRecovery
 	case errors.Is(err, items.ErrInvalid):
 		return fmt.Sprintf("Correct the input that the message names, then try again. "+
-			"An item needs a key and a text that is not empty. A priority is high, medium or low. "+
-			"The item file holds at most %d bytes.", items.FileMaxBytes)
+			"An item needs a key and a text that is not empty. A priority is one of: %s. "+
+			"The item file holds at most %d bytes.", strings.Join(items.Priorities(), ", "), items.FileMaxBytes)
 	}
 	return itemsAccessRecovery
 }
@@ -199,18 +203,18 @@ func itemsError(what string, err error) error {
 }
 
 // itemNotWritten gives the warning and the next text after a failed item write
-// of defer and issue-draft. err is the error of the store. key and title are
-// the input of the deferred_add call that writes the item. inRunState says that
-// a run state holds the item.
-func itemNotWritten(err error, key, title string, inRunState bool) (warning, next string) {
+// of defer and issue-draft. err is the error of the store. row holds the input of
+// the deferred_add call that writes the item: key, description, source and
+// priority. inRunState says that a run state holds the item.
+func itemNotWritten(err error, row history.DeferredIssue, inRunState bool) (warning, next string) {
 	warning = "Item file not written: " + strings.TrimRight(items.MaskLine(err.Error()), ".") + "."
 	if inRunState {
 		warning += " The run state holds the item until the cleanup of the run."
 	} else {
 		warning += " Nothing stores this item."
 	}
-	next = fmt.Sprintf("Call ship_state with action deferred_add, detail.id %s and detail.description %s, then continue. Do not repeat the first call.",
-		items.MaskLine(key), items.MaskLine(title))
+	next = fmt.Sprintf("Call ship_state with action deferred_add and these values, each a JSON string: detail.id %q, detail.source %q, detail.priority %q, detail.description %q. Then continue. Do not repeat the first call.",
+		items.MaskLine(row.Key), items.MaskLine(row.Source), row.Priority, items.MaskText(row.Description))
 	if errors.Is(err, items.ErrFull) {
 		// deferred_add fails too while the directory is full.
 		next = itemsFullRecovery + " " + next

@@ -589,7 +589,7 @@ func TestHardenHistoryNote(t *testing.T) {
 		t.Errorf("no error: note = %q, want empty", got)
 	}
 	if got, want := hardenHistoryNote([]string{"a", "b"}, nil),
-		" The history store could not be read, so the manifest's history section may miss runs or open deferred items (history.readErrors): a; b."; got != want {
+		" Run records or item files could not be read, so the manifest's history section may miss runs or open deferred items (history.readErrors): a; b."; got != want {
 		t.Errorf("read errors: note = %q, want %q", got, want)
 	}
 	if got, want := hardenHistoryNote([]string{"a"}, errors.New("disk full")),

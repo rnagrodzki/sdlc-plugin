@@ -2175,6 +2175,25 @@ func TestShipStateReport_LinkedLearningsCountsTheActiveWorktree(t *testing.T) {
 	}
 }
 
+// TestShipStateReport_LinkedLearningsNamesSkippedFile pins that a file that the
+// count skips is an issue of the report and not a silent lower count.
+func TestShipStateReport_LinkedLearningsNamesSkippedFile(t *testing.T) {
+	const bad = "20260101T000000Z-ffffff.md"
+	root := shipReportRoot(t)
+	createShipReportState(t, root, nil)
+	writeFile(t, filepath.Join(items.Dir(root), bad), "no header\n")
+
+	var got []string
+	for _, issue := range runShipReport(t, root, nil).Issues {
+		if sum, _ := issue.(map[string]any)["summary"].(string); strings.HasPrefix(sum, linkedLearningsSkipped) {
+			got = append(got, sum)
+		}
+	}
+	if len(got) != 1 || !strings.Contains(got[0], bad) {
+		t.Errorf("issues of the count = %q, want one that names %s", got, bad)
+	}
+}
+
 func TestShipStateReport_LinkedLearningsUnreadableDirectoryWarns(t *testing.T) {
 	root := shipReportRoot(t)
 	createShipReportState(t, root, nil)

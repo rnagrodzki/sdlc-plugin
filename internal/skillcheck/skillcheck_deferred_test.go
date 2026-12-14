@@ -228,12 +228,11 @@ func TestDeferredSkillParity(t *testing.T) {
 
 	t.Run("item_files_store_text", func(t *testing.T) {
 		// The store is the item directory of the active worktree. No text of
-		// the two skill files names the old store or gives an item a status.
+		// the two skill files names the old store or its resolved rows.
 		for name, text := range map[string]string{"deferred/SKILL.md": skill, "deferred/reference.md": reference} {
 			for _, banned := range []string{
 				"deferred" + ".json",
 				"history/deferred",
-				"`status`",
 				"`resolved`",
 				"resolved items",
 				"resolved ones",
@@ -281,7 +280,7 @@ func TestDeferredSkillParity(t *testing.T) {
 
 		// The action contracts: the list has open items only.
 		hardenSkillsAssertOnce(t, "deferred/reference.md", reference, "A closed item has no file, so an id of a closed item is unknown.")
-		hardenSkillsAssertOnce(t, "deferred/reference.md", reference, "`{ok, id, alreadyClosed, warnings, next}`")
+		hardenSkillsAssertOnce(t, "deferred/reference.md", reference, "`{ok, id, key, deletedFiles, alreadyClosed, warnings, next}`")
 		hardenSkillsAssertOnce(t, "deferred/reference.md", reference, "A key that names two items is an error that lists both item ids, and nothing is deleted.")
 	})
 

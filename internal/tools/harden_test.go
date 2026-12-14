@@ -1727,6 +1727,25 @@ func TestComputeSkillRecommendations_FromItems(t *testing.T) {
 	}
 }
 
+// A skipped item file makes the pattern counts too low, so it is a load error
+// of the surface. The other files still count.
+func TestComputeSkillRecommendations_SkippedFileIsLoadError(t *testing.T) {
+	root := t.TempDir()
+	for n := 1; n <= 3; n++ {
+		seedLearning(t, root, n, "run the verify command first")
+	}
+	writeFile(t, filepath.Join(items.Dir(root), "notes.txt"), "not an item")
+
+	errs := []surfaceLoadError{}
+	got := computeSkillRecommendations(root, &errs)
+	if len(got) != 1 || got[0].PatternCount != 3 {
+		t.Errorf("recommendations = %+v, want one with 3 entries", got)
+	}
+	if len(errs) != 1 || errs[0].Surface != "skill-recommendation" || !strings.Contains(errs[0].Message, "notes.txt") {
+		t.Errorf("load errors = %+v, want one that names notes.txt", errs)
+	}
+}
+
 func TestComputeSkillRecommendations_NoItemsGivesEmptyList(t *testing.T) {
 	errs := []surfaceLoadError{}
 	got := computeSkillRecommendations(t.TempDir(), &errs)

@@ -43,10 +43,10 @@ At the end, ship prints the step table, the decisions log and the deferred findi
 | verify-openspec | tool | Runs the strict OpenSpec validation of the change. | A validation result | yes | in the steps list and a change exists |
 | archive-openspec | tool | Asks for consent, checks that no other tracked edit is open, syncs the `tasks.md` boxes when boxes are open, and archives the change. An agent commits the archive with `/sdlc:commit`. | The archive commit | no | a change exists |
 | harden | skill | Runs `/sdlc:harden` through the Skill tool to propose guardrail edits. | Approved guardrail edits | yes | in the steps list |
-| learnings-commit | tool | Writes one failure log entry and commits the item files. | The item commit | no | always |
+| learnings-commit | tool | Writes one failure log entry. The item commit is a separate action: it runs at [four points](ship/pipeline-steps.md#log-step-learnings-commit), also when this step is not in the list. | The entry file, for the item commit | yes | in the steps list, the default |
 | pr | agent | Creates the pull request, or updates the open one. Pushes with a lease when the branch is already on the remote. | The PR URL | no | always |
-| verify-pipeline | tool | Polls the CI checks of the PR. An agent fixes a failed run. | The CI verdict | yes | in the steps list |
-| await-remote-review | tool | Polls for the review of an automated reviewer and reads the Copilot overview header. An agent runs `/sdlc:received-review` when the review is actionable. | The remote review verdict | yes | in the steps list |
+| verify-pipeline | tool | Polls the CI checks of the PR. An agent fixes a failed run. Ship commits the fix and does not push it. | The CI verdict | yes | in the steps list |
+| await-remote-review | tool | Polls for the review of an automated reviewer and reads the Copilot overview header. An agent runs `/sdlc:received-review` when the review is actionable. Ship commits the fixes and does not push them. | The remote review verdict | yes | in the steps list |
 | step instructions | skill | After each step, runs the follow-up instructions of that step from the `[instructions]` config. | One result for each instruction | yes | the step has a list |
 | ship instructions | skill | After the last step, runs the `ship` list. | One result for each instruction | yes | the config has a `ship` list |
 | end card | tool | Calls `dashboard_card` again with `final` set to true at each exit after the start card: at success, and before the stop message of a step failure, an Error Recovery stop or a user stop. A config error, `--dry-run` and a stop before the confirmation end before the start card, so they show no card. | The final card | yes | a run that this invocation started |
@@ -57,7 +57,7 @@ At the end, ship prints the step table, the decisions log and the deferred findi
 |---|---|
 | Starts | With `/sdlc:ship`. With `--plan <path>` the run starts at execute. Ship stops first when that file is not an implementation plan: a preplan topic file, or a file with no task heading. Run `/sdlc:plan` to make a plan (see [Plan file check](ship/pipeline-steps.md#plan-file-check-at-the-start-of-a-run)). Without it the run starts at commit. A config error in `[instructions]` stops the run before the first step. |
 | Ends | After the last step of the list and the `ship` instruction list. Ship writes the run report, cleans up the run state and prints the summary. |
-| Asks the user | Between steps, unless `--auto` is set. With `--auto`, three cases still ask: resume or replace a run in flight on the branch, file a GitHub issue for an execute-step draft, and a critical question of an instruction whose `criticalQuestions` flag is `true`. |
+| Asks the user | Between steps, unless `--auto` is set. With `--auto`, three cases still ask: resume or replace a run in flight on the branch, push the branch after a fix of verify-pipeline or await-remote-review, and a critical question of an instruction whose `criticalQuestions` flag is `true`. The item commit never asks. After the follow-up triage it also pushes the branch. |
 | Resume | `/sdlc:ship --resume` continues from the saved progress of the run. A resumed run first runs the open instructions of the completed steps. |
 | Run card | In every client: a card in a client that supports MCP Apps, a text block in other clients. A start card, a card at each step after the first step, and an end card. No card for `--dry-run`, `--gc`, `--init-config`, `--resume`, or a stop before the confirmation ends. A stop of the plan file check prints "Run card: not shown, the run did not start." `--resume` prints `Run card: not shown on a resumed run.` and `--dry-run` prints `Run card: not shown in a dry run.` The run panel opens in a T3 Code thread only, when `ship_prepare` returns `t3ThreadId`. |
 
@@ -70,7 +70,7 @@ At the end, ship prints the step table, the decisions log and the deferred findi
 ```
 
 Runs the full pipeline with no confirmation prompt between steps.
-Three cases still ask: a run still in flight on the branch, a GitHub issue for an execute-step draft, and a critical question of an instruction that allows it.
+Three cases still ask: a run still in flight on the branch, the push after a fix of a CI failure or a remote review, and a critical question of an instruction that allows it.
 
 **Ship changes you already made**
 

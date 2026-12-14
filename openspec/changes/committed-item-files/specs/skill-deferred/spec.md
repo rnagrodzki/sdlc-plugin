@@ -19,6 +19,7 @@ The skill SHALL read and change deferred items only through `ship_state` actions
 #### Scenario: Resolve by id or by key
 - **WHEN** `detail.id` is an item id or a key of an open item
 - **THEN** `deferred_resolve` deletes the item files of that item
+- **AND** the result also has `key`, `deletedFiles`, `alreadyClosed`, `warnings` and `next`
 
 #### Scenario: Item id with no file
 - **WHEN** `detail.id` is an item id with no file

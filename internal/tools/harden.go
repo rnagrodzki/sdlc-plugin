@@ -474,8 +474,8 @@ func skillRecommendationPriority(count int) string {
 
 // computeSkillRecommendations is the skill-recommendation surface's loader,
 // following the same shape as loadReviewDimensions/loadCopilotInstructions:
-// populate a manifest field, record a surfaceLoadError on failure, and
-// return an empty (never nil) slice so the surface contributes nothing to
+// populate a manifest field, record a surfaceLoadError on failure and one for
+// each item file that was skipped (the counts then miss it), and return an empty (never nil) slice so the surface contributes nothing to
 // surfaceIDs when it finds nothing.
 //
 // It sources learningsItemStats (learnings.go, same package) — the Go function
@@ -494,6 +494,9 @@ func computeSkillRecommendations(worktreeRoot string, errs *[]surfaceLoadError) 
 			Message: fmt.Sprintf("learnings stats failed: %s", err.Error()),
 		})
 		return []SkillRecommendation{}
+	}
+	for _, w := range out.Warnings {
+		*errs = append(*errs, surfaceLoadError{Surface: "skill-recommendation", Message: w})
 	}
 	if out.Stats == nil {
 		return []SkillRecommendation{}

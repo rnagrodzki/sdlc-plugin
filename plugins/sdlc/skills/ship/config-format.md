@@ -100,7 +100,7 @@ There is no push field in the `ship` section. The `commit` and `commit-fixes` st
 | `"low"` | Critical + High + Medium + Low |
 | `"info"` | Critical + High + Medium + Low + Info (every finding) |
 
-At `"info"` (the default), every finding enters the `received-review` fix loop. At `"low"`, Info findings stay below the threshold. Findings below the threshold are not dropped: `ship` records each one through `ship_state` `defer` (reason `below-threshold`) as one item file in `<ACTIVE_ROOT>/.sdlc-v2/items/`, and Step 10 points to `/sdlc:deferred` for acting on them. That write is best-effort — when the `defer` narration carries `Item file not written:`, do not retry `defer`. Call `ship_state` `deferred_add` once with the `detail.id` the warning names, or name the finding as UNACCOUNTED in the summary.
+At `"info"` (the default), every finding enters the `received-review` fix loop. At `"low"`, Info findings stay below the threshold. Findings below the threshold are not dropped: `ship` records each one through `ship_state` `defer` (reason `below-threshold`) as one item file in `<ACTIVE_ROOT>/.sdlc-v2/items/`, and Step 10 points to `/sdlc:deferred` for acting on them. That write is best-effort — when the `defer` narration carries `Item file not written:`, do not retry `defer`. Call `ship_state` `deferred_add` once with the `detail.id` that the `next` text names, or name the finding as UNACCOUNTED in the summary.
 
 ### Legacy CLI sugar — not supported
 

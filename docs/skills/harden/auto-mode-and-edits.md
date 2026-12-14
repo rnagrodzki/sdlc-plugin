@@ -116,16 +116,30 @@ orchestrator dropped because it named one case and not a class of failure.
 
 To apply the pending edits, run the replay command (see [More
 examples](../harden.md#more-examples)). The edits go through the normal
-approval prompt. After the run, `/sdlc:harden` closes the item itself when each
-stored edit is applied, skipped by you, or on disk already. Closing deletes the
-item file, and the next commit includes the delete. `/sdlc:harden` prints one
-line:
+approval prompt.
 
-- `Closed deferred item <id>: every pending rule edit is applied or rejected.`:
+Two open items can have the same key, for example after a merge of two
+branches. One replay then covers each open item with that key:
+
+- `/sdlc:harden` makes one pass for each item, oldest first.
+- A cancel, a halt or another stop ends the whole run. Each item stays open.
+- A pre-flight repair or a dead-reference proposal that you skip is not asked
+  again in a later pass.
+
+After the last pass, `/sdlc:harden` closes each item itself when each stored
+edit of that item is applied, skipped by you, or on disk already. Closing
+deletes the item file, and the next commit includes the delete.
+`/sdlc:harden` prints one line for each item:
+
+- `Closed deferred item <id>: every pending rule edit is applied or rejected. The next commit includes the delete.`:
   the file is deleted.
 - `Deferred item <id> stays open: some rule edits still need a person.`: an edit
   is pending again, was reverted, or was skipped by a check (for example, the
-  rule changed after the edit was drafted). Run the same replay again.
+  rule changed after the edit was drafted). The skill lists these edits. Run
+  the same replay again. When you need no listed edit any more, run
+  `/sdlc:deferred --resolve <id>`.
+- `Deferred item <id> is still open. Its rule edits stay applied. Run the same replay again to close it.`:
+  the close failed. The skill prints the error of the tool first.
 - `Deferred item <id>: no open item with pending rule edits has this id or
   key.`: the id is wrong or the item is closed. Check the id with
   `/sdlc:deferred --list`.

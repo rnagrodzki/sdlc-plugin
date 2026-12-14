@@ -78,6 +78,12 @@ When git ignores `.sdlc-v2/items/` and the folder holds item files, the commit
 works and the result has this warning: `Git ignores .sdlc-v2/items, so new item
 files are not committed. Run /sdlc:setup and commit .sdlc-v2/.gitignore.`
 
+### Limit of the item message
+
+| Input | Limit | Over the limit |
+|---|---|---|
+| The message of the item commit | 2000 characters, not bytes | The tool refuses the call with an error. It makes no commit and does not cut the message. |
+
 ## The commit plan
 
 The skill shows this plan before it asks `Commit as shown?`. The layout comes

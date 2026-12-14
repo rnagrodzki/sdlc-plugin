@@ -93,6 +93,27 @@ func TestItemsIgnored_RootIgnoreFileHidesDirectory(t *testing.T) {
 	}
 }
 
+func TestItemsIgnored_LongGitOutputIsCut(t *testing.T) {
+	// git names the path of the broken .git file.
+	long := strings.Repeat("long-name-", 15)
+	dir := filepath.Join(t.TempDir(), long, long, long)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".git"), []byte("gitdir: missing\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := ItemsIgnored(dir)
+	if err == nil {
+		t.Fatal("ItemsIgnored with a broken .git file returned no error")
+	}
+	_, cause, found := strings.Cut(err.Error(), "exit 128: ")
+	if !found || len([]rune(cause)) != itemsIgnoredStderrMax {
+		t.Errorf("the cause has %d characters, want %d: %q", len([]rune(cause)), itemsIgnoredStderrMax, err)
+	}
+}
+
 func TestItemsIgnored_NoRepositoryIsError(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(dir))

@@ -1,13 +1,12 @@
-// Package items stores deferred items and failure log entries as one Markdown
-// file each, so git can share them across a team.
-//
 // This file holds the mask and the size limits of item text. An item can reach
 // a public commit and stays in the git history, so each caller masks private
 // data first and truncates second. The shared mask in internal/telemetry stays
 // unchanged: other callers need real paths in their texts.
+
 package items
 
 import (
+	"fmt"
 	"os"
 	"regexp"
 	"strings"
@@ -24,10 +23,10 @@ const (
 	// LineMaxRunes is the length limit of one header value and of each text that
 	// a warning or an error copies. The "…" at the end is part of the limit.
 	LineMaxRunes = 500
-	// truncateMarker is the last line of a truncated body. The number in it is
-	// text: a test compares it with BodyMaxBytes.
-	truncateMarker = "[The text was truncated at 32 KiB.]"
 )
+
+// truncateMarker is the last line of a truncated body.
+var truncateMarker = fmt.Sprintf("[The text was truncated at %d KiB.]", BodyMaxBytes>>10)
 
 const (
 	redacted  = "[REDACTED]"
@@ -107,7 +106,7 @@ func TruncateBody(s string) (out string, truncated bool) {
 	if len(s) <= BodyMaxBytes {
 		return s, false
 	}
-	const tail = "\n" + truncateMarker
+	tail := "\n" + truncateMarker
 	cut := BodyMaxBytes - len(tail)
 	for cut > 0 && !utf8.RuneStart(s[cut]) {
 		cut--

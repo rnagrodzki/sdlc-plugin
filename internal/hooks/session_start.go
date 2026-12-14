@@ -424,7 +424,7 @@ func binarySkewPhase() []string {
 var itemsIgnoredFunc = gitx.ItemsIgnored
 
 // itemsDirRel is the item directory as the lines of the session start name it.
-const itemsDirRel = paths.DataDir + "/" + paths.ItemsSubdir
+const itemsDirRel = paths.ItemsRelDir
 
 // deferredBacklogPhase points at the triage skill when the item directory holds
 // open deferred items. Each item is one file under .sdlc-v2/items/, written at
@@ -451,14 +451,14 @@ func deferredBacklogPhase() []string {
 	if root == "" {
 		return nil
 	}
-	groups, warnings, err := items.List(root, "")
+	list, err := items.Scan(root, "")
 	if err != nil {
 		return []string{fmt.Sprintf("sdlc: deferred items cannot be read (%s) — check the access rights of %s", items.MaskLine(err.Error()), itemsDirRel)}
 	}
 
 	var lines []string
 	n := 0
-	for _, g := range groups {
+	for _, g := range list.Groups {
 		if g.Root.Kind == items.KindDeferred {
 			n++
 		}
@@ -467,11 +467,11 @@ func deferredBacklogPhase() []string {
 		lines = append(lines, fmt.Sprintf("sdlc: %d deferred item%s open — run /sdlc:deferred to triage", n, pluralS(n)))
 	}
 
-	if line := unreadableItemsLine(warnings); line != "" {
+	if line := unreadableItemsLine(list.Skipped); line != "" {
 		lines = append(lines, line)
 	}
 
-	if len(groups) > 0 {
+	if len(list.Groups) > 0 {
 		if line := itemsIgnoredLine(root); line != "" {
 			lines = append(lines, line)
 		}
@@ -479,30 +479,16 @@ func deferredBacklogPhase() []string {
 	return lines
 }
 
-// unreadableItemsLine returns the line for the item files that items.List
-// skipped, or "" when it skipped none. The warnings of items.List start with
-// "items: <name>: " or "items: read failed: <name>: ". Any other warning, such
-// as the one for a too large directory, names no file and is not counted.
-func unreadableItemsLine(warnings []string) string {
-	var names []string
-	for _, w := range warnings {
-		rest, ok := strings.CutPrefix(w, "items: ")
-		if !ok {
-			continue
-		}
-		rest = strings.TrimPrefix(rest, "read failed: ")
-		name, _, found := strings.Cut(rest, ": ")
-		if found && name != "" {
-			names = append(names, name)
-		}
-	}
-	switch len(names) {
+// unreadableItemsLine returns the line for the files that items.Scan skipped, or
+// "" when it skipped none.
+func unreadableItemsLine(skipped []items.Skipped) string {
+	switch len(skipped) {
 	case 0:
 		return ""
 	case 1:
-		return fmt.Sprintf("sdlc: 1 item file cannot be read — open %s/%s", itemsDirRel, items.MaskLine(names[0]))
+		return fmt.Sprintf("sdlc: 1 item file cannot be read — open %s/%s", itemsDirRel, items.MaskLine(skipped[0].Name))
 	default:
-		return fmt.Sprintf("sdlc: %d item files cannot be read — the first is %s/%s", len(names), itemsDirRel, items.MaskLine(names[0]))
+		return fmt.Sprintf("sdlc: %d item files cannot be read — the first is %s/%s", len(skipped), itemsDirRel, items.MaskLine(skipped[0].Name))
 	}
 }
 

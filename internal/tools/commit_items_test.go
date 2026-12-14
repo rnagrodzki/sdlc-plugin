@@ -2,9 +2,11 @@ package tools
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -154,7 +156,7 @@ func TestCommitApplyItems_CodeOnly(t *testing.T) {
 	if out.ItemsSHA != "" || out.ItemPaths == nil || len(out.ItemPaths) != 0 {
 		t.Errorf("itemsSha = %q, itemPaths = %#v, want no item commit and a non-nil empty list", out.ItemsSHA, out.ItemPaths)
 	}
-	if out.Next != commitApplyNext(nil, nil) {
+	if out.Next != commitApplyNext(commitScope{}) {
 		t.Errorf("Next = %q, want the text of a commit with no item files", out.Next)
 	}
 }
@@ -225,9 +227,12 @@ func TestCommitApplyItems_ItemCommitFails(t *testing.T) {
 	if len(out.Warnings) != 1 {
 		t.Fatalf("Warnings = %v, want one", out.Warnings)
 	}
-	wantContains(t, "warning", out.Warnings[0], "item hook says no", "The code commit stays. "+ciItemRetry)
+	wantContains(t, "warning", out.Warnings[0], "item hook says no", "The code commit stays. Correct the cause, then call commit_apply with itemsOnly: true and the same itemsMessage.")
 	if strings.Contains(out.Warnings[0], ciToken) {
 		t.Errorf("the warning holds the token: %q", out.Warnings[0])
+	}
+	if strings.Contains(out.Warnings[0], "xxx") {
+		t.Errorf("the warning holds the item message: %q", out.Warnings[0])
 	}
 	wantContains(t, "Summary", out.Summary, "3 item file(s) were NOT committed")
 	wantContains(t, "Next", out.Next, "itemsOnly: true")
@@ -246,6 +251,101 @@ func TestCommitApplyItems_ItemCommitFails(t *testing.T) {
 		t.Errorf("itemsSha = %q, want HEAD", out.ItemsSHA)
 	}
 	wantPaths(t, "item commit of the next call", commitPaths(t, dir, "HEAD"), ciAllPaths)
+}
+
+// The commit command works and the id cannot be read: the result must not say
+// that the item files are not committed.
+func TestCommitApplyItems_ItemCommitIDUnknown(t *testing.T) {
+	dir := newItemChangeRepo(t)
+	before := gitHead(t, dir)
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	script := "#!/bin/sh\nif [ \"$1\" = rev-parse ] && [ \"$2\" = HEAD ]; then echo no head >&2; exit 1; fi\nexec '" + realGit + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	oldPath := os.Getenv("PATH")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+oldPath)
+
+	out := mustApply(t, dir, CommitApplyIn{ItemsOnly: true})
+
+	t.Setenv("PATH", oldPath)
+	if gitHead(t, dir) == before {
+		t.Fatal("setup: the item commit did not land")
+	}
+	if out.ItemsSHA != "" || len(out.ItemPaths) != 0 || len(out.Warnings) != 1 {
+		t.Fatalf("itemsSha = %q, itemPaths = %v, warnings = %v, want one warning only", out.ItemsSHA, out.ItemPaths, out.Warnings)
+	}
+	wantContains(t, "warning", out.Warnings[0], "may already have landed", "no head", "Run git log -1 to check, then call commit_apply with itemsOnly: true")
+	if out.Next != itemsUnknownNext {
+		t.Errorf("Next = %q, want %q", out.Next, itemsUnknownNext)
+	}
+}
+
+// TestCommitApplyOut_Texts pins the full Next and Summary of each state.
+func TestCommitApplyOut_Texts(t *testing.T) {
+	const (
+		code     = "Commit created and nothing was left out. Report the sha above as the committed change."
+		codeWarn = "Commit created. Report the sha above as the committed change."
+		noCode   = "No code commit was made and message was not used: no code change was staged or tracked."
+		item     = "Item commit created. Report the itemsSha above too."
+		failed   = "The item files are NOT committed, and warnings names the cause. Correct the cause, then call commit_apply with itemsOnly: true."
+		unknown  = "The item commit may already have landed. Run git log -1 to check, then call commit_apply with itemsOnly: true: it commits only the item files that are still not committed."
+		read     = "Read warnings: they are about the item files."
+		sha      = "1111111111111111111111111111111111111111"
+		itemsSHA = "2222222222222222222222222222222222222222"
+
+		sumCode   = "Committed 1111111 with 2 file(s). No untracked paths were left out."
+		sumNoCode = "No code commit was made. No untracked paths were left out."
+		sumItem   = " Committed 3 item file(s) in a separate commit 2222222."
+		sumFailed = " 3 item file(s) were NOT committed."
+	)
+	landed := itemsResult{count: 3, sha: itemsSHA}
+	landedWarn := itemsResult{count: 3, sha: itemsSHA, warnings: []string{"w"}}
+	for _, tc := range []struct {
+		name        string
+		itemsOnly   bool
+		sha         string
+		r           itemsResult
+		next, summa string
+	}{
+		{"code only", false, sha, itemsResult{}, code, sumCode},
+		{"code, item warning", false, sha, itemsResult{warnings: []string{"w"}}, codeWarn + " " + read, sumCode},
+		{"code, itemsMessage not used", false, sha, itemsResult{unused: "u"}, code, sumCode},
+		{"code and items", false, sha, landed, code + " " + item, sumCode + sumItem},
+		{"code and items, item warning", false, sha, landedWarn, codeWarn + " " + item + " " + read, sumCode + sumItem},
+		{"code, item commit failed", false, sha, itemsResult{count: 3, failed: true, warnings: []string{"w"}}, codeWarn + " " + failed, sumCode + sumFailed},
+		{"code, item commit id unknown", false, sha, itemsResult{count: 3, unknown: true, warnings: []string{"w"}}, codeWarn + " " + unknown,
+			sumCode + " The commit of 3 item file(s) may already have landed: its id cannot be read."},
+		{"items only state with a message", false, "", landed, noCode + " " + item, sumNoCode + sumItem},
+		{"itemsOnly", true, "", landed, "Item commit created. Report the itemsSha above as the committed change. Code changes stay as they were.", sumNoCode + sumItem},
+		{"itemsOnly, no change", true, "", itemsResult{}, "No item file changed. Continue.", sumNoCode},
+		{"itemsOnly, failed", true, "", itemsResult{count: 3, failed: true, warnings: []string{"w"}}, failed, sumNoCode + sumFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := commitApplyOut(tc.itemsOnly, tc.sha, 2, tc.r, commitScope{})
+			if out.Next != tc.next {
+				t.Errorf("Next =\n%q, want\n%q", out.Next, tc.next)
+			}
+			if out.Summary != tc.summa {
+				t.Errorf("Summary =\n%q, want\n%q", out.Summary, tc.summa)
+			}
+		})
+	}
+}
+
+// The limits and the default message are literals in the field tags, because a
+// struct tag cannot read a constant.
+func TestCommitApplyIn_TagsNameTheConstants(t *testing.T) {
+	field, ok := reflect.TypeOf(CommitApplyIn{}).FieldByName("ItemsMessage")
+	if !ok {
+		t.Fatal("CommitApplyIn has no field ItemsMessage")
+	}
+	wantContains(t, "description of itemsMessage", field.Tag.Get("jsonschema_description"),
+		fmt.Sprintf("at most %d characters", itemsMessageMax), "Absent or blank: "+defaultItemsMessage+".")
 }
 
 // ---------------------------------------------------------------------------
@@ -433,8 +533,7 @@ func TestCommitApplyItems_NoItemChange(t *testing.T) {
 }
 
 func TestCommitApplyItems_ItemQueryFails(t *testing.T) {
-	const wantSugg = "Run git status, correct the named cause, then call commit_apply again."
-	apply := func(t *testing.T, dir, wantMsg string) {
+	apply := func(t *testing.T, dir, wantMsg, wantSugg string) {
 		t.Helper()
 		runGit(t, dir, "add", "-A", itemsRelDir)
 		writeRepoFile(t, dir, "initial.txt", "changed")
@@ -467,7 +566,7 @@ func TestCommitApplyItems_ItemQueryFails(t *testing.T) {
 		dir := newItemChangeRepo(t)
 		gitQueryMaxBytes = 1
 		t.Cleanup(func() { gitQueryMaxBytes = 0 })
-		apply(t, dir, "git status")
+		apply(t, dir, "git status", gitCapCause+"Remove each file that is not an item file from .sdlc-v2/items, then call commit_apply again.")
 	})
 	t.Run("step 3, locked index", func(t *testing.T) {
 		// git names the path of the lock, so a token in the folder name reaches the text.
@@ -475,7 +574,74 @@ func TestCommitApplyItems_ItemQueryFails(t *testing.T) {
 		if err := os.Rename(newItemChangeRepo(t), dir); err != nil {
 			t.Fatal(err)
 		}
-		apply(t, dir, "git reset")
+		apply(t, dir, "git reset", "Run git status, correct the named cause, then call commit_apply again.")
+	})
+}
+
+// The item query runs after the reset of step 3, so its error must put the
+// staged item files back.
+func TestCommitApplyItems_ItemQueryFailsAfterReset(t *testing.T) {
+	dir := newItemChangeRepo(t)
+	runGit(t, dir, "add", "-A", itemsRelDir)
+	statusBefore, headBefore := gitOutTrim(t, dir, "status", "--porcelain"), gitHead(t, dir)
+	stagedAtQuery := "not called"
+	itemChangesFunc = func(root string) ([]string, []string, error) {
+		stagedAtQuery = gitOutTrim(t, root, "diff", "--cached", "--name-only")
+		return nil, nil, errors.New("git status: broken " + ciToken)
+	}
+	t.Cleanup(func() { itemChangesFunc = itemChanges })
+
+	_, err := commitApply(dir, dir, CommitApplyIn{Message: "feat: x", SkipConfigCheck: true})
+
+	if stagedAtQuery != "" {
+		t.Errorf("staged at the query = %q, want nothing", stagedAtQuery)
+	}
+	var ie *mcpserver.InfraError
+	if !errors.As(err, &ie) {
+		t.Fatalf("error = %#v, want an InfraError", err)
+	}
+	if want := "item files in .sdlc-v2/items: git status: broken [token:REDACTED]"; ie.Msg != want {
+		t.Errorf("Msg = %q, want %q", ie.Msg, want)
+	}
+	if want := "Run git status, correct the named cause, then call commit_apply again."; ie.Suggestion != want {
+		t.Errorf("Suggestion = %q, want %q", ie.Suggestion, want)
+	}
+	if gitHead(t, dir) != headBefore || gitOutTrim(t, dir, "status", "--porcelain") != statusBefore {
+		t.Error("the failed call changed the repository")
+	}
+}
+
+func TestRestoreItems(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing")
+	restore := []string{itemRelPath(ciNewID)}
+	const recovery = "Run git add on these item files: " + itemsRelDir + "/" + ciNewID + ".md."
+
+	t.Run("nothing to restore", func(t *testing.T) {
+		applyErr := errors.New("cause")
+		if got := restoreItems(missing, nil, applyErr); got != applyErr {
+			t.Errorf("error = %v, want the error of the caller", got)
+		}
+	})
+	t.Run("DataError", func(t *testing.T) {
+		err := restoreItems(missing, restore, &mcpserver.DataError{Msg: "nothing to commit", Suggestion: "Add files."})
+		var de *mcpserver.DataError
+		if !errors.As(err, &de) {
+			t.Fatalf("error = %#v, want a DataError", err)
+		}
+		wantContains(t, "Msg", de.Msg, "nothing to commit", "are not staged now: "+restore[0])
+		if want := "Add files. " + recovery; de.Suggestion != want {
+			t.Errorf("Suggestion = %q, want %q", de.Suggestion, want)
+		}
+	})
+	t.Run("other error", func(t *testing.T) {
+		applyErr := errors.New("cause")
+		err := restoreItems(missing, restore, applyErr)
+		var ie *mcpserver.InfraError
+		if !errors.As(err, &ie) || !errors.Is(err, applyErr) {
+			t.Fatalf("error = %#v, want an InfraError with the cause", err)
+		}
+		wantContains(t, "Msg", ie.Msg, "cause", "are not staged now: "+restore[0])
+		wantContains(t, "Suggestion", ie.Suggestion, "Run git status", recovery, "call commit_apply again")
 	})
 }
 
@@ -531,6 +697,15 @@ func TestCommitApplyItems_IgnoreCheckFails(t *testing.T) {
 	if strings.Contains(out.Warnings[0], ciToken) {
 		t.Errorf("the warning holds the token: %q", out.Warnings[0])
 	}
+}
+
+func TestItemsIgnoredWarning_DirectoryNotReadable(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, items.Dir(dir), "a file, not a directory")
+
+	got := itemsIgnoredWarning(dir)
+
+	wantContains(t, "warning", got, "The item directory .sdlc-v2/items cannot be read: ", itemsAccessRecovery)
 }
 
 func TestCommitApplyItems_DirectoryIgnored(t *testing.T) {
@@ -757,6 +932,56 @@ func TestParseStatusZ(t *testing.T) {
 	}
 	if got := parseStatusZ(""); len(got) != 0 {
 		t.Errorf("parseStatusZ of no output = %+v", got)
+	}
+}
+
+// TestStatusEntry_States covers each pair of status characters of git status
+// --porcelain. The unmerged pairs are the list of the git-status manual.
+func TestStatusEntry_States(t *testing.T) {
+	unmerged := []string{"DD", "AU", "UD", "UA", "DU", "AA", "UU"}
+	for _, x := range " MTADRCU?" {
+		for _, y := range " MTADRCU?" {
+			pair := string(x) + string(y)
+			if pair == "  " || (x == '?') != (y == '?') {
+				continue // git never prints this pair
+			}
+			e := statusEntry{Index: byte(x), Worktree: byte(y)}
+			wantUnmerged := slices.Contains(unmerged, pair)
+			if !wantUnmerged && (x == 'U' || y == 'U') {
+				continue // git prints U in the unmerged pairs only
+			}
+			if got := e.unmerged(); got != wantUnmerged {
+				t.Errorf("%q: unmerged = %v, want %v", pair, got, wantUnmerged)
+			}
+			wantStaged := strings.ContainsRune("MTADRC", x) && !wantUnmerged
+			if got := e.staged(); got != wantStaged {
+				t.Errorf("%q: staged = %v, want %v", pair, got, wantStaged)
+			}
+		}
+	}
+}
+
+// The error names the subcommand and the cause, and never the commit message.
+func TestGitWithPaths_ErrorLeavesOutTheMessage(t *testing.T) {
+	repo := newCommitApplyRepo(t)
+	installHook(t, repo, "pre-commit", "printf 'x%.0s' $(seq 1 2000) >&2; exit 1")
+	writeRepoFile(t, repo, "initial.txt", "changed")
+	for name, dir := range map[string]string{
+		"git does not start": filepath.Join(t.TempDir(), "missing"),
+		"git fails":          repo,
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := gitWithPaths(dir, []string{"initial.txt"}, "commit", "-m", "the private text")
+			if err == nil {
+				t.Fatal("want an error")
+			}
+			if strings.Contains(err.Error(), "the private text") || !strings.HasPrefix(err.Error(), "git commit: ") {
+				t.Errorf("error = %q, want the subcommand and no message", err)
+			}
+			if n := len(err.Error()); n > gitCauseMax+100 {
+				t.Errorf("the error has %d bytes, want the cause cut at %d characters", n, gitCauseMax)
+			}
+		})
 	}
 }
 

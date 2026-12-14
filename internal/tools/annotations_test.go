@@ -178,7 +178,7 @@ var toolAnnotations = map[string]annotationPolicy{
 		destructive: true,
 		idempotent:  false,
 		openWorld:   true,
-		reason:      "configmigrate.MigrateWithBackup → tracked .sdlc-v2/config.toml; init materializes openspec/changes/<c>/ and runs git add; base-sync runs git fetch origin <base>",
+		reason:      "configmigrate.MigrateWithBackup → tracked .sdlc-v2/config.toml; init materializes openspec/changes/<c>/ and runs git add; base-sync runs git fetch origin <base>; issue-draft writes an item file under .sdlc-v2/items/",
 	},
 	"ship_state": {
 		title:       "Read or update ship run state",
@@ -186,7 +186,7 @@ var toolAnnotations = map[string]annotationPolicy{
 		destructive: true,
 		idempotent:  false,
 		openWorld:   true,
-		reason:      "configmigrate.MigrateWithBackup → tracked config.toml; commit-check runs git add -A -- ':!.sdlc-v2/' in the active worktree, which stages every change, untracked files that are not gitignored included; openWorld:true because commit-check runs git push to the origin remote (pushBestEffort) on both completing routes",
+		reason:      "configmigrate.MigrateWithBackup → tracked config.toml; commit-check runs git add -A -- ':!.sdlc-v2/' in the active worktree, which stages every change, untracked files that are not gitignored included; openWorld:true because commit-check runs git push to the origin remote (pushBestEffort) on both completing routes; defer and deferred_add write item files under .sdlc-v2/items/, and deferred_resolve and healing_record delete them",
 	},
 	"ship_prepare": {
 		title:       "Prepare ship pipeline run",

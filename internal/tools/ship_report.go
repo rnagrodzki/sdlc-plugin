@@ -61,7 +61,7 @@ type ShipRunReportOut struct {
 	// InstructionSummary counts the instruction records of the run. Its lines
 	// are [] when no record failed, did not run or was decided.
 	InstructionSummary instrSummaryOut `json:"instructionSummary"`
-	LinkedLearnings    int             `json:"linkedLearnings" jsonschema_description:"Count of failure log items in .sdlc-v2/items/ of the active worktree with the run id of this run. An item and its repeats count one time. A directory that cannot be read gives 0 and one warning."`
+	LinkedLearnings    int             `json:"linkedLearnings" jsonschema_description:"Count of failure log items in .sdlc-v2/items/ of the active worktree with the run id of this run. An item and its repeats count one time. 0 also when the run id is empty, the directory is missing or it cannot be read. issues names a directory that cannot be read, and each file that the count skipped."`
 	Display            string          `json:"display" render:"raw"` // pre-rendered report; emitted verbatim, never fenced
 	Path               string          `json:"path,omitempty"`
 	Written            bool            `json:"written"`
@@ -423,12 +423,19 @@ func buildShipRunReport(root, workDir, branch string, shipSt *state.State, forma
 	}
 	out.reviewWaves, out.reviewWavesNote = waves, wavesNote
 
-	linked, err := countLinkedLearnings(workDir, runID)
+	linked, linkedSkips, err := countLinkedLearnings(workDir, runID)
 	if err != nil {
 		out.Issues = append(out.Issues, map[string]any{
 			"severity": "warning",
 			"category": "cross-read",
 			"summary":  "Learnings count failed: " + items.MaskLine(err.Error()),
+		})
+	}
+	for _, w := range linkedSkips {
+		out.Issues = append(out.Issues, map[string]any{
+			"severity": "warning",
+			"category": "cross-read",
+			"summary":  linkedLearningsSkipped + w,
 		})
 	}
 	out.LinkedLearnings = linked

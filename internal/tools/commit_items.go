@@ -16,12 +16,18 @@ import (
 	"github.com/rnagrodzki/sdlc-plugin/internal/gitx"
 	"github.com/rnagrodzki/sdlc-plugin/internal/items"
 	"github.com/rnagrodzki/sdlc-plugin/internal/mcpserver"
+	"github.com/rnagrodzki/sdlc-plugin/internal/telemetry"
 )
 
 const (
 	defaultItemsMessage = "chore(sdlc): update items"
 	itemsMessageMax     = 2000 // characters
+	gitCauseMax         = 400  // characters of git output in an error of gitWithPaths
 )
+
+// errItemCommitID is the error of commitItems when the commit command worked and
+// its id cannot be read, so the commit can be in the branch already.
+var errItemCommitID = errors.New("the id of the item commit cannot be read")
 
 // gitQueryMaxBytes is the output limit of each git query on item files. 0 is the limit of
 // execx.Run, 50 MiB. Seam for tests: a test sets it to 1 and calls no t.Parallel.
@@ -30,6 +36,10 @@ var gitQueryMaxBytes int64
 // itemsIgnoredFunc is the ignore check of itemChanges. Seam for tests: a test
 // that replaces it calls no t.Parallel.
 var itemsIgnoredFunc = gitx.ItemsIgnored
+
+// itemChangesFunc is the item query of commitApply after unstageItems. Seam for
+// tests: a test that replaces it calls no t.Parallel.
+var itemChangesFunc = itemChanges
 
 // statusEntry is one record of git status --porcelain -z. Index and Worktree
 // are the two status characters. Path is the raw file name.
@@ -142,10 +152,15 @@ func itemChanges(gitRoot string) (changed, warnings []string, err error) {
 }
 
 // itemsIgnoredWarning returns the setup advice when the worktree has item files
-// and git ignores the item directory. It also returns a warning when the ignore
-// check fails, and "" in each other case.
+// and git ignores the item directory. It also returns a warning when the item
+// directory cannot be read or the ignore check fails, and "" in each other case.
 func itemsIgnoredWarning(gitRoot string) string {
-	if !hasItemFiles(gitRoot) {
+	has, err := hasItemFiles(gitRoot)
+	if err != nil {
+		return fmt.Sprintf("The item directory %s cannot be read: %s. %s",
+			itemsRelDir, items.MaskLine(err.Error()), itemsAccessRecovery)
+	}
+	if !has {
 		return ""
 	}
 	ignored, err := itemsIgnoredFunc(gitRoot)
@@ -161,23 +176,27 @@ func itemsIgnoredWarning(gitRoot string) string {
 
 // hasItemFiles reports whether the item directory holds an entry with the name
 // of an item file. git status cannot answer this: it does not list ignored files.
-func hasItemFiles(gitRoot string) bool {
+// A missing directory holds none.
+func hasItemFiles(gitRoot string) (bool, error) {
 	entries, err := os.ReadDir(items.Dir(gitRoot))
 	if err != nil {
-		return false
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
 	}
 	for _, e := range entries {
-		if id, ok := strings.CutSuffix(e.Name(), ".md"); ok && items.ValidID(id) {
-			return true
+		if _, ok := items.IDFromName(e.Name()); ok {
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 // gitWithPaths runs a git command on exactly the paths of list. It sends the
 // list through stdin, so no path is read as a pattern and no list is too long.
-// The error text names the subcommand and the git output, and leaves out the
-// arguments: a long commit message would hide the cause.
+// The error text names the subcommand and at most gitCauseMax characters of the
+// git output. It leaves out the arguments: they can hold the commit message.
 func gitWithPaths(gitRoot string, list []string, args ...string) error {
 	full := append([]string{"--literal-pathspecs"}, args...)
 	full = append(full, "--pathspec-from-file=-", "--pathspec-file-nul")
@@ -186,14 +205,15 @@ func gitWithPaths(gitRoot string, list []string, args ...string) error {
 		Stdin: strings.NewReader(strings.Join(list, "\x00")),
 	})
 	if err != nil {
-		return fmt.Errorf("git %s: %w", args[0], err)
+		// The text of execx holds each argument.
+		return fmt.Errorf("git %s: %s", args[0], strings.ReplaceAll(err.Error(), strings.Join(full, " "), args[0]))
 	}
 	if code != 0 {
 		cause := stderrText
 		if cause == "" {
 			cause = stdout
 		}
-		return fmt.Errorf("git %s: exit %d: %s", args[0], code, cause)
+		return fmt.Errorf("git %s: exit %d: %s", args[0], code, telemetry.TruncateRunes(strings.TrimSpace(cause), gitCauseMax))
 	}
 	return nil
 }
@@ -266,7 +286,8 @@ func unstageItems(gitRoot string) (restore []string, err error) {
 	return restore, nil
 }
 
-// commitItems commits exactly the given paths and returns the commit id.
+// commitItems commits exactly the given paths and returns the commit id. An error
+// that matches errItemCommitID means that the commit command worked.
 // It stages them first, because git commits a new file only when the index
 // knows it. Code files that are staged stay staged.
 func commitItems(gitRoot, message string, changed []string) (sha string, err error) {
@@ -278,17 +299,65 @@ func commitItems(gitRoot, message string, changed []string) (sha string, err err
 	}
 	sha, err = execx.Run("git", []string{"rev-parse", "HEAD"}, execx.Options{Dir: gitRoot})
 	if err != nil {
-		return "", fmt.Errorf("git rev-parse HEAD: %w", err)
+		return "", fmt.Errorf("%w: git rev-parse HEAD: %w", errItemCommitID, err)
 	}
 	return strings.TrimSpace(sha), nil
 }
 
-// itemQueryError is the error of commit_apply when git cannot list or unstage
-// the item files. Nothing is committed at that point.
-func itemQueryError(err error) error {
+// commitItemFiles makes the item commit of commit_apply for the paths of
+// changed. A failed commit is a warning in the result and not an error, because
+// the code commit before it stays. itemsMessage is the input of the caller, and
+// a blank one gives defaultItemsMessage.
+func commitItemFiles(gitRoot, itemsMessage string, changed, warnings []string, codeCommitted bool) itemsResult {
+	r := itemsResult{count: len(changed), paths: []string{}, warnings: warnings}
+	ownMessage := strings.TrimSpace(itemsMessage) != ""
+	if len(changed) == 0 {
+		if ownMessage {
+			r.unused = "itemsMessage was not used: no item file changed."
+		}
+		return r
+	}
+	message := defaultItemsMessage
+	retry := "call commit_apply with itemsOnly: true"
+	if ownMessage {
+		message = itemsMessage
+		retry += " and the same itemsMessage"
+	}
+	sha, err := commitItems(gitRoot, message, changed)
+	switch {
+	case err == nil:
+		r.sha, r.paths = sha, changed
+	case errors.Is(err, errItemCommitID):
+		r.unknown = true
+		r.warnings = append(r.warnings, fmt.Sprintf("The item commit may already have landed: %s. Run git log -1 to check, then %s: it commits only the item files that are still not committed.",
+			items.MaskLine(err.Error()), retry))
+	default:
+		r.failed = true
+		stays := ""
+		if codeCommitted {
+			stays = "The code commit stays. "
+		}
+		r.warnings = append(r.warnings, fmt.Sprintf("The item commit failed: %s. %sCorrect the cause, then %s.",
+			items.MaskLine(err.Error()), stays, retry))
+	}
+	return r
+}
+
+// gitCapCause is the cause text when a git query gives more output than
+// execx.Run accepts.
+const gitCapCause = "Git lists more paths than one call can read. "
+
+// itemQueryError is the error of commit_prepare and commit_apply when git cannot
+// list or unstage the item files. Nothing is committed at that point. tool names
+// the call to repeat.
+func itemQueryError(tool string, err error) error {
+	suggestion := "Run git status, correct the named cause, then call " + tool + " again."
+	if errors.Is(err, execx.ErrOutputCap) {
+		suggestion = gitCapCause + "Remove each file that is not an item file from " + itemsRelDir + ", then call " + tool + " again."
+	}
 	return &mcpserver.InfraError{
 		Msg:        fmt.Sprintf("item files in %s: %s", itemsRelDir, items.MaskLine(err.Error())),
-		Suggestion: "Run git status, correct the named cause, then call commit_apply again.",
+		Suggestion: suggestion,
 		Cause:      err,
 	}
 }
@@ -315,16 +384,12 @@ func restoreItems(gitRoot string, restore []string, applyErr error) error {
 	case errors.As(applyErr, &infraErr):
 		infraErr.Msg += note
 		infraErr.Suggestion += recovery
+	default:
+		return &mcpserver.InfraError{
+			Msg:        applyErr.Error() + note,
+			Suggestion: "Run git status and correct the named cause." + recovery + " Then call commit_apply again.",
+			Cause:      applyErr,
+		}
 	}
 	return applyErr
-}
-
-// itemsCommitFailedWarning is the warning after a failed item commit.
-func itemsCommitFailedWarning(err error, codeCommitted bool) string {
-	stays := ""
-	if codeCommitted {
-		stays = "The code commit stays. "
-	}
-	return fmt.Sprintf("The item commit failed: %s. %sCorrect the cause, then call commit_apply with itemsOnly: true.",
-		items.MaskLine(err.Error()), stays)
 }

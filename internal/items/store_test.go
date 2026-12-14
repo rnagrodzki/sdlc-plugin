@@ -759,37 +759,37 @@ func TestList_Groups(t *testing.T) {
 	}
 }
 
-func TestListMax_KeepsTheOldestFiles(t *testing.T) {
+func TestScanMax_KeepsTheOldestFiles(t *testing.T) {
 	root := t.TempDir()
 	for n := 4; n >= 1; n-- {
 		seed(t, root, deferred(seedID(n), fmt.Sprintf("k%d", n), "b"))
 	}
 	want := [][]string{{seedID(1)}, {seedID(2)}, {seedID(3)}}
 
-	groups, warnings, err := listMax(root, "", 3)
+	list, err := scanMax(root, "", 3)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := groupIDs(groups); !reflect.DeepEqual(got, want) {
+	if got := groupIDs(list.Groups); !reflect.DeepEqual(got, want) {
 		t.Errorf("groups = %v, want %v", got, want)
 	}
-	if len(warnings) != 1 || !strings.Contains(warnings[0], "4 files") || !strings.Contains(warnings[0], "oldest 3 files") {
-		t.Errorf("warnings = %q, want one that names 4 and 3", warnings)
+	if len(list.Warnings) != 1 || !strings.Contains(list.Warnings[0], "4 files") || !strings.Contains(list.Warnings[0], "oldest 3 files") {
+		t.Errorf("warnings = %q, want one that names 4 and 3", list.Warnings)
 	}
 
-	groups, warnings, err = listMax(root, "", 4)
-	if err != nil || len(groups) != 4 || len(warnings) != 0 {
-		t.Errorf("at the maximum: %d groups, warnings %q, err %v", len(groups), warnings, err)
+	list, err = scanMax(root, "", 4)
+	if err != nil || len(list.Groups) != 4 || len(list.Warnings) != 0 {
+		t.Errorf("at the maximum: %d groups, warnings %q, err %v", len(list.Groups), list.Warnings, err)
 	}
 }
 
-func TestListMax_OtherFileNeverPushesAnItemOut(t *testing.T) {
+func TestScanMax_OtherFileNeverPushesAnItemOut(t *testing.T) {
 	root := t.TempDir()
 	seed(t, root, deferred(seedID(1), "k", "b"))
 	seedRaw(t, root, ".DS_Store", []byte("x")) // sorts before each item id
-	groups, warnings, err := listMax(root, "", 1)
-	if err != nil || len(groups) != 1 || len(warnings) != 1 {
-		t.Errorf("%d groups, warnings %q, err %v", len(groups), warnings, err)
+	list, err := scanMax(root, "", 1)
+	if err != nil || len(list.Groups) != 1 || len(list.Warnings) != 1 {
+		t.Errorf("%d groups, warnings %q, err %v", len(list.Groups), list.Warnings, err)
 	}
 }
 
@@ -874,5 +874,81 @@ func TestCreate_PlanExample(t *testing.T) {
 		"\ncreated: \"2026-12-14T09:00:00Z\"\n---\nline 3\n")
 	if !bytes.Equal(got, want) {
 		t.Errorf("file\n got: %q\nwant: %q", got, want)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Scan, CreateNumbered and the file names
+// ---------------------------------------------------------------------------
+
+func TestScan_NamesEachSkippedFile(t *testing.T) {
+	root := t.TempDir()
+	seed(t, root, deferred(seedID(1), "k", "b"))
+	seedRaw(t, root, FileName(seedID(2)), []byte("no header"))
+	seedRaw(t, root, "notes.txt", []byte("x"))
+
+	list, err := Scan(root, "")
+	if err != nil || len(list.Groups) != 1 || len(list.Skipped) != 2 || len(list.Warnings) != 2 {
+		t.Fatalf("list = %+v, err %v, want 1 group and 2 skipped files", list, err)
+	}
+	for i, name := range []string{FileName(seedID(2)), "notes.txt"} {
+		s := list.Skipped[i]
+		if s.Name != name || s.Unread || s.Text != list.Warnings[i] || !strings.Contains(s.Text, name) {
+			t.Errorf("skipped[%d] = %+v, want the refused file %s with its warning", i, s, name)
+		}
+	}
+}
+
+func TestCreateNumbered(t *testing.T) {
+	root := t.TempDir()
+	in := Item{Kind: KindDeferred, Key: "p", Body: "one", File: "a.go", Reason: history.ReasonNeedsDirection}
+	for i, want := range []struct {
+		body, key string
+		repeats   int
+	}{{"one", "p-1", 0}, {"two", "p-2", 1}, {"three", "p-3", 2}} {
+		// The second and the third call repeat the first item, and the key of a
+		// repeat is not free.
+		in.Body = want.body
+		c, key, err := CreateNumbered(root, in, testNow)
+		if err != nil || key != want.key || c.Item.Key != want.key || c.Repeats != want.repeats {
+			t.Errorf("call %d: key %q, repeats %d, err %v, want key %q and %d repeats", i, key, c.Repeats, err, want.key, want.repeats)
+		}
+	}
+}
+
+// The key is there also after a failure, because the caller names it in the
+// recovery text.
+func TestCreateNumbered_KeyAfterAFailure(t *testing.T) {
+	root := t.TempDir()
+	seedRaw(t, root, "notes.txt", []byte("x"))
+	if err := os.RemoveAll(Dir(root)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(Dir(root), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, key, err := CreateNumbered(root, Item{Kind: KindDeferred, Key: "p", Body: "b"}, testNow)
+	if key != "p-1" || !errors.Is(err, ErrRead) {
+		t.Errorf("key %q, err %v, want p-1 and ErrRead", key, err)
+	}
+}
+
+func TestIDFromName(t *testing.T) {
+	id := seedID(1)
+	if got, ok := IDFromName(FileName(id)); got != id || !ok {
+		t.Errorf("IDFromName(FileName(%q)) = %q, %v", id, got, ok)
+	}
+	for _, name := range []string{id, "x.md", ".md", "", id + ".md.md"} {
+		if got, ok := IDFromName(name); got != "" || ok {
+			t.Errorf("IDFromName(%q) = %q, %v, want no id", name, got, ok)
+		}
+	}
+}
+
+func TestInputError_RuleHasNoClassText(t *testing.T) {
+	_, err := Get(t.TempDir(), "bad")
+	var ie *InputError
+	if !errors.As(err, &ie) || !errors.Is(err, ErrInvalid) || ie.Rule != "the id is not valid" {
+		t.Errorf("err = %v, want an InputError with the rule only", err)
 	}
 }

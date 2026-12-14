@@ -244,6 +244,9 @@ func TestLearningsRemove_DeletesGroups(t *testing.T) {
 	if !out.Changed || len(out.Warnings) != 0 {
 		t.Errorf("output = %+v, want changed and no warning", out)
 	}
+	if !slices.Equal(out.Deleted, []string{one.ID, two.ID}) || !slices.Equal(out.AlreadyGone, []string{gone}) {
+		t.Errorf("deleted = %v, alreadyGone = %v, want [%s %s] and [%s]", out.Deleted, out.AlreadyGone, one.ID, two.ID, gone)
+	}
 	if files := itemFileNames(t, root); !slices.Equal(files, []string{keep.ID + ".md"}) {
 		t.Errorf("item files = %v, want only %s.md", files, keep.ID)
 	}
@@ -476,8 +479,8 @@ func TestLearningsLog_UnknownActionRejected(t *testing.T) {
 	learnRefused(t, t.TempDir(), LearningsLogIn{Action: "stat", Limit: 1}, `"stats"`)
 }
 
-// TestLearningsLog_FieldOfAnotherAction pins that limit, offset and ids are
-// refused with each action that does not read them.
+// TestLearningsLog_FieldOfAnotherAction pins that each field is refused with
+// each action that does not read it.
 func TestLearningsLog_FieldOfAnotherAction(t *testing.T) {
 	root := t.TempDir()
 	var clock learnClock
@@ -487,6 +490,9 @@ func TestLearningsLog_FieldOfAnotherAction(t *testing.T) {
 		field, reader string
 		set           func(*LearningsLogIn)
 	}{
+		{"entry", "append", func(in *LearningsLogIn) { in.Entry = "## two" }},
+		{"runId", "append", func(in *LearningsLogIn) { in.RunID = "r1" }},
+		{"branch", "append", func(in *LearningsLogIn) { in.Branch = "feat/x" }},
 		{"limit", "read", func(in *LearningsLogIn) { in.Limit = 1 }},
 		{"offset", "read", func(in *LearningsLogIn) { in.Offset = 1 }},
 		{"ids", "remove", func(in *LearningsLogIn) { in.IDs = []string{id} }},
@@ -537,8 +543,9 @@ func TestLearningsRead_Limits(t *testing.T) {
 	}
 }
 
-// TestLearningsLog_TextsNameTheLimits compares the numbers in the input schema
-// and in the tool description, which are literals, with the constants.
+// TestLearningsLog_TextsNameTheLimits compares the numbers in the input schema,
+// which are literals, with the constants, and pins that the tool description
+// names each limit.
 func TestLearningsLog_TextsNameTheLimits(t *testing.T) {
 	limit := fmt.Sprintf("1 to %d", learningsReadMax)
 	offset := fmt.Sprintf("0 to %d", learningsOffsetMax)
@@ -549,6 +556,7 @@ func TestLearningsLog_TextsNameTheLimits(t *testing.T) {
 		"Limit":  {limit, fmt.Sprintf("Absent or 0: %d.", learningsReadDefault)},
 		"Offset": {offset},
 		"IDs":    {ids},
+		"Entry":  {fmt.Sprintf("over %d characters", items.LineMaxRunes), fmt.Sprintf("over %d bytes", items.BodyMaxBytes)},
 	} {
 		f, _ := typ.FieldByName(field)
 		for _, want := range wants {
@@ -654,5 +662,49 @@ func TestLearningsLog_RegisteredInLinkedWorktree(t *testing.T) {
 	}
 	if after := itemFileContents(t, main); !reflect.DeepEqual(after, before) {
 		t.Errorf("item files of the main worktree = %v, want %v", after, before)
+	}
+}
+
+// TestLearningsLog_RegisteredOutput pins the rendered output of each action that
+// a skill reads.
+func TestLearningsLog_RegisteredOutput(t *testing.T) {
+	const bad = "20260101T000000Z-ffffff.md"
+	root := t.TempDir()
+	initGitFixture(t, root)
+	t.Setenv("GIT_CEILING_DIRECTORIES", filepath.Dir(root))
+	t.Chdir(root)
+
+	call := func(args map[string]any, wants ...string) string {
+		t.Helper()
+		res, text := callRegisteredTool(t, RegisterLearningsTools, "learnings_log", args)
+		if res.IsError {
+			t.Fatalf("learnings_log %v failed:\n%s", args, text)
+		}
+		for _, want := range wants {
+			if !strings.Contains(text, want) {
+				t.Errorf("%v: output does not contain %q:\n%s", args["action"], want, text)
+			}
+		}
+		return text
+	}
+
+	add := map[string]any{"action": "append", "entry": "## one\nfirst", "runId": "r1", "branch": "fix/a"}
+	call(add, "Entry written. The next commit_apply commits it.", "changed: true", "path: .sdlc-v2/items", "exists: true")
+	id := strings.TrimSuffix(itemFileNames(t, root)[0], ".md")
+	call(add, "The entry is there already. Continue.", "changed: false", "id: "+id)
+	call(map[string]any{"action": "append", "entry": "## one\nsecond"},
+		"Entry added to item "+id+". The next commit_apply commits it.", "changed: true", "id: "+id)
+
+	writeFile(t, filepath.Join(items.Dir(root), bad), "no header\n")
+	call(map[string]any{"action": "read", "limit": 1},
+		"All entries read.", "total: 1", "## one", "first", "second", "fix/a", "r1", "repeats: 1", bad)
+
+	const gone = "20260101T000000Z-aaaaaa"
+	badID := strings.TrimSuffix(bad, ".md")
+	call(map[string]any{"action": "remove", "ids": []string{id, gone, badID}},
+		"Deleted 1 entries, 1 were gone already.", "Correct the header of .sdlc-v2/items/"+bad+", or delete the file.",
+		"changed: true", "deleted", id, "alreadyGone", gone)
+	if files := itemFileNames(t, root); !slices.Equal(files, []string{bad}) {
+		t.Errorf("item files = %v, want only %s", files, bad)
 	}
 }

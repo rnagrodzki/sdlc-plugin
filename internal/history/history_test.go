@@ -118,11 +118,28 @@ func TestFormatDeferredSummary_MultiLineDescription(t *testing.T) {
 			Description: "Pending rule edits: plan\n- edit one\n- edit two", Status: "open"},
 	}
 	summary := FormatDeferredSummary(issues)
-	if !strings.Contains(summary, "- [d1] Pending rule edits: plan (source: harden-pending)\n") {
+	if !strings.Contains(summary, "- [d1] `Pending rule edits: plan` (source: `harden-pending`)\n") {
 		t.Errorf("summary does not show the first line only, got:\n%s", summary)
 	}
 	if strings.Contains(summary, "edit one") {
 		t.Errorf("summary shows later description lines, got:\n%s", summary)
+	}
+}
+
+// TestFormatDeferredSummary_TextStaysInCodeSpan verifies that the text of an
+// item file cannot close its code span.
+func TestFormatDeferredSummary_TextStaysInCodeSpan(t *testing.T) {
+	for _, tc := range []struct{ title, source, want string }{
+		{"plain **bold**", "review", "- [d1] `plain **bold**` (source: `review`)\n"},
+		{"run `x` and ``y``", "a`b", "- [d1] ``` run `x` and ``y`` ``` (source: `` a`b ``)\n"},
+		{"no source", "", "- [d1] `no source` (source: (none))\n"},
+	} {
+		summary := FormatDeferredSummary([]DeferredIssue{
+			{ID: "d1", Source: tc.source, Priority: "high", Description: tc.title, Status: "open"},
+		})
+		if !strings.Contains(summary, tc.want) {
+			t.Errorf("summary = %q, want it to contain %q", summary, tc.want)
+		}
 	}
 }
 
@@ -167,7 +184,7 @@ func TestFormatDeferredSummary_LongFirstLine(t *testing.T) {
 			Description: strings.Repeat("word ", 130), Status: "open"},
 	}
 	summary := FormatDeferredSummary(issues)
-	want := "- [d1] " + DeferredIssueTitle(issues[0]) + " (source: ship:review)\n"
+	want := "- [d1] `" + DeferredIssueTitle(issues[0]) + "` (source: `ship:review`)\n"
 	if !strings.Contains(summary, want) {
 		t.Errorf("summary = %q, want it to contain %q", summary, want)
 	}

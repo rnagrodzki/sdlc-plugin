@@ -36,8 +36,16 @@ const HistorySubdir = "history"
 // never linked. Several packages read it; they must join it through ItemsDir.
 const ItemsSubdir = "items"
 
+// ItemsRelDir is the item directory as a path from the root of a worktree, with
+// forward slashes. Texts and git pathspecs use it. ItemsDir gives the path on disk.
+const ItemsRelDir = DataDir + "/" + ItemsSubdir
+
 // ItemsExcludePathspec leaves item files out of a git diff or a git status.
-const ItemsExcludePathspec = ":(exclude,top)" + DataDir + "/" + ItemsSubdir
+const ItemsExcludePathspec = ":(exclude,top)" + ItemsRelDir
+
+// DataDirExcludePathspec leaves the whole data directory out of a git diff or a
+// git status.
+const DataDirExcludePathspec = ":(exclude,top)" + DataDir
 
 // Remaining DataDir entries. Each constant names one file or subdirectory
 // directly under DataDir. Every entry the MCP server or hooks write to

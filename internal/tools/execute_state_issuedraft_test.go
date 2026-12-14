@@ -162,7 +162,7 @@ func TestExecState_IssueDraft_AccumulatesAcrossCalls(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// issue-draft: item file in .sdlc-v2/items/ (KD-1)
+// issue-draft: item file in .sdlc-v2/items/
 // ---------------------------------------------------------------------------
 
 // issueDraftOnce calls issue-draft for title at the fixed clock and returns the
@@ -213,6 +213,9 @@ func TestExecState_IssueDraft_WritesItemFile(t *testing.T) {
 	}
 	if want := strings.TrimSuffix(names[0], ".md"); out.DeferredID != want {
 		t.Errorf("DeferredID = %q, want the item id %q", out.DeferredID, want)
+	}
+	if out.DeferredKey != issueDraftKey(1) || out.ItemFile != ".sdlc-v2/items/"+names[0] {
+		t.Errorf("DeferredKey = %q, ItemFile = %q, want %q and the path of %s", out.DeferredKey, out.ItemFile, issueDraftKey(1), names[0])
 	}
 	it, err := items.Get(root, out.DeferredID)
 	if err != nil {
@@ -282,10 +285,12 @@ func TestExecState_IssueDraft_ItemWriteFailureWarnsButSucceeds(t *testing.T) {
 	if !out.Added || out.TotalDrafts != 1 {
 		t.Errorf("out = %+v, want Added=true TotalDrafts=1", out)
 	}
-	if out.DeferredID != "" {
-		t.Errorf("DeferredID = %q, want empty: nothing was stored", out.DeferredID)
+	if out.DeferredID != "" || out.DeferredKey != "" || out.ItemFile != "" {
+		t.Errorf("DeferredID = %q, DeferredKey = %q, ItemFile = %q, want them empty: nothing was stored", out.DeferredID, out.DeferredKey, out.ItemFile)
 	}
-	wantWarning, wantNext := itemNotWritten(errors.New("items: read failed"), issueDraftKey(1), "Fix flaky test", true)
+	wantWarning, wantNext := itemNotWritten(errors.New("items: read failed"), history.DeferredIssue{
+		Key: issueDraftKey(1), Source: history.SourceExecuteDrift, Priority: history.PriorityMedium, Description: "Fix flaky test",
+	}, true)
 	if len(out.Warnings) != 1 || !strings.HasPrefix(out.Warnings[0], "Item file not written: ") ||
 		!strings.HasSuffix(out.Warnings[0], "The run state holds the item until the cleanup of the run.") {
 		t.Errorf("Warnings = %q, want one like %q", out.Warnings, wantWarning)
@@ -293,7 +298,7 @@ func TestExecState_IssueDraft_ItemWriteFailureWarnsButSucceeds(t *testing.T) {
 	if out.Next != wantNext {
 		t.Errorf("Next = %q, want %q", out.Next, wantNext)
 	}
-	for _, want := range []string{"ship_state with action deferred_add", "detail.id " + issueDraftKey(1), "detail.description Fix flaky test", "Do not repeat the first call"} {
+	for _, want := range []string{"ship_state with action deferred_add", fmt.Sprintf("detail.id %q", issueDraftKey(1)), `detail.source "execute-drift"`, `detail.priority "medium"`, `detail.description "Fix flaky test"`, "Do not repeat the first call"} {
 		if !strings.Contains(out.Next, want) {
 			t.Errorf("Next = %q, want it to contain %q", out.Next, want)
 		}

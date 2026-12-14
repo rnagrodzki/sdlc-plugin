@@ -166,7 +166,7 @@ func TestIntegration_ExecuteStateIssueDraft_UnusableItemDir(t *testing.T) {
 		"- added: true",
 		"Item file not written: ",
 		"The run state holds the item until the cleanup of the run.",
-		"Call ship_state with action deferred_add, detail.id execute-drift-",
+		`Call ship_state with action deferred_add and these values, each a JSON string: detail.id "execute-drift-`,
 		"Do not repeat the first call.",
 	} {
 		if !strings.Contains(text, want) {

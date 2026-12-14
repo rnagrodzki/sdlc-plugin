@@ -5,7 +5,7 @@ Read this page when you want to know where an item of the backlog comes from, wh
 Triage prints one line for each open item, under its priority (`High`, `Medium` or `Low`):
 
 ```text
-- [<id>] <title> (source: <source>)
+- [<id>] `<title>` (source: `<source>`)
 ```
 
 The title is the first line of the description that has text, with no spaces at its ends. A line longer than 80 characters is cut and ends with `…`. An item with no text has the title `Deferred follow-up <id>`. [Triage](triage.md#the-issue-text) gives the full rule.

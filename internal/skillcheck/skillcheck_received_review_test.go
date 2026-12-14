@@ -349,7 +349,7 @@ func TestReceivedReviewSkillItemFiles(t *testing.T) {
 	t.Run("defer_results", func(t *testing.T) {
 		for _, want := range []string{
 			// The held finding: the run entry has itemHeld, and no tracking claim.
-			"the run entry of the finding has `itemHeld: true`",
+			"the `defer` result and the run entry of the finding both have `itemHeld: true`",
 			"Do not call `deferred_add` for it, and do not retry `defer`.",
 			"A held finding is not UNACCOUNTED.",
 			"| `itemHeld: true` | deferred | \"named in the report of this run\". Never say that a follow-up is tracked |",

@@ -49,9 +49,11 @@ flowchart LR
 | No item change, `itemsOnly: true` | No commit, no push, no error. Both ids are `(none)` |
 | Code commit fails | The error of the code commit. No item commit |
 | Item commit fails | The call succeeds, the code commit stays, and `warnings` names the cause and `itemsOnly: true` |
+| Item commit made, but git cannot give its id | The call succeeds, `itemsSha` is `(none)`, and `warnings` says that the item commit may already have landed and names `git log -1` and `itemsOnly: true` |
 | Git ignores the item directory | `warnings` says to run `/sdlc:setup` and to commit `.sdlc-v2/.gitignore` |
 | Git cannot answer the ignore check | One warning with the cause. Both commits continue |
 | Git cannot list the item files | `InfraError`, nothing is committed |
+| The list of the item files is over the output limit | `InfraError` that says to remove each file that is not an item file from `.sdlc-v2/items`, nothing is committed |
 
 #### Scenario: Item message with no item change
 - **WHEN** `itemsMessage` has text and no item file changed
@@ -82,7 +84,7 @@ The tool SHALL also return the fields below after a successful call. Both lists 
 |---|---|
 | `itemsSha` | Full SHA of the item commit, or `(none)` |
 | `itemPaths` | Item files that the item commit adds, changes or deletes |
-| `warnings` | Causes of a failed or left-out item commit, and files that no reader accepts |
+| `warnings` | Causes of a failed or left-out item commit, an item commit with an id that git cannot give, and files that no reader accepts |
 
 #### Scenario: Call with no item change
 - **WHEN** a code commit is made and no item file changed
@@ -266,7 +268,7 @@ The tool SHALL build `summary` from the parts below, in order, and SHALL NOT put
 
 #### Scenario: Item commit in the summary
 - **WHEN** the call makes a code commit and an item commit with 1 file
-- **THEN** `summary` ends with `Committed 1 item file(s) in a separate commit.`
+- **THEN** `summary` ends with `Committed 1 item file(s) in a separate commit <first 7 chars of itemsSha>.`
 
 #### Scenario: Untracked file skipped
 - **WHEN** `initial.txt` is modified and `stray.txt` is untracked
@@ -280,7 +282,7 @@ The tool SHALL build `summary` from the parts below, in order, and SHALL NOT put
 
 #### Scenario: Last part for the item commit
 - **WHEN** an item commit was made
-- **THEN** the last part of `summary` is ` Committed <n> item file(s) in a separate commit.`
+- **THEN** the last part of `summary` is ` Committed <n> item file(s) in a separate commit <first 7 chars of itemsSha>.`
 
 ### Requirement: Next text
 The tool SHALL set `next` to a fixed confirmation when nothing was skipped, and otherwise to a `git add` plus retry instruction for each skipped list.
