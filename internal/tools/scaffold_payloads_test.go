@@ -86,7 +86,7 @@ func TestPayloads_SchemaChecksums(t *testing.T) {
 	expected := map[string]string{
 		"sdlc-local.schema.json":       "93fb6591667c62f8b992aad9c0fb4cdc49e19c47460a1a7131c79f4664ec39f7",
 		"execute-state.schema.json":    "e7b76f3d1460e0e47149c84fc376986940e1233a4715539609808e30541d96e1",
-		"ship-state.schema.json":       "7dc8a53ca1782f4a8fb36c07de0317cf95d1a83e11ad359e21d6ae86c2b055af",
+		"ship-state.schema.json":       "1a61ccd9cf8a66ae72489f9c166755ba669b11f2ce65217b1528f6b7edcf4908",
 		"review-dimension.schema.json": "5b02617f32c1d1b21b16597e2799cfee795896ae4f1983812e19f65bbc1cec3b",
 		"plugin.schema.json":           "c774282b3c8c54fc7418b767c5043353e11f65138b0be010cef8d57a6270fa67",
 	}

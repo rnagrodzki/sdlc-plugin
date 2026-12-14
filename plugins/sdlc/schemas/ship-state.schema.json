@@ -92,7 +92,7 @@
         "properties": {
           "name": {
             "type": "string",
-            "enum": ["execute", "commit", "review", "harden", "received-review", "commit-fixes", "verify-openspec", "archive-openspec", "pr", "verify-pipeline", "await-remote-review", "learnings-commit"]
+            "enum": ["execute", "commit", "review", "harden", "received-review", "commit-fixes", "verify-openspec", "archive-openspec", "learnings-commit", "pr", "verify-pipeline", "await-remote-review"]
           },
           "status": {
             "type": "string",
