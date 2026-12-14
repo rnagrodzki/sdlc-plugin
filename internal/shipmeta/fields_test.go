@@ -14,15 +14,15 @@ import (
 // given order, each starting "pending" and classified "tracked" (a
 // TrackedShipSteps member) or "inline" (everything else).
 func TestInitialShipStepsFromConfig_OrderAndKind(t *testing.T) {
-	in := []string{"execute", "verify-openspec", "commit", "archive-openspec", "review", "pr", "learnings-commit"}
+	in := []string{"execute", "verify-openspec", "commit", "archive-openspec", "review", "learnings-commit", "pr"}
 	want := []ShipStateStep{
 		{Name: "execute", Status: "pending", Kind: "tracked"},
 		{Name: "verify-openspec", Status: "pending", Kind: "inline"},
 		{Name: "commit", Status: "pending", Kind: "tracked"},
 		{Name: "archive-openspec", Status: "pending", Kind: "inline"},
 		{Name: "review", Status: "pending", Kind: "tracked"},
-		{Name: "pr", Status: "pending", Kind: "tracked"},
 		{Name: "learnings-commit", Status: "pending", Kind: "inline"},
+		{Name: "pr", Status: "pending", Kind: "tracked"},
 	}
 
 	got := InitialShipStepsFromConfig(in)
@@ -34,8 +34,7 @@ func TestInitialShipStepsFromConfig_OrderAndKind(t *testing.T) {
 // orderB is the fixed pipeline order: harden runs after archive-openspec.
 var orderB = []string{
 	"execute", "commit", "review", "verify-openspec", "archive-openspec",
-	"harden", "pr", "verify-pipeline", "await-remote-review",
-	"learnings-commit",
+	"harden", "learnings-commit", "pr", "verify-pipeline", "await-remote-review",
 }
 
 // TestOrderSteps verifies that OrderSteps sorts names into CanonicalSteps
@@ -98,10 +97,17 @@ func TestResolveStepTable(t *testing.T) {
 			wantSteps: []string{"execute", "commit", "pr"},
 		},
 		{
+			name:      "log step off leaves no log step before pr",
+			table:     map[string]any{"learnings-commit": false},
+			defaults:  []string{"execute", "commit", "review", "learnings-commit", "pr"},
+			label:     "ship.steps",
+			wantSteps: []string{"execute", "commit", "review", "pr"},
+		},
+		{
 			name:      "sorted keys, fixed order",
 			table:     map[string]any{"pr": true, "learnings-commit": true, "execute": true, "harden": true},
 			label:     "ship.quick",
-			wantSteps: []string{"execute", "harden", "pr", "learnings-commit"},
+			wantSteps: []string{"execute", "harden", "learnings-commit", "pr"},
 		},
 		{
 			name:         "non-bool",

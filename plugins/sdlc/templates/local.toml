@@ -27,10 +27,10 @@
 
 # Pipeline steps for /ship: true runs the step, false skips it.
 # The plugin fixes the order: "execute" | "commit" | "review" | "verify-openspec" |
-#   "archive-openspec" | "harden" | "pr" | "verify-pipeline" |
-#   "await-remote-review" | "learnings-commit"
+#   "archive-openspec" | "harden" | "learnings-commit" | "pr" |
+#   "verify-pipeline" | "await-remote-review"
 # A step you do not list uses its default.
-# steps = { execute = true, commit = true, review = true, archive-openspec = true, pr = true, learnings-commit = true }
+# steps = { execute = true, commit = true, review = true, archive-openspec = true, learnings-commit = true, pr = true }
 
 # Quick mode steps for /ship --quick: true runs the step. A step you do not list is off.
 # No built-in default: when unset, --quick has no steps to run.
@@ -182,8 +182,8 @@
 # Your own follow-up instructions, run after the team list of the same key
 # in .sdlc-v2/config.toml. See docs/instructions.md.
 # Keys (any other key is rejected): execute, commit, review, received-review,
-# commit-fixes, verify-openspec, archive-openspec, harden, pr, verify-pipeline,
-# await-remote-review, learnings-commit, ship (end of a ship run).
+# commit-fixes, verify-openspec, archive-openspec, harden, learnings-commit, pr,
+# verify-pipeline, await-remote-review, ship (end of a ship run).
 # text is required: a non-blank string, or an array of 1-50 non-blank strings.
 # Max 50 instructions for each key after text expansion, 4000 characters each.
 # Defaults: normalQuestions = false, criticalQuestions = false, onQuestionNotAllowed = "skip".

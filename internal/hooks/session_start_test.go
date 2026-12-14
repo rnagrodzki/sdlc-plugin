@@ -13,9 +13,10 @@ import (
 	"time"
 
 	"github.com/rnagrodzki/sdlc-plugin/internal/commstyle"
-	"github.com/rnagrodzki/sdlc-plugin/internal/history"
+	"github.com/rnagrodzki/sdlc-plugin/internal/items"
 	"github.com/rnagrodzki/sdlc-plugin/internal/openspec"
 	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
+	"github.com/rnagrodzki/sdlc-plugin/internal/shipmeta"
 	"github.com/rnagrodzki/sdlc-plugin/internal/state"
 )
 
@@ -935,11 +936,11 @@ func TestSessionStart_BinarySkewLineFollowsVersionLine(t *testing.T) {
 // ---------------------------------------------------------------------------
 // Deferred backlog phase
 //
-// The unit cases point mainRootFunc (gitseam.go) at a temp dir and build the
-// store through history.FileWriter, the writer the ship and execute handlers
-// use, so the file the phase reads has the real on-disk shape. No git and no
-// gh run in them. The combined case at the end needs a real git repo because
-// binarySkewPhase shells out to git itself.
+// The phase reads the item files under the active worktree. The unit cases
+// point activeRootFunc (gitseam.go) at a temp dir and build the files through
+// items.Create, the writer the ship and execute handlers use, so the files
+// have the real on-disk shape. itemsIgnoredFunc is replaced, so no git process
+// runs, except in the two cases that name a real repository.
 // ---------------------------------------------------------------------------
 
 // withMainRoot points mainRootFunc at root for the test's duration.
@@ -950,25 +951,39 @@ func withMainRoot(t *testing.T, root string) {
 	t.Cleanup(func() { mainRootFunc = orig })
 }
 
-// deferredStore returns the writer over root's .sdlc-v2/history directory.
-func deferredStore(root string) *history.FileWriter {
-	return history.NewFileWriter(paths.HistoryDir(root))
+// withItemsIgnored replaces the ignore check for the test's duration and
+// returns a pointer to the number of calls.
+func withItemsIgnored(t *testing.T, ignored bool, err error) *int {
+	t.Helper()
+	calls := new(int)
+	orig := itemsIgnoredFunc
+	itemsIgnoredFunc = func(string) (bool, error) {
+		*calls++
+		return ignored, err
+	}
+	t.Cleanup(func() { itemsIgnoredFunc = orig })
+	return calls
 }
 
-// addDeferred appends one item with the given id and status to w.
-func addDeferred(t *testing.T, w *history.FileWriter, id, status string) {
+// addItem writes one item file of kind with the given key and returns its id.
+// A second call with the same key and kind writes a repeat in the same group,
+// so the text of each call differs.
+func addItem(t *testing.T, root, kind, key, body string) string {
 	t.Helper()
-	err := w.AddDeferred(history.DeferredIssue{
-		ID:          id,
-		Created:     "2026-09-21T00:00:00Z",
-		Source:      "review",
-		Priority:    "medium",
-		Description: "finding " + id,
-		Status:      status,
-	})
+	got, err := items.Create(root, items.Item{Kind: kind, Key: key, Source: "review", Body: body}, time.Now().UTC())
 	if err != nil {
-		t.Fatalf("AddDeferred(%s): %v", id, err)
+		t.Fatalf("items.Create(%s): %v", key, err)
 	}
+	return got.Item.ID
+}
+
+// corruptItemName is a valid item file name for a file that has no header.
+const corruptItemName = "20260101T000000Z-aaaaaa.md"
+
+func writeCorruptItem(t *testing.T, root, name string) {
+	t.Helper()
+	mustMkdirAll(t, items.Dir(root))
+	mustWriteFile(t, filepath.Join(items.Dir(root), name), "no header here\n")
 }
 
 func backlogLine(n, noun string) string {
@@ -977,10 +992,10 @@ func backlogLine(n, noun string) string {
 
 func TestDeferredBacklogPhase_ThreeOpenItems(t *testing.T) {
 	root := realPath(t, t.TempDir())
-	withMainRoot(t, root)
-	w := deferredStore(root)
-	for _, id := range []string{"d-1", "d-2", "d-3"} {
-		addDeferred(t, w, id, "open")
+	withActiveRoot(t, root)
+	withItemsIgnored(t, false, nil)
+	for _, key := range []string{"d-1", "d-2", "d-3"} {
+		addItem(t, root, items.KindDeferred, key, "finding "+key)
 	}
 
 	assertLines(t, deferredBacklogPhase(), []string{backlogLine("3", "items")})
@@ -988,61 +1003,48 @@ func TestDeferredBacklogPhase_ThreeOpenItems(t *testing.T) {
 
 func TestDeferredBacklogPhase_OneOpenItemIsSingular(t *testing.T) {
 	root := realPath(t, t.TempDir())
-	withMainRoot(t, root)
-	addDeferred(t, deferredStore(root), "d-1", "open")
+	withActiveRoot(t, root)
+	withItemsIgnored(t, false, nil)
+	addItem(t, root, items.KindDeferred, "d-1", "finding d-1")
 
 	assertLines(t, deferredBacklogPhase(), []string{backlogLine("1", "item")})
 }
 
-func TestDeferredBacklogPhase_ResolvedItemsAreNotCounted(t *testing.T) {
+// TestDeferredBacklogPhase_RepeatsCountOnce pins that a repeat belongs to its
+// root item: two files of one group are one open item.
+func TestDeferredBacklogPhase_RepeatsCountOnce(t *testing.T) {
 	root := realPath(t, t.TempDir())
-	withMainRoot(t, root)
-	w := deferredStore(root)
-	for _, id := range []string{"d-1", "d-2", "d-3"} {
-		addDeferred(t, w, id, "open")
-	}
-	if err := w.ResolveDeferred("d-2"); err != nil {
-		t.Fatal(err)
-	}
+	withActiveRoot(t, root)
+	withItemsIgnored(t, false, nil)
+	addItem(t, root, items.KindDeferred, "d-1", "first line")
+	addItem(t, root, items.KindDeferred, "d-1", "second line")
+	addItem(t, root, items.KindDeferred, "d-2", "other finding")
 
 	assertLines(t, deferredBacklogPhase(), []string{backlogLine("2", "items")})
-
-	// Once every item is resolved the backlog is empty, so no line at all.
-	for _, id := range []string{"d-1", "d-3"} {
-		if err := w.ResolveDeferred(id); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if got := deferredBacklogPhase(); got != nil {
-		t.Errorf("deferredBacklogPhase() = %q, want no lines when every item is resolved", got)
-	}
 }
 
 // TestDeferredBacklogPhase_SilentWhenNothingToTriage pins that every "nothing
-// to report" shape produces no line: there is no "0 deferred" line.
+// to report" shape gives no line: there is no "0 deferred" line.
 func TestDeferredBacklogPhase_SilentWhenNothingToTriage(t *testing.T) {
 	cases := []struct {
-		name string
-		// setup writes the fixture under the history dir; nil means the dir is
-		// never created, so deferred.json is missing.
-		setup func(t *testing.T, historyDir string)
+		name  string
+		setup func(t *testing.T, root string)
 	}{
-		{"file missing", nil},
-		{"empty array", func(t *testing.T, dir string) {
-			mustWriteFile(t, filepath.Join(dir, "deferred.json"), "[]\n")
+		{"directory missing", nil},
+		{"empty directory", func(t *testing.T, root string) {
+			mustMkdirAll(t, items.Dir(root))
 		}},
-		{"empty file", func(t *testing.T, dir string) {
-			mustWriteFile(t, filepath.Join(dir, "deferred.json"), "")
+		{"only a failure log entry", func(t *testing.T, root string) {
+			addItem(t, root, items.KindLearning, "l-1", "a failure")
 		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			root := realPath(t, t.TempDir())
-			withMainRoot(t, root)
+			withActiveRoot(t, root)
+			withItemsIgnored(t, false, nil)
 			if tc.setup != nil {
-				dir := paths.HistoryDir(root)
-				mustMkdirAll(t, dir)
-				tc.setup(t, dir)
+				tc.setup(t, root)
 			}
 			if got := deferredBacklogPhase(); got != nil {
 				t.Errorf("deferredBacklogPhase() = %q, want no lines", got)
@@ -1051,76 +1053,236 @@ func TestDeferredBacklogPhase_SilentWhenNothingToTriage(t *testing.T) {
 	}
 }
 
-// TestDeferredBacklogPhase_UnreadableStoreWarns pins that a deferred store
-// that cannot be read gives one warning line, not silence: silence would
-// read as "no open items" and hide every item.
-func TestDeferredBacklogPhase_UnreadableStoreWarns(t *testing.T) {
-	cases := []struct {
-		name    string
-		setup   func(t *testing.T, path string)
-		wantErr string
-	}{
-		{"corrupt file", func(t *testing.T, path string) {
-			mustWriteFile(t, path, "{not valid json")
-		}, "does not parse"},
-		{"wrong JSON shape", func(t *testing.T, path string) {
-			mustWriteFile(t, path, `{"open": 3}`)
-		}, "does not parse"},
-		{"over the size limit", func(t *testing.T, path string) {
-			mustWriteFile(t, path, "")
-			if err := os.Truncate(path, history.DeferredFileMax+1); err != nil {
-				t.Fatal(err)
-			}
-		}, "larger than 8 MiB"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			root := realPath(t, t.TempDir())
-			withMainRoot(t, root)
-			dir := paths.HistoryDir(root)
-			mustMkdirAll(t, dir)
-			tc.setup(t, filepath.Join(dir, "deferred.json"))
+// TestDeferredBacklogPhase_ClosedItemIsNotCounted pins that deleting the files
+// of an item removes it from the count.
+func TestDeferredBacklogPhase_ClosedItemIsNotCounted(t *testing.T) {
+	root := realPath(t, t.TempDir())
+	withActiveRoot(t, root)
+	withItemsIgnored(t, false, nil)
+	id := addItem(t, root, items.KindDeferred, "d-1", "finding d-1")
+	addItem(t, root, items.KindDeferred, "d-2", "finding d-2")
 
-			got := deferredBacklogPhase()
-			if len(got) != 1 {
-				t.Fatalf("deferredBacklogPhase() = %q, want one warning line", got)
-			}
-			if !strings.HasPrefix(got[0], "sdlc: deferred items cannot be read (") ||
-				!strings.HasSuffix(got[0], ") — open items are not shown") ||
-				!strings.Contains(got[0], tc.wantErr) {
-				t.Errorf("line = %q, want the cannot-be-read warning with %q", got[0], tc.wantErr)
-			}
+	if err := os.Remove(filepath.Join(items.Dir(root), id+".md")); err != nil {
+		t.Fatal(err)
+	}
+	assertLines(t, deferredBacklogPhase(), []string{backlogLine("1", "item")})
+}
+
+// TestDeferredBacklogPhase_UnreadableFileNamesTheFile pins the row for a file
+// that cannot be read: the count of the good items stays, one line follows.
+func TestDeferredBacklogPhase_UnreadableFileNamesTheFile(t *testing.T) {
+	t.Run("one bad file and one good item", func(t *testing.T) {
+		root := realPath(t, t.TempDir())
+		withActiveRoot(t, root)
+		withItemsIgnored(t, false, nil)
+		addItem(t, root, items.KindDeferred, "d-1", "finding d-1")
+		writeCorruptItem(t, root, corruptItemName)
+
+		assertLines(t, deferredBacklogPhase(), []string{
+			backlogLine("1", "item"),
+			"sdlc: 1 item file cannot be read — open .sdlc-v2/items/" + corruptItemName,
 		})
+	})
+
+	t.Run("one bad file and no good item", func(t *testing.T) {
+		root := realPath(t, t.TempDir())
+		withActiveRoot(t, root)
+		calls := withItemsIgnored(t, false, nil)
+		writeCorruptItem(t, root, corruptItemName)
+
+		assertLines(t, deferredBacklogPhase(), []string{
+			"sdlc: 1 item file cannot be read — open .sdlc-v2/items/" + corruptItemName,
+		})
+		if *calls != 0 {
+			t.Errorf("ignore check ran %d times with no readable item file, want 0", *calls)
+		}
+	})
+
+	t.Run("a file name that is not an item id", func(t *testing.T) {
+		root := realPath(t, t.TempDir())
+		withActiveRoot(t, root)
+		withItemsIgnored(t, false, nil)
+		writeCorruptItem(t, root, "notes.md")
+
+		assertLines(t, deferredBacklogPhase(), []string{
+			"sdlc: 1 item file cannot be read — open .sdlc-v2/items/notes.md",
+		})
+	})
+
+	t.Run("two bad files", func(t *testing.T) {
+		root := realPath(t, t.TempDir())
+		withActiveRoot(t, root)
+		withItemsIgnored(t, false, nil)
+		writeCorruptItem(t, root, corruptItemName)
+		writeCorruptItem(t, root, "20260102T000000Z-bbbbbb.md")
+
+		assertLines(t, deferredBacklogPhase(), []string{
+			"sdlc: 2 item files cannot be read — the first is .sdlc-v2/items/" + corruptItemName,
+		})
+	})
+}
+
+// TestDeferredBacklogPhase_UnreadableStoreWarns pins that an item directory
+// that cannot be read gives one warning line, not silence: silence would read
+// as "no open items" and hide every item.
+func TestDeferredBacklogPhase_UnreadableStoreWarns(t *testing.T) {
+	root := realPath(t, t.TempDir())
+	withActiveRoot(t, root)
+	calls := withItemsIgnored(t, true, nil)
+	// A file in place of the directory makes the directory read fail with an
+	// error other than "does not exist".
+	mustMkdirAll(t, filepath.Dir(items.Dir(root)))
+	mustWriteFile(t, items.Dir(root), "not a directory")
+
+	got := deferredBacklogPhase()
+	if len(got) != 1 {
+		t.Fatalf("deferredBacklogPhase() = %q, want one warning line", got)
+	}
+	if !strings.HasPrefix(got[0], "sdlc: deferred items cannot be read (") ||
+		!strings.HasSuffix(got[0], ") — check the access rights of .sdlc-v2/items") {
+		t.Errorf("line = %q, want the cannot-be-read warning", got[0])
+	}
+	if *calls != 0 {
+		t.Errorf("ignore check ran %d times after a failed read, want 0", *calls)
 	}
 }
 
-func TestDeferredBacklogPhase_MainRootUnresolvedIsSilent(t *testing.T) {
-	orig := mainRootFunc
-	mainRootFunc = func() (string, error) { return "", errors.New("not a git repo") }
-	t.Cleanup(func() { mainRootFunc = orig })
+// TestDeferredBacklogPhase_IgnoreCheck pins the rows for the ignore rule: they
+// need at least one item file, and a failed check gives a line.
+func TestDeferredBacklogPhase_IgnoreCheck(t *testing.T) {
+	t.Run("git ignores the directory", func(t *testing.T) {
+		root := realPath(t, t.TempDir())
+		withActiveRoot(t, root)
+		withItemsIgnored(t, true, nil)
+		addItem(t, root, items.KindDeferred, "d-1", "finding d-1")
 
-	if got := deferredBacklogPhase(); got != nil {
-		t.Errorf("deferredBacklogPhase() = %q, want no lines when the main root cannot be resolved", got)
+		assertLines(t, deferredBacklogPhase(), []string{
+			backlogLine("1", "item"),
+			"sdlc: git ignores .sdlc-v2/items/, so other contributors do not see your items — run /sdlc:setup and commit .sdlc-v2/.gitignore",
+		})
+	})
+
+	t.Run("a failure log entry is an item file too", func(t *testing.T) {
+		root := realPath(t, t.TempDir())
+		withActiveRoot(t, root)
+		withItemsIgnored(t, true, nil)
+		addItem(t, root, items.KindLearning, "l-1", "a failure")
+
+		assertLines(t, deferredBacklogPhase(), []string{
+			"sdlc: git ignores .sdlc-v2/items/, so other contributors do not see your items — run /sdlc:setup and commit .sdlc-v2/.gitignore",
+		})
+	})
+
+	t.Run("git cannot answer", func(t *testing.T) {
+		root := realPath(t, t.TempDir())
+		withActiveRoot(t, root)
+		withItemsIgnored(t, false, errors.New("gitx: check-ignore: exit 128: fatal: not a git repository"))
+		addItem(t, root, items.KindDeferred, "d-1", "finding d-1")
+
+		assertLines(t, deferredBacklogPhase(), []string{
+			backlogLine("1", "item"),
+			"sdlc: git cannot check the ignore rule of .sdlc-v2/items (gitx: check-ignore: exit 128: fatal: not a git repository) — run git status",
+		})
+	})
+
+	t.Run("the cause of a failed check is masked", func(t *testing.T) {
+		root := realPath(t, t.TempDir())
+		withActiveRoot(t, root)
+		withItemsIgnored(t, false, errors.New("token=ghp_abcdefghijklmnopqrstuvwxyz0123456789"))
+		addItem(t, root, items.KindDeferred, "d-1", "finding d-1")
+
+		got := deferredBacklogPhase()
+		if len(got) != 2 {
+			t.Fatalf("deferredBacklogPhase() = %q, want 2 lines", got)
+		}
+		if strings.Contains(got[1], "ghp_") {
+			t.Errorf("line = %q, want the token masked", got[1])
+		}
+	})
+
+	t.Run("git does not ignore the directory", func(t *testing.T) {
+		root := realPath(t, t.TempDir())
+		withActiveRoot(t, root)
+		withItemsIgnored(t, false, nil)
+		addItem(t, root, items.KindDeferred, "d-1", "finding d-1")
+
+		assertLines(t, deferredBacklogPhase(), []string{backlogLine("1", "item")})
+	})
+
+	t.Run("no item file starts no check", func(t *testing.T) {
+		root := realPath(t, t.TempDir())
+		withActiveRoot(t, root)
+		calls := withItemsIgnored(t, true, nil)
+
+		if got := deferredBacklogPhase(); got != nil {
+			t.Errorf("deferredBacklogPhase() = %q, want no lines", got)
+		}
+		if *calls != 0 {
+			t.Errorf("ignore check ran %d times with no item file, want 0", *calls)
+		}
+	})
+}
+
+// TestDeferredBacklogPhase_RealGitIgnoreCheck runs the real ignore check in a
+// real repository, so the call of gitx.ItemsIgnored is covered end to end.
+func TestDeferredBacklogPhase_RealGitIgnoreCheck(t *testing.T) {
+	t.Setenv("HOME", realPath(t, t.TempDir()))
+	root := gitFixture(t, "main")
+	addItem(t, root, items.KindDeferred, "d-1", "finding d-1")
+
+	t.Run("not ignored", func(t *testing.T) {
+		assertLines(t, deferredBacklogPhase(), []string{backlogLine("1", "item")})
+	})
+
+	t.Run("ignored", func(t *testing.T) {
+		mustWriteFile(t, filepath.Join(root, ".gitignore"), ".sdlc-v2/items/\n")
+		got := deferredBacklogPhase()
+		if len(got) != 2 || !strings.HasPrefix(got[1], "sdlc: git ignores .sdlc-v2/items/, ") {
+			t.Errorf("deferredBacklogPhase() = %q, want the count line and the ignore line", got)
+		}
+	})
+}
+
+func TestDeferredBacklogPhase_NoGitRepositoryIsNotFatal(t *testing.T) {
+	root := realPath(t, t.TempDir())
+	withActiveRoot(t, root)
+	// The real ignore check runs in a directory that is no repository.
+	addItem(t, root, items.KindDeferred, "d-1", "finding d-1")
+
+	got := deferredBacklogPhase()
+	if len(got) == 0 || got[0] != backlogLine("1", "item") {
+		t.Errorf("deferredBacklogPhase() = %q, want the count line first", got)
 	}
 }
 
-// TestDeferredBacklogPhase_ReadsMainRootNotActiveWorktree pins the anchor:
-// the ship and execute handlers write deferred.json under the MAIN worktree,
-// so a session inside a linked worktree must read that file, not one under
-// its own checkout. binarySkewPhase makes the opposite choice on purpose.
-func TestDeferredBacklogPhase_ReadsMainRootNotActiveWorktree(t *testing.T) {
+// TestDeferredBacklogPhase_ReadsActiveWorktreeNotMainRoot pins the anchor:
+// the item files are committed, so a session inside a linked worktree shows
+// the count of the files of its own branch, not the count of the main root.
+func TestDeferredBacklogPhase_ReadsActiveWorktreeNotMainRoot(t *testing.T) {
 	mainRoot := realPath(t, t.TempDir())
 	linked := realPath(t, t.TempDir())
 	withMainRoot(t, mainRoot)
-	origActive := activeRootFunc
-	activeRootFunc = func() (string, error) { return linked, nil }
-	t.Cleanup(func() { activeRootFunc = origActive })
+	withActiveRoot(t, linked)
+	withItemsIgnored(t, false, nil)
 
-	addDeferred(t, deferredStore(mainRoot), "d-1", "open")
-	addDeferred(t, deferredStore(linked), "d-x", "open")
-	addDeferred(t, deferredStore(linked), "d-y", "open")
+	addItem(t, mainRoot, items.KindDeferred, "d-1", "finding d-1")
+	addItem(t, linked, items.KindDeferred, "d-x", "finding d-x")
+	addItem(t, linked, items.KindDeferred, "d-y", "finding d-y")
 
-	assertLines(t, deferredBacklogPhase(), []string{backlogLine("1", "item")})
+	assertLines(t, deferredBacklogPhase(), []string{backlogLine("2", "items")})
+}
+
+func TestDeferredBacklogPhase_ReadsNoDeferredJSON(t *testing.T) {
+	root := realPath(t, t.TempDir())
+	withActiveRoot(t, root)
+	withItemsIgnored(t, false, nil)
+	dir := paths.HistoryDir(root)
+	mustMkdirAll(t, dir)
+	mustWriteFile(t, filepath.Join(dir, "deferred.json"), "{not valid json")
+
+	if got := deferredBacklogPhase(); got != nil {
+		t.Errorf("deferredBacklogPhase() = %q, want no lines: the old store has no reader", got)
+	}
 }
 
 // TestSessionStart_DeferredBacklogLineFollowsSkewLine pins the append point:
@@ -1137,9 +1299,8 @@ func TestSessionStart_DeferredBacklogLineFollowsSkewLine(t *testing.T) {
 	PluginVersion = "9.9.9"
 	t.Cleanup(func() { PluginVersion = origVersion })
 
-	w := deferredStore(dir)
-	addDeferred(t, w, "d-1", "open")
-	addDeferred(t, w, "d-2", "open")
+	addItem(t, dir, items.KindDeferred, "d-1", "finding d-1")
+	addItem(t, dir, items.KindDeferred, "d-2", "finding d-2")
 
 	run := func(t *testing.T) []string {
 		t.Helper()
@@ -1185,10 +1346,8 @@ func TestSessionStart_DeferredBacklogLineFollowsSkewLine(t *testing.T) {
 
 	t.Run("no open items", func(t *testing.T) {
 		setBuildCommit(t, head[:7])
-		for _, id := range []string{"d-1", "d-2"} {
-			if err := w.ResolveDeferred(id); err != nil {
-				t.Fatal(err)
-			}
+		if err := os.RemoveAll(items.Dir(dir)); err != nil {
+			t.Fatal(err)
 		}
 		for _, l := range run(t) {
 			if strings.Contains(l, "deferred item") {
@@ -2860,8 +3019,12 @@ func TestShipConfigPhase_StepTableDefaults(t *testing.T) {
 	mustMkdirAll(t, filepath.Dir(localPath))
 	mustWriteFile(t, localPath, "[ship]\nsteps = { harden = true }\n")
 
+	wantSteps, err := json.Marshal(shipmeta.OrderSteps([]string{"learnings-commit", "pr", "harden", "archive-openspec", "review", "commit", "execute"}))
+	if err != nil {
+		t.Fatal(err)
+	}
 	assertLines(t, shipConfigPhase(), []string{
-		`Ship config: steps ["execute","commit","review","archive-openspec","harden","pr","learnings-commit"]`,
+		"Ship config: steps " + string(wantSteps),
 	})
 }
 

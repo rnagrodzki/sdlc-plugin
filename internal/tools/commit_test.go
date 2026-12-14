@@ -530,6 +530,143 @@ func TestCommitPrepare_UnstagedEmptyWhenAllStaged(t *testing.T) {
 	}
 }
 
+// prepareItems calls commitPrepare on dir and fails the test on a Go error.
+func prepareItems(t *testing.T, dir string) CommitPrepareOut {
+	t.Helper()
+	out, err := commitPrepare(dir, dir, CommitPrepareIn{SkipConfigCheck: true})
+	if err != nil {
+		t.Fatalf("commitPrepare: %v", err)
+	}
+	return out
+}
+
+// TestCommitPrepare_ItemsOnly pins that item changes alone give ok, itemPaths,
+// and a next that names itemsOnly: true.
+func TestCommitPrepare_ItemsOnly(t *testing.T) {
+	dir := newItemChangeRepo(t)
+
+	out := prepareItems(t, dir)
+
+	if len(out.Errors) != 0 {
+		t.Errorf("Errors = %v, want none", out.Errors)
+	}
+	wantPaths(t, "ItemPaths", out.ItemPaths, ciAllPaths)
+	wantContains(t, "Next", out.Next, "commit_apply", "itemsOnly: true")
+	if out.Staged.FileCount != 0 || out.Unstaged.FileCount != 0 || out.Untracked.FileCount != 0 {
+		t.Errorf("code lists should be empty: staged=%v unstaged=%v untracked=%v", out.Staged.Files, out.Unstaged.Files, out.Untracked.Files)
+	}
+}
+
+// TestCommitPrepare_CodeAndItems pins that a staged item file is in itemPaths
+// and in none of the staged file list, the diff, the stat or the other lists.
+func TestCommitPrepare_CodeAndItems(t *testing.T) {
+	dir := newItemChangeRepo(t)
+	runGit(t, dir, "add", itemsRelDir)
+	writeRepoFile(t, dir, "new.txt", "new")
+	runGit(t, dir, "add", "new.txt")
+
+	out := prepareItems(t, dir)
+
+	if len(out.Errors) != 0 {
+		t.Errorf("Errors = %v, want none", out.Errors)
+	}
+	wantPaths(t, "ItemPaths", out.ItemPaths, ciAllPaths)
+	wantPaths(t, "Staged.Files", out.Staged.Files, []string{"new.txt"})
+	for what, text := range map[string]string{"Staged.Diff": out.Staged.Diff, "Staged.DiffStat": out.Staged.DiffStat} {
+		if strings.Contains(text, itemsRelDir) {
+			t.Errorf("%s holds an item file: %q", what, text)
+		}
+	}
+	if out.Next != "Call commit_apply with the prepared payload." {
+		t.Errorf("Next = %q", out.Next)
+	}
+}
+
+// TestCommitPrepare_ItemsAreNotUnstagedOrUntracked pins that the other file
+// lists leave the item directory out.
+func TestCommitPrepare_ItemsAreNotUnstagedOrUntracked(t *testing.T) {
+	dir := newItemChangeRepo(t)
+	writeRepoFile(t, dir, "keep.txt", "edited")
+	writeRepoFile(t, dir, "loose.txt", "loose")
+
+	out := prepareItems(t, dir)
+
+	wantPaths(t, "Unstaged.Files", out.Unstaged.Files, []string{"keep.txt"})
+	wantPaths(t, "Untracked.Files", out.Untracked.Files, []string{"loose.txt"})
+	wantPaths(t, "ItemPaths", out.ItemPaths, ciAllPaths)
+}
+
+// TestCommitPrepare_UnstagedCodeAndItemsKeepsError pins that item changes do
+// not hide a code change that still needs a git add.
+func TestCommitPrepare_UnstagedCodeAndItemsKeepsError(t *testing.T) {
+	dir := newItemChangeRepo(t)
+	writeRepoFile(t, dir, "keep.txt", "edited")
+
+	out := prepareItems(t, dir)
+
+	if !slices.Contains(out.Errors, "no files staged for commit") {
+		t.Errorf("Errors = %v, want the no files staged error", out.Errors)
+	}
+	wantPaths(t, "ItemPaths", out.ItemPaths, ciAllPaths)
+}
+
+// TestCommitPrepare_NoChangeAtAll pins that with no code and no item change the
+// error stays and itemPaths is an empty array.
+func TestCommitPrepare_NoChangeAtAll(t *testing.T) {
+	dir := newCommitApplyRepo(t)
+
+	out := prepareItems(t, dir)
+
+	if !slices.Contains(out.Errors, "no files staged for commit") {
+		t.Errorf("Errors = %v, want the no files staged error", out.Errors)
+	}
+	if out.ItemPaths == nil || len(out.ItemPaths) != 0 {
+		t.Errorf("ItemPaths = %#v, want an empty non-nil slice", out.ItemPaths)
+	}
+	if out.Next != "Fix the errors above, then call commit_prepare again." {
+		t.Errorf("Next = %q", out.Next)
+	}
+}
+
+// TestCommitPrepare_ManifestHoldsItemPaths pins that the manifest file carries
+// the same itemPaths as the result.
+func TestCommitPrepare_ManifestHoldsItemPaths(t *testing.T) {
+	dir := newItemChangeRepo(t)
+
+	out := prepareItems(t, dir)
+	if out.ManifestPath == "" {
+		t.Fatalf("ManifestPath is empty, warnings: %v", out.Warnings)
+	}
+	raw, err := os.ReadFile(out.ManifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest CommitPrepareOut
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	wantPaths(t, "manifest ItemPaths", manifest.ItemPaths, ciAllPaths)
+	wantPaths(t, "ItemPaths", out.ItemPaths, ciAllPaths)
+}
+
+// TestCommitPrepare_ItemListFailureIsInfraError pins that a failed item list is
+// an InfraError, not a silent empty list.
+func TestCommitPrepare_ItemListFailureIsInfraError(t *testing.T) {
+	dir := newItemChangeRepo(t)
+	old := gitQueryMaxBytes
+	gitQueryMaxBytes = 1
+	t.Cleanup(func() { gitQueryMaxBytes = old })
+
+	_, err := commitPrepare(dir, dir, CommitPrepareIn{SkipConfigCheck: true})
+
+	var infra *mcpserver.InfraError
+	if !errors.As(err, &infra) {
+		t.Fatalf("err = %v, want an InfraError", err)
+	}
+	wantContains(t, "Msg", infra.Msg, itemsRelDir)
+	wantContains(t, "Suggestion", infra.Suggestion, "commit_prepare")
+}
+
 // ---------------------------------------------------------------------------
 // commit_apply tests
 // ---------------------------------------------------------------------------

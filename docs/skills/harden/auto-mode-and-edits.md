@@ -91,18 +91,18 @@ proposal decides what happens:
 
 `/sdlc:harden` writes nothing for a pending proposal. At the end of the run, it
 stores the pending proposals of each rule section as one deferred item with the
-source `harden-pending`. The id is `harden-pending-plan`,
+source `harden-pending`. The key is `harden-pending-plan`,
 `harden-pending-execute`, `harden-pending-dimensions` or
-`harden-pending-copilot`. When the item with that id is already resolved, the
-id gets a suffix: `harden-pending-plan-2`. A second `--auto` run adds its new
-lines to the open item and does not repeat a line.
+`harden-pending-copilot`. A second `--auto` run writes its new lines as a repeat
+file of the open item and does not repeat a line. A closed item has no file, so
+the key is free again.
 
 The summary that `/sdlc:harden --auto` prints counts the pending proposals, and
 it lists them under the id of their item:
 
     harden --auto: 2 auto-accepted, 0 reverted, 1 skipped, 1 pending, 0 not processed
     ...
-    Pending (needs a person — stored as deferred item harden-pending-plan):
+    Pending (needs a person — stored as deferred item 20261213T101500Z-3f9a1c, key harden-pending-plan):
       [3] merge on plan-guardrails → dry, kiss — covered-by
 
 When `/sdlc:harden` cannot store an item, it lists the proposals in full under
@@ -116,15 +116,33 @@ orchestrator dropped because it named one case and not a class of failure.
 
 To apply the pending edits, run the replay command (see [More
 examples](../harden.md#more-examples)). The edits go through the normal
-approval prompt. The replay run does not close the item. After it,
-`/sdlc:harden` prints one line:
+approval prompt.
 
-- Close the item with `/sdlc:deferred --resolve <id>`: at least one edit was
-  replayed, and you applied or skipped each one.
-- No rule edit was drafted: the id is wrong or the item is closed. Check the
-  id with `/sdlc:deferred --list`.
-- The item stays open: an edit is pending again, was reverted, or was skipped
-  by a check (for example, the rule changed after the edit was drafted).
+Two open items can have the same key, for example after a merge of two
+branches. One replay then covers each open item with that key:
+
+- `/sdlc:harden` makes one pass for each item, oldest first.
+- A cancel, a halt or another stop ends the whole run. Each item stays open.
+- A pre-flight repair or a dead-reference proposal that you skip is not asked
+  again in a later pass.
+
+After the last pass, `/sdlc:harden` closes each item itself when each stored
+edit of that item is applied, skipped by you, or on disk already. Closing
+deletes the item file, and the next commit includes the delete.
+`/sdlc:harden` prints one line for each item:
+
+- `Closed deferred item <id>: every pending rule edit is applied or rejected. The next commit includes the delete.`:
+  the file is deleted.
+- `Deferred item <id> stays open: some rule edits still need a person.`: an edit
+  is pending again, was reverted, or was skipped by a check (for example, the
+  rule changed after the edit was drafted). The skill lists these edits. Run
+  the same replay again. When you need no listed edit any more, run
+  `/sdlc:deferred --resolve <id>`.
+- `Deferred item <id> is still open. Its rule edits stay applied. Run the same replay again to close it.`:
+  the close failed. The skill prints the error of the tool first.
+- `Deferred item <id>: no open item with pending rule edits has this id or
+  key.`: the id is wrong or the item is closed. Check the id with
+  `/sdlc:deferred --list`.
 
 [`/sdlc:deferred`](../deferred.md) lists the item and prints the replay
 command. It never files the item as a GitHub issue.

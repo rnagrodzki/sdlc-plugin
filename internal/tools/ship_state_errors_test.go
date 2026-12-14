@@ -203,22 +203,6 @@ func TestShipState_OtherBranchWithSlugPrefixIsNotLoaded(t *testing.T) {
 	}
 }
 
-// TestShipState_Defer_NoStateForBranch pins the one deliberate exception to
-// the no-state-means-data-error rule above: defer falls back to a
-// history-only record (see TestShipState_Defer_StatelessFallback) instead of
-// failing, so it must succeed here where every other action errors.
-func TestShipState_Defer_NoStateForBranch(t *testing.T) {
-	dir := t.TempDir()
-	useMemHistory(t)
-	_, err := shipState(dir, dir, ShipStateIn{
-		Action: "defer",
-		Detail: shipErrWithBranch(map[string]any{"severity": "low", "file": "a.go", "title": "t"}),
-	}, shipErrNow)
-	if err != nil {
-		t.Fatalf("defer with no ship state: want success via the history-only fallback, got: %v", err)
-	}
-}
-
 func TestShipState_BranchUnresolvable(t *testing.T) {
 	// Cap git's upward search so "git branch --show-current" fails wherever TMPDIR lives.
 	dir := t.TempDir()
@@ -303,52 +287,6 @@ func TestShipState_Next_SkipsNonMapSteps(t *testing.T) {
 	}
 	if got.Step != "execute" {
 		t.Errorf("next step = %q, want execute", got.Step)
-	}
-}
-
-// ---------------------------------------------------------------------------
-// history_record / deferred_*: storage failures that need no permission bits
-// ---------------------------------------------------------------------------
-
-// TestShipState_HistoryStorageFailures verifies the error type of each
-// history_record and deferred_* action when the history path is a regular file,
-// and when deferred.json is corrupt (a DataError, because only a hand edit of
-// the file fixes it).
-func TestShipState_HistoryStorageFailures(t *testing.T) {
-	const (
-		historyIsFile   = "history path is a regular file"
-		corruptDeferred = "deferred.json is corrupt"
-	)
-	tests := []struct {
-		name     string
-		setup    string
-		in       ShipStateIn
-		wantKind shipErrKind
-	}{
-		{"history_record", historyIsFile, ShipStateIn{Action: "history_record", Detail: map[string]any{"skill": "ship", "outcome": "success"}}, shipErrInfra},
-		{"deferred_add", historyIsFile, ShipStateIn{Action: "deferred_add", Detail: map[string]any{"id": "d1", "description": "later"}}, shipErrInfra},
-		{"deferred_list", historyIsFile, ShipStateIn{Action: "deferred_list"}, shipErrInfra},
-		{"deferred_propose_followups", historyIsFile, ShipStateIn{Action: "deferred_propose_followups"}, shipErrInfra},
-		{"deferred_resolve", historyIsFile, ShipStateIn{Action: "deferred_resolve", Detail: map[string]any{"id": "d1"}}, shipErrInfra},
-		// A corrupt deferred.json is a DataError for every deferred_* action,
-		// as for deferred_add (see TestShipStateDeferredAdd_StoreFailures in
-		// ship_state_test.go): only a hand edit of the file fixes it.
-		{"deferred_list on corrupt file", corruptDeferred, ShipStateIn{Action: "deferred_list"}, shipErrData},
-		{"deferred_propose_followups on corrupt file", corruptDeferred, ShipStateIn{Action: "deferred_propose_followups"}, shipErrData},
-		{"deferred_resolve on corrupt file", corruptDeferred, ShipStateIn{Action: "deferred_resolve", Detail: map[string]any{"id": "d1"}}, shipErrData},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			root := t.TempDir()
-			switch tt.setup {
-			case historyIsFile:
-				writeFile(t, historyDir(root), "not a directory")
-			case corruptDeferred:
-				writeFile(t, filepath.Join(historyDir(root), "deferred.json"), "{garbage")
-			}
-			_, err := shipState(root, root, tt.in, shipErrNow)
-			requireShipErr(t, err, tt.wantKind)
-		})
 	}
 }
 

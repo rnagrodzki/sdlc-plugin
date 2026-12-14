@@ -9,6 +9,7 @@ import (
 	"github.com/rnagrodzki/sdlc-plugin/internal/fsx"
 	"github.com/rnagrodzki/sdlc-plugin/internal/ghx"
 	"github.com/rnagrodzki/sdlc-plugin/internal/history"
+	"github.com/rnagrodzki/sdlc-plugin/internal/items"
 	"github.com/rnagrodzki/sdlc-plugin/internal/mcpserver"
 	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
 	"github.com/rnagrodzki/sdlc-plugin/internal/worktree"
@@ -82,10 +83,11 @@ type PrepareOrchestratorIn struct {
 	SuggestedInvestigation string `json:"suggestedInvestigation,omitempty" jsonschema_description:"Error_report mode only. Suggested next steps for investigating the failure, included in the drafted issue."`
 
 	// --- harden mode optional: history context ---
-	// HistoryPath, when set, points to .sdlc-v2/history/. The manifest
-	// includes recent run records and open deferred issues as additional
-	// evidence for hardening proposals.
-	HistoryPath string `json:"historyPath,omitempty" jsonschema_description:"Harden mode only. Path to .sdlc-v2/history/. When set, the manifest includes recent run records and open deferred issues as additional evidence for hardening proposals."`
+	// HistoryPath is the folder of runs.jsonl. Blank means .sdlc-v2/history/ of
+	// the main worktree. The manifest includes recent run records as more
+	// evidence for hardening proposals. The open deferred items come from the
+	// item directory of the active worktree, whatever the value of this input.
+	HistoryPath string `json:"historyPath,omitempty" jsonschema_description:"Harden mode only. Folder that holds runs.jsonl. The manifest includes its last 10 run records. Absent: .sdlc-v2/history/ of the main worktree. The open deferred items come from .sdlc-v2/items/ of the active worktree, with or without this input. An item file or a directory that cannot be read is no error: readErrors names it, and the manifest has its other sections."`
 
 	// catalog lists the registered MCP tools. It is unexported, so it is not
 	// in the input schema; the handler sets it to the server at call time, and
@@ -246,8 +248,6 @@ func prepareOrchestrator(in PrepareOrchestratorIn) (PrepareOrchestratorOut, erro
 			return PrepareOrchestratorOut{}, err
 		}
 
-		// Inject history context into the manifest when historyPath is
-		// provided (or auto-resolved from root).
 		histPath := in.HistoryPath
 		if histPath == "" {
 			histPath = paths.HistoryDir(root)
@@ -255,7 +255,7 @@ func prepareOrchestrator(in PrepareOrchestratorIn) (PrepareOrchestratorOut, erro
 		// Non-fatal: history is extra evidence, so a failure does not block
 		// the harden run. It is never silent: Next says what went wrong.
 		po := hardenOutToPrepareOut(out, in.Mode)
-		readErrs, err := injectHardenHistory(out.ManifestPath, histPath)
+		readErrs, err := injectHardenHistory(out.ManifestPath, histPath, contentRoot)
 		po.Next += hardenHistoryNote(readErrs, err)
 		return po, nil
 
@@ -294,33 +294,37 @@ func hardenHistoryNote(readErrs []string, err error) string {
 		return fmt.Sprintf(" History was not added to the manifest: %s.", err.Error())
 	}
 	if len(readErrs) > 0 {
-		return fmt.Sprintf(" The history store could not be read, so the manifest's history section may miss runs or open deferred items (history.readErrors): %s.", strings.Join(readErrs, "; "))
+		return fmt.Sprintf(" Run records or item files could not be read, so the manifest's history section may miss runs or open deferred items (history.readErrors): %s.", strings.Join(readErrs, "; "))
 	}
 	return ""
 }
 
-// injectHardenHistory reads the persistent history store at histPath and
-// patches the manifest JSON at manifestPath with a "history" section
-// containing recent run records and open deferred issues.
+// injectHardenHistory reads the recent run records of the history store at
+// histPath and the open deferred items of the item store of the worktree at
+// worktreeRoot. It patches the manifest JSON at manifestPath with a "history"
+// section that holds both.
 //
-// A read error of runs.jsonl or deferred.json (for example a deferred.json
-// that does not parse, or one over history.DeferredFileMax) does not stop
-// the patch: its text goes into history.readErrors and is returned in
-// readErrs, so a store that cannot be read never looks like an empty one.
-// err is set only when the manifest itself cannot be read, parsed or
-// written. The write is atomic, so on error the manifest is unchanged.
-func injectHardenHistory(manifestPath, histPath string) (readErrs []string, err error) {
+// The items are read also when histPath has no files. A read error of
+// runs.jsonl, of one item file or of the item directory does not stop the
+// patch: its text goes into history.readErrors and is returned in readErrs, so
+// a store that cannot be read never looks like an empty one. err is set only
+// when the manifest itself cannot be read, parsed or written. The write is
+// atomic, so on error the manifest is unchanged.
+func injectHardenHistory(manifestPath, histPath, worktreeRoot string) (readErrs []string, err error) {
 	w := history.NewFileWriter(histPath)
 
 	runs, runsErr := w.ReadRecentRuns(10)
 	if runsErr != nil {
 		readErrs = append(readErrs, runsErr.Error())
 	}
-	deferred, deferredErr := w.ListDeferred()
-	if deferredErr != nil {
-		readErrs = append(readErrs, deferredErr.Error())
+	openDeferred, skipped, deferredErr := deferredRows(worktreeRoot)
+	for _, s := range skipped {
+		readErrs = append(readErrs, items.MaskLine(s))
 	}
-	openDeferred := history.OpenDeferred(deferred)
+	if deferredErr != nil {
+		readErrs = append(readErrs, items.MaskLine(deferredErr.Error())+". "+itemsRecovery(deferredErr))
+		openDeferred = []history.DeferredIssue{}
+	}
 
 	if len(runs) == 0 && len(openDeferred) == 0 && len(readErrs) == 0 {
 		return nil, nil // nothing to inject
@@ -340,9 +344,8 @@ func injectHardenHistory(manifestPath, histPath string) (readErrs []string, err 
 	if len(runs) > 0 {
 		histSection["recentRuns"] = runs
 	}
-	if len(openDeferred) > 0 {
-		histSection["openDeferred"] = openDeferred
-	}
+	// The list is never nil, so the manifest shows [] and not null.
+	histSection["openDeferred"] = openDeferred
 	if len(readErrs) > 0 {
 		histSection["readErrors"] = readErrs
 	}

@@ -2,6 +2,7 @@ package paths
 
 import (
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -22,6 +23,25 @@ func TestHistoryDir(t *testing.T) {
 	}
 	if got, want := HistoryDir(root), filepath.Join(ProjectDir(root), HistorySubdir); got != want {
 		t.Errorf("HistoryDir must sit under ProjectDir: got %q, want %q", got, want)
+	}
+}
+
+// TestItemsDir pins the item directory to <root>/.sdlc-v2/items and the
+// pathspec that leaves it out of a git diff or a git status. The directory is
+// in git, so a linked worktree must hold its own copy.
+func TestItemsDir(t *testing.T) {
+	root := filepath.Join("/tmp", "repo")
+	if got, want := ItemsDir(root), filepath.Join(root, ".sdlc-v2", "items"); got != want {
+		t.Errorf("ItemsDir(%q) = %q, want %q", root, got, want)
+	}
+	if got, want := ItemsExcludePathspec, ":(exclude,top).sdlc-v2/items"; got != want {
+		t.Errorf("ItemsExcludePathspec = %q, want %q", got, want)
+	}
+	if slices.Contains(LinkedStateEntries, ItemsSubdir) {
+		t.Errorf("%q must not be in LinkedStateEntries: each worktree holds the items of its own branch", ItemsSubdir)
+	}
+	if !slices.Contains(UnlinkedStateEntries, ItemsSubdir) {
+		t.Errorf("%q must be in UnlinkedStateEntries", ItemsSubdir)
 	}
 }
 
@@ -57,7 +77,7 @@ func TestCacheDir(t *testing.T) {
 	})
 }
 
-// stateEntrySpecNames is the full 23-name spec set: every DataDir entry the
+// stateEntrySpecNames is the full 24-name spec set: every DataDir entry the
 // MCP server or hooks write to, from the worktree-state-links spec's
 // Link / Never-link table. BakSuffix is deliberately excluded: it is a
 // suffix pattern ("*.bak"), not a named entry.
@@ -68,19 +88,19 @@ func stateEntrySpecNames() []string {
 		ConfigFile, GitignoreFile, ReviewDimensionsSubdir, LocalConfigFile,
 		LegacyLocalJSONFile, LegacyConfigJSONFile, JiraTemplatesSubdir, LegacyExecutionSubdir,
 		OpenspecStagingSubdir, PlanTemplateFile, PRTemplateFile, ScratchSubdir, BackupsSubdir,
-		PreplanSubdir, RunArchiveSubdir,
+		PreplanSubdir, RunArchiveSubdir, ItemsSubdir,
 	}
 }
 
 // TestStateEntryListsCoverEveryEntry pins LinkedStateEntries and
-// UnlinkedStateEntries to the worktree-state-links spec's 23-name set: every
+// UnlinkedStateEntries to the worktree-state-links spec's 24-name set: every
 // entry must appear in exactly one of the two lists (never both, never
 // neither), so a future DataDir addition that forgets to classify itself as
 // linked or unlinked fails this test instead of silently falling through.
 func TestStateEntryListsCoverEveryEntry(t *testing.T) {
 	want := stateEntrySpecNames()
-	if len(want) != 23 {
-		t.Fatalf("stateEntrySpecNames() has %d names, want 23", len(want))
+	if len(want) != 24 {
+		t.Fatalf("stateEntrySpecNames() has %d names, want 24", len(want))
 	}
 
 	seen := make(map[string]int, len(want))

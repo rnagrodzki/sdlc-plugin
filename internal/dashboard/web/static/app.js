@@ -46,7 +46,13 @@ var ui = {
   // item again from each snapshot, so it never holds a row element.
   detail: null,
   detailSig: '', // JSON of the item the viewer shows, so an equal item rebuilds nothing
-  detailSeq: 0, // grows on each open and close; a late learning body of an older open is dropped
+  detailSeq: 0, // grows on each open, close, read and save; a late answer of an older request is dropped
+  detailRepo: '', // the root of the repo of the open item, '' when the row names none
+  detailRow: null, // the detail key of the row that opened the viewer; a repeat keeps it
+  detailParts: null, // { meta, repeats }: the parts around the editor of the open item
+  edit: null, // the state of the item editor (view.editNext), or null
+  editor: null, // the nodes of the item editor (draw.itemEditor), or null
+  editWarned: false, // true after the viewer warned about a text that is not saved
   // The detail loads of finished runs and of sessions, by detail key (runKey,
   // sessionKey). Each value is a view.detailEntry result or {state: 'loading'}.
   runDetail: new Map(), // root|id|updatedAt -> entry
@@ -180,6 +186,10 @@ function focusKeyOf(node) {
   if (node.hasAttribute('data-hist-outcome')) return 'hist-outcome\n' + node.getAttribute('data-hist-outcome');
   if (node.hasAttribute('data-hist-sort')) return 'hist-sort\n' + node.getAttribute('data-hist-sort');
   if (node.hasAttribute('data-act-priority')) return 'act-priority\n' + node.getAttribute('data-act-priority');
+  if (node.hasAttribute('data-act-severity')) return 'act-severity\n' + node.getAttribute('data-act-severity');
+  if (node.hasAttribute('data-item-pick')) return 'item-pick\n' + node.getAttribute('data-item-pick');
+  if (node.hasAttribute('data-item-pick-all')) return 'item-pick-all\n' + node.getAttribute('data-item-pick-all');
+  if (node.hasAttribute('data-item-delete')) return 'item-delete\n' + node.getAttribute('data-item-delete');
   if (node.hasAttribute('data-pp-status')) return 'pp-status\n' + node.getAttribute('data-pp-status');
   if (node.hasAttribute('data-pp-sort')) return 'pp-sort\n' + node.getAttribute('data-pp-sort');
   if (node.hasAttribute('data-q-pipe')) {
@@ -190,7 +200,9 @@ function focusKeyOf(node) {
   if (node.hasAttribute('data-hist-delete')) return 'hist-delete';
   if (node.hasAttribute('data-pp-set')) return 'pp-set\n' + node.getAttribute('data-repo') + '\n' + node.getAttribute('data-pp-set');
   if (node.hasAttribute('data-kind')) {
-    return 'delete\n' + node.getAttribute('data-kind') + '\n' + node.getAttribute('data-repo') + '\n' + node.getAttribute('data-label');
+    // Two items can have the same label, so the id of an item goes first.
+    return 'delete\n' + node.getAttribute('data-kind') + '\n' + node.getAttribute('data-repo') + '\n' +
+      (node.getAttribute('data-id') || node.getAttribute('data-label'));
   }
   if (node.hasAttribute('data-station')) return prefix + 'station\n' + node.getAttribute('data-station');
   if (node.classList.contains('fold-btn')) return prefix + 'fold';
@@ -209,7 +221,7 @@ function restoreFocus() {
   if (active && active !== document.body && document.contains(active)) return;
   var candidates = document.querySelectorAll(
     '[data-root], [data-station], .fold-btn, [data-section] > summary, [data-detail], [data-archive], ' +
-      '[data-wait-dismiss], [data-hist-outcome], [data-hist-sort], [data-act-priority], [data-pp-status], [data-pp-sort], [data-pp-set], [data-q-pipe], [data-hist-pick], [data-hist-pick-all], [data-hist-delete], [data-kind]'
+      '[data-wait-dismiss], [data-hist-outcome], [data-hist-sort], [data-act-priority], [data-act-severity], [data-item-pick], [data-item-pick-all], [data-item-delete], [data-pp-status], [data-pp-sort], [data-pp-set], [data-q-pipe], [data-hist-pick], [data-hist-pick-all], [data-hist-delete], [data-kind]'
   );
   for (var i = 0; i < candidates.length; i++) {
     if (focusKeyOf(candidates[i]) === ui.focusKey) {
@@ -468,6 +480,11 @@ function render(snapshot, reason) {
 
   // A filter change calls render too, so the title follows the filter.
   syncTitle(repos, scope);
+  // An item that is not shown any more leaves the selection, also while another tab is open.
+  var shown = view.activityRows(repos, scope, ui);
+  ui.itemPicked = view.prunePicked(ui.itemPicked, shown.deferred.concat(shown.learnings).map(function (row) {
+    return row.key;
+  }));
   replaceChildren(byId('totals'), draw.headerTotals(document, view, repos));
   replaceChildren(byId('filter-chips'), draw.filterChips(document, view, view.repoChips(repos), scope, ui.thread));
 
@@ -535,6 +552,7 @@ function applyScope(root) {
     ui.scope.add(root);
   }
   view.saveRepoFilter(storage(), ui.scope);
+  ui.itemPicked = {}; // a change of the scope clears the selection of the Activity tab
   render(ui.lastSnapshot);
 }
 
@@ -713,23 +731,10 @@ function post(request) {
 
 // --- Detail viewer ----------------------------------------------------------------
 
-function metaValue(item, label) {
-  var pairs = item.meta || [];
-  for (var i = 0; i < pairs.length; i++) {
-    if (pairs[i][0] === label) return pairs[i][1];
-  }
-  return '';
-}
-
-// Puts the text in the text part of the open viewer, if it has one.
-function setDetailText(text) {
-  var node = byId('detail-content').querySelector('.detail-text');
-  if (node) node.textContent = text;
-}
-
 // Fills the viewer. #detail-title is the one visible title, the focus target,
 // and the name of the dialog, so the heading that detailBody builds is dropped
-// before the body is mounted. A null item shows GONE_TEXT and no body.
+// before the body is mounted. The text of an item with an id is in its editor,
+// between the metadata and the repeats. A null item shows GONE_TEXT and no body.
 function showDetail(item) {
   byId('detail-title').textContent = item ? item.title : GONE_TEXT;
   if (!item) {
@@ -739,57 +744,180 @@ function showDetail(item) {
   var body = draw.detailBody(document, item);
   var heading = body.querySelector('.detail-heading');
   if (heading) body.removeChild(heading);
-  replaceChildren(byId('detail-content'), [body]);
-}
-
-// The body of a learning is not in the snapshot. GET /api/learning returns it.
-function loadLearning(item) {
-  var seq = ui.detailSeq;
-  var url = view.learningUrl(item.repo, metaValue(item, 'Date'), item.title);
-  if (!url) {
-    setDetailText('The body of this learning cannot be loaded.');
+  if (!item.id) {
+    replaceChildren(byId('detail-content'), [body]);
     return;
   }
-  fetchJSON(url).then(function (result) {
-    if (seq !== ui.detailSeq) return;
-    if (result.status === 200 && result.body && result.body.found) {
-      setDetailText(result.body.body);
-    } else if (result.status === 200) {
-      setDetailText('The body of this learning was not found.');
-    } else {
-      setDetailText(view.errorText(result.body, 'The learning cannot be loaded (HTTP ' + result.status + ').'));
-    }
+  ui.edit = view.editNext(null, { type: 'open', repo: item.repo, id: item.id });
+  ui.editor = draw.itemEditor(document, view, ui.edit);
+  wireEditor(ui.editor);
+  var meta = document.createElement('div');
+  var repeats = document.createElement('div');
+  ui.detailParts = { meta: meta, repeats: repeats };
+  replaceChildren(byId('detail-content'), [meta, ui.editor.node, repeats]);
+  updateDetail(item);
+}
+
+// Shows the pairs of meta in the metadata part of the open item.
+function setDetailMeta(meta) {
+  var list = draw.detailBody(document, { meta: meta }).querySelector('.detail-meta');
+  replaceChildren(ui.detailParts.meta, list ? [list] : []);
+}
+
+// Puts the title, the metadata and the repeats of item into the open viewer.
+// The editor stays as it is, and the focus stays on the same repeat.
+function updateDetail(item) {
+  byId('detail-title').textContent = item.title;
+  setDetailMeta(item.meta);
+  var parts = ui.detailParts;
+  var active = document.activeElement;
+  var focusKey = active && parts.repeats.contains(active) ? active.getAttribute('data-repeat') : null;
+  var list = draw.repeatList(document, item);
+  replaceChildren(parts.repeats, list ? [list] : []);
+  if (focusKey === null) return;
+  parts.repeats.querySelectorAll('[data-repeat]').forEach(function (button) {
+    if (button.getAttribute('data-repeat') === focusKey) button.focus({ preventScroll: true });
   });
 }
 
+// Moves the editor to its next state. A new state ends an earlier warning, so
+// the next close of a changed text warns again.
+function stepEdit(event) {
+  var next = view.editNext(ui.edit, event);
+  if (next !== ui.edit) ui.editWarned = event.type === 'warn';
+  ui.edit = next;
+  if (ui.editor) ui.editor.sync(ui.edit);
+}
+
+function wireEditor(editor) {
+  editor.field.addEventListener('input', function () {
+    stepEdit({ type: 'input', body: editor.field.value });
+  });
+  editor.menu.addEventListener('change', function () {
+    stepEdit({ type: 'input', priority: editor.menu.value });
+  });
+  editor.save.addEventListener('click', saveEdit);
+  editor.cancel.addEventListener('click', function () {
+    stepEdit({ type: 'cancel' });
+    focusEditor();
+  });
+  editor.reload.addEventListener('click', function () {
+    openDetail(ui.detail, ui.detailRepo);
+  });
+}
+
+// A control that became inactive or hidden loses the focus. Puts the focus on
+// the text field, or on the title when the viewer shows no field. A control
+// that is still active keeps the focus.
+function focusEditor() {
+  var active = document.activeElement;
+  var lost = !active || active === document.body || active.disabled || active.getClientRects().length === 0;
+  if (!lost) return;
+  if (ui.editor && !ui.editor.field.hidden) ui.editor.field.focus({ preventScroll: true });
+  else byId('detail-title').focus();
+}
+
+// The full text of an item is not in the snapshot. GET /api/item returns it.
+// An answer is dropped when the viewer opened another item, closed, or started
+// another request after this one.
+function loadItem(item) {
+  var seq = ++ui.detailSeq;
+  var url = view.itemUrl(item.repo, item.id);
+  fetchJSON(url).then(function (result) {
+    if (seq !== ui.detailSeq) return;
+    // The snapshot has only the id of a repeat.
+    if (item.repeatOf && result.status === 200 && result.body && !view.editHolds(ui.edit)) {
+      setDetailMeta(view.repeatMeta(item.repeatOf, result.body.fields || {}));
+    }
+    stepEdit({ type: 'read', status: result.status, body: result.body });
+  });
+}
+
+// A click on Save: one POST. After a 409 it reads the item again, so the
+// editor shows the new text of the file and keeps the text of the user.
+function saveEdit() {
+  if (!view.editCanSave(ui.edit)) return;
+  var edit = ui.edit;
+  var seq = ++ui.detailSeq;
+  stepEdit({ type: 'save' });
+  post(view.itemSaveRequest(pageToken(), edit))
+    .then(function (result) {
+      var event = { type: 'saved', status: result.status, body: result.body };
+      if (result.status !== 409) return event;
+      return fetchJSON(view.itemUrl(edit.repo, edit.id)).then(function (read) {
+        event.read = read;
+        return event;
+      });
+    })
+    .then(function (event) {
+      if (seq !== ui.detailSeq) return;
+      stepEdit(event);
+      focusEditor();
+    });
+}
+
 // Reads the item of the open viewer again from the last snapshot. An item
-// that did not change rebuilds nothing, so a learning body stays on screen.
+// that did not change rebuilds nothing. A viewer that holds a text of the user
+// (view.editHolds) stays as it is. The text field is never built again: the
+// read of the item tells the editor when the file changed.
 function refreshDetail(force) {
   if (ui.detail === null) return;
-  var item = view.detailItem(ui.lastSnapshot, ui.detail);
+  if (!force && view.editHolds(ui.edit)) return;
+  var item = view.detailItem(ui.lastSnapshot, ui.detail, ui.detailRepo);
   var sig = JSON.stringify(item);
   if (!force && sig === ui.detailSig) return;
   ui.detailSig = sig;
-  showDetail(item);
-  if (item && item.kind === 'learning') loadLearning(item);
+  if (ui.edit && !item) {
+    // The snapshot lost the item. The read decides if its file is gone.
+    loadItem(ui.edit);
+    return;
+  }
+  if (ui.edit) updateDetail(item);
+  else showDetail(item);
+  if (item && (item.kind === 'learning' || item.kind === 'deferred')) loadItem(item);
 }
 
-function openDetail(key) {
+// Opens the item of key in the viewer, or moves the open viewer to it. root is
+// the repo of the item, '' for the first repo that holds the key.
+function openDetail(key, root) {
   var dialog = byId('detail-dialog');
   ui.detail = key;
+  ui.detailRepo = root;
   ui.detailSeq++;
+  clearEdit();
   refreshDetail(true);
   if (!dialog.open) dialog.showModal();
   byId('detail-title').focus();
 }
 
+// Opens a repeat, or the root item, from the list of the open viewer.
+function openRepeat(key) {
+  if (leaveAllowed()) openDetail(key, ui.detailRepo);
+}
+
+function clearEdit() {
+  ui.edit = null;
+  ui.editor = null;
+  ui.editWarned = false;
+}
+
+// False when the viewer holds a text that is not saved and the user had no
+// warning yet. The viewer then shows the warning. The next try is allowed.
+function leaveAllowed() {
+  if (view.editCloseAllowed(ui.edit, ui.editWarned)) return true;
+  stepEdit({ type: 'warn' });
+  return false;
+}
+
 // Runs when the viewer closed, by Close or by Esc. The focus goes to the
-// rebuilt row with the same key, else to the Activity tab button.
+// rebuilt row that opened the viewer, else to the Activity tab button.
 function closeDetail() {
-  var key = ui.detail || '';
+  var key = ui.detailRow || '';
   ui.detail = null;
+  ui.detailRow = null;
   ui.detailSig = '';
   ui.detailSeq++;
+  clearEdit();
   var row = key ? document.querySelector(view.closeFocusSelector(key)) : null;
   if (row) row.focus();
   if (!row || document.activeElement !== row) {
@@ -929,6 +1057,12 @@ function archiveRun(button) {
 function deleteItem(button) {
   var target = view.deleteKeyFromDataset(button.dataset);
   if (!target) return;
+  if (target.kind === 'item') {
+    var key = view.itemPickKey(target.repo, target.key.ids[0]);
+    return deleteItems(button, shownItems('deferred').concat(shownItems('learnings')).filter(function (row) {
+      return row.key === key;
+    }));
+  }
   confirmAction({
     prompts: [view.deletePrompt(target)],
     label: 'Delete',
@@ -939,6 +1073,41 @@ function deleteItem(button) {
         var outcome = view.deleteResultText(result.status, result.body);
         return outcome.ok ? null : outcome.text;
       });
+    },
+  });
+}
+
+// The rows that an item box of the Activity tab shows ('deferred' | 'learnings').
+function shownItems(box) {
+  var repos = (ui.lastSnapshot && ui.lastSnapshot.repos) || [];
+  return view.activityRows(repos, activeScope(repos), ui)[box];
+}
+
+// Deletes the items of rows (entries of view.activityRows): one confirm
+// question, then one POST for each repo, one after another (view.deleteItemsRun).
+// On success the rows go away with the next snapshot. On a failure the dialog
+// shows what was deleted and each error.
+function deleteItems(button, rows) {
+  if (rows.length === 0) return;
+  var items = rows.map(function (row) {
+    return { repo: row.repo.root, id: row.item.id, inGit: row.item.inGit };
+  });
+  confirmAction({
+    prompts: [view.deleteItemsQuestion(items)],
+    label: 'Delete',
+    returnKey: focusKeyOf(button),
+    run: function () {
+      var token = pageToken();
+      return view
+        .deleteItemsRun(view.deleteBatches(items, view.DELETE_BATCH_MAX), function (batch) {
+          return post(view.deleteRequest(token, 'item', batch.repo, { ids: batch.ids }));
+        })
+        .then(function (text) {
+          // The select boxes clear at once, also when no file changed.
+          ui.itemPicked = view.setPicked(ui.itemPicked, rows.map(function (row) { return row.key; }), false);
+          render(ui.lastSnapshot);
+          return text;
+        });
     },
   });
 }
@@ -1117,7 +1286,9 @@ function init() {
   // Activity panel, so the listener is on the stage.
   stage.addEventListener('click', function (event) {
     var row = event.target.closest('[data-detail]');
-    if (row) openDetail(row.getAttribute('data-detail'));
+    if (!row) return;
+    ui.detailRow = row.getAttribute('data-detail');
+    openDetail(ui.detailRow, row.getAttribute('data-repo') || '');
   });
   feed.addEventListener('click', function (event) {
     var button = event.target.closest('.archive-btn');
@@ -1168,15 +1339,40 @@ function init() {
     }
     render(ui.lastSnapshot);
   });
-  // A priority chip filters the Open deferred list. A chip has no
-  // data-detail, so the stage listener opens no viewer for it.
+  // A priority chip and a severity chip filter the Open deferred list, and a
+  // change of a filter clears the selection. A select box changes the selection
+  // and `Delete selected` asks to delete it. These controls have no data-detail,
+  // so the stage listener opens no viewer for them.
   // A bin button (data-kind) asks to delete its item.
   tabs.activity.panel.addEventListener('click', function (event) {
     var del = event.target.closest('[data-kind]');
     if (del) return deleteItem(del);
-    var chip = event.target.closest('[data-act-priority]');
-    if (!chip) return;
-    ui.deferredPriority = chip.getAttribute('data-act-priority');
+    var delPicked = event.target.closest('[data-item-delete]');
+    if (delPicked) {
+      return deleteItems(delPicked, shownItems(delPicked.getAttribute('data-item-delete')).filter(function (row) {
+        return ui.itemPicked[row.key] === true;
+      }));
+    }
+    var pick = event.target.closest('[data-item-pick]');
+    var pickAll = event.target.closest('[data-item-pick-all]');
+    var priority = event.target.closest('[data-act-priority]');
+    var severity = event.target.closest('[data-act-severity]');
+    if (pick) {
+      ui.itemPicked = view.setPicked(ui.itemPicked, [pick.getAttribute('data-item-pick')], pick.checked);
+    } else if (pickAll) {
+      var keys = shownItems(pickAll.getAttribute('data-item-pick-all')).map(function (row) {
+        return row.key;
+      });
+      ui.itemPicked = view.setPicked(ui.itemPicked, keys, pickAll.checked);
+    } else if (priority) {
+      ui.deferredPriority = priority.getAttribute('data-act-priority');
+      ui.itemPicked = {};
+    } else if (severity) {
+      ui.deferredSeverity = severity.getAttribute('data-act-severity');
+      ui.itemPicked = {};
+    } else {
+      return;
+    }
     render(ui.lastSnapshot);
   });
   // A status chip filters the Preplans table. A sort header sorts it
@@ -1215,7 +1411,15 @@ function init() {
 
   var detailDialog = byId('detail-dialog');
   byId('detail-close').addEventListener('click', function () {
-    detailDialog.close();
+    if (leaveAllowed()) detailDialog.close();
+  });
+  // Esc fires cancel before close.
+  detailDialog.addEventListener('cancel', function (event) {
+    if (!leaveAllowed()) event.preventDefault();
+  });
+  byId('detail-content').addEventListener('click', function (event) {
+    var repeat = event.target.closest('[data-repeat]');
+    if (repeat) openRepeat(repeat.getAttribute('data-repeat'));
   });
   // Close and Esc both end in a close event, so one handler returns the focus.
   detailDialog.addEventListener('close', closeDetail);

@@ -80,25 +80,37 @@ The tool SHALL run the config-version check unless `skipConfigCheck` is `true`. 
 - **THEN** `errors` holds no entry containing `config check failed`
 
 ### Requirement: Staged context
-The tool SHALL describe the staged changes in `staged` and SHALL add `no files staged for commit` to `errors` when nothing is staged.
+The tool SHALL describe the staged changes in `staged` and SHALL add `no files staged for commit` to `errors` when nothing is staged and no item file changed.
 
 | Field | Meaning |
 |---|---|
 | `staged.files` | Paths from `git diff --name-only -z --cached`, as raw names (never C-quoted) |
-| `staged.fileCount` | Length of `staged.files` |
 | `staged.diff` | Output of `git -c core.quotePath=false diff --cached` (non-ASCII names raw in the file headers), truncated when over budget |
 | `staged.diffStat` | Output of `git diff --cached --stat` |
 | `staged.diffTruncated` | `true` when the full staged diff is over 8000 bytes |
 | `staged.truncatedFiles` | Entries of `staged.files` whose diff was left out of `staged.diff`, as raw names (never C-quoted), in `staged.files` order |
 
 #### Scenario: Nothing staged
-- **WHEN** the index has no staged changes
+- **WHEN** the index has no staged changes and no item file changed
 - **THEN** `errors` holds `no files staged for commit`
 - **AND** `next` is `Fix the errors above, then call commit_prepare again.`
+
+#### Scenario: Item changes only
+- **WHEN** the only change is one new item file
+- **THEN** `errors` is empty and `itemPaths` holds the path of that file
+- **AND** `next` names `commit_apply` with `itemsOnly: true`
 
 #### Scenario: One file staged
 - **WHEN** `hello.txt` is staged
 - **THEN** `staged.files` is `["hello.txt"]` and `staged.fileCount` is `1`
+
+#### Scenario: Staged item file
+- **WHEN** an item file under `.sdlc-v2/items/` is staged
+- **THEN** no field of `staged` names it or holds its diff
+
+#### Scenario: Count of staged files
+- **WHEN** files are staged
+- **THEN** `staged.fileCount` is the length of `staged.files`
 
 ### Requirement: Staged diff truncation
 The tool SHALL cap `staged.diff` at an 8000-byte budget by keeping whole per-file diffs, and SHALL list every left-out file in `staged.truncatedFiles`.
@@ -255,6 +267,11 @@ The tool SHALL always return every top-level output field, with list fields as a
 - **WHEN** one file is staged and `skipConfigCheck` is `true`
 - **THEN** the output holds all top-level fields listed above
 - **AND** `next` is `Call commit_apply with the prepared payload.`
+
+#### Scenario: Item paths in the output
+- **WHEN** item files under `.sdlc-v2/items/` are new, changed or deleted
+- **THEN** `itemPaths` lists them for the separate item commit
+- **AND** with no staged and no unstaged code change, `next` names `commit_apply` with `itemsOnly: true`
 
 ### Requirement: Manifest file
 The tool SHALL write the whole result as JSON to `manifest.json` in a new `sdlc-commit-manifest-*` directory under the system temp directory, and SHALL return that path in `manifestPath`.

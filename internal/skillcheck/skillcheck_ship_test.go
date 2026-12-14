@@ -968,3 +968,68 @@ func TestShipSkillRunCardRule(t *testing.T) {
 		hardenSkillsAssertOnce(t, "skills/ship/entry-modes.md", entry, pin)
 	}
 }
+
+// TestShipSkillsItemCommit pins the item commit of the ship skill: the rule
+// text occurs once, each of the four points and the summary refer to it, the
+// log step comes before the pr step, and a lesson after the pull request goes
+// into a decide call. No Go code runs this skill text, so a text pin is the
+// strongest check.
+func TestShipSkillsItemCommit(t *testing.T) {
+	root := shipSkillsRepoRoot(t)
+	content := shipSkillsReadFile(t, root, "skills/ship/SKILL.md")
+	reference := shipSkillsReadFile(t, root, "skills/ship/reference.md")
+	stateFormat := shipSkillsReadFile(t, root, "skills/ship/state-format.md")
+
+	for _, pin := range []string{
+		// the rule
+		"- **Item commit (best effort, never blocks).** Call `commit_apply({itemsOnly: true})`.\n" +
+			"  Print its summary when `itemsSha` is not `(none)`. Print each warning. On an error, print the error and continue.\n" +
+			"  With no item change, the call makes no commit. `--dry-run` skips the call.\n",
+		// the four points, at the place where each one runs
+		"run **Item commit** point 1 directly before `git rebase`",
+		"**Item commit** point 2 runs first, directly before the dispatch, in step 7c.",
+		"`pr` is not in `flags.steps`, run **Item commit** point 3. Then go to 9a.",
+		"run **Item commit** point 4 after it, with `push: true`.",
+		// the rows of the points table
+		"| 1 | the commit-fixes part of item 8 | the rebase | a rebase is due |",
+		"| 2 | `learnings-commit`, else the last step before `pr` | the `pr` dispatch | `pr` is in `flags.steps` |",
+		"| 3 | item 9-pre | item 9a | `pr` is not in `flags.steps` |",
+		"| 4 | item 10b | item 10c | item 10b closed at least one item. This call is `commit_apply({itemsOnly: true, push: true})` |",
+		// the summary, the dry run and the tool exception
+		"print one line: `Item files with no commit: <paths>`",
+		"then print one line: `Item commit: 4 points (",
+		"One named exception: the **Item commit** rule (Decisions & gates) calls `commit_apply` with `itemsOnly: true`.",
+		// the step order
+		"(harden) → learnings-commit → pr → (verify-pipeline) → (await-remote-review) → report → cleanup",
+		"`execute, commit, review, verify-openspec, archive-openspec, harden, learnings-commit, pr, verify-pipeline, await-remote-review`",
+		// an old run with the log step after pr
+		"Print `Log step: skipped, the pull request is open.`",
+		// a lesson and a fix after the pull request
+		`ship_state({action:"decide", step:"pr", detail:{text:"Lesson: <text>"}})`,
+		"then dispatch `commit` with `--auto --no-instructions` (model haiku, no `--push`)",
+	} {
+		hardenSkillsAssertOnce(t, "skills/ship/SKILL.md", content, pin)
+	}
+	if n := strings.Count(content, " commit includes each item file that the fix wrote. Write no log entry here."); n != 2 {
+		t.Errorf("skills/ship/SKILL.md names the item files of a fix commit %d times, want 2 (one for each poll loop)", n)
+	}
+
+	logStep := strings.Index(content, "\n### learnings-commit (inline)\n")
+	prStep := strings.Index(content, "\n### pr\n")
+	if logStep < 0 || prStep < 0 || logStep > prStep {
+		t.Errorf("skills/ship/SKILL.md: the learnings-commit section (index %d) is not before the pr section (index %d)", logStep, prStep)
+	}
+
+	hardenSkillsAssertOnce(t, "skills/ship/reference.md", reference, "- Write a log entry after the `pr` step.")
+	hardenSkillsAssertOnce(t, "skills/ship/state-format.md", stateFormat, "| `itemHeld` | boolean |")
+
+	for name, text := range map[string]string{
+		"SKILL.md": content, "reference.md": reference, "state-format.md": stateFormat,
+	} {
+		for _, stale := range []string{"deferred" + ".json", ".sdlc-v2/learnings", "never touches git"} {
+			if strings.Contains(text, stale) {
+				t.Errorf("skills/ship/%s still holds %q", name, stale)
+			}
+		}
+	}
+}

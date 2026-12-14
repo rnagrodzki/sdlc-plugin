@@ -2,7 +2,6 @@ package tools
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,7 +11,7 @@ import (
 	"time"
 
 	"github.com/rnagrodzki/sdlc-plugin/internal/history"
-	"github.com/rnagrodzki/sdlc-plugin/internal/mcpserver"
+	"github.com/rnagrodzki/sdlc-plugin/internal/items"
 	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
 )
 
@@ -153,89 +152,60 @@ func TestDashboardActivity_Sessions(t *testing.T) {
 }
 
 func TestDashboardActivity_Learnings(t *testing.T) {
-	t.Run("filters to the last 24h, extracts heading/runId/branch, skips undated entries", func(t *testing.T) {
-		root := dashRoot(t)
-		content := "# SDLC Execution Learnings\n\n" +
-			"<!-- sdlc:run=20261007T070000 branch=feat/x -->\n" +
-			"## 2026-10-07 — plan: line-keyed skillcheck maps\n- detail one\n- detail two\n\n" +
-			"## 2026-10-06 — fix: yesterday evening's entry\n- still within the last 24h\n\n" +
-			"## 2026-10-05 — old: two days back\n- outside the last 24h\n\n" +
-			"## 2026-09-01 — old: entry from last month\n- stale\n\n" +
-			"**Some bug found.** No date anywhere in this entry's text.\n\n" +
-			"**Investigated the session cache on 2026-10-07.**\nRoot cause was a stale pointer.\n"
-		path := learningsLogPath(root)
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
+	t.Run("lists each entry, newest first, with no time limit", func(t *testing.T) {
+		root := dashItemRoot(t)
+		for _, it := range []items.Item{
+			{ID: "20250901T080000Z-aaaaaa", Created: "2025-09-01T08:00:00Z", Body: "## 2025-09-01 — old: entry of last year\n- stale"},
+			{ID: "20261006T230000Z-bbbbbb", Created: "2026-10-06T23:00:00Z", Body: "**No date in this line.**\nSeen on 2024-01-01."},
+			{ID: "20261007T070000Z-cccccc", Created: "2026-10-07T07:00:00Z", Run: "20261007T070000", Branch: "feat/x",
+				Body: "## 2026-10-07 — plan: line-keyed skillcheck maps\n- detail one"},
+			{ID: "20261007T071000Z-dddddd", Created: "2026-10-07T07:10:00Z", Parent: "20261007T070000Z-cccccc", Body: "- detail two"},
+			{ID: "20261007T072000Z-eeeeee", Created: "2026-10-07T07:20:00Z", Parent: "20261007T070000Z-cccccc", Body: "- detail three"},
+		} {
+			it.Kind = items.KindLearning
+			dashWriteItem(t, root, it)
 		}
-		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		dashWriteItem(t, root, items.Item{ID: "20261007T090000Z-ffffff"}) // a deferred item
 
-		got := dashLearnings(t, root, dashNow)
-		if len(got) != 3 {
-			t.Fatalf("learnings = %d, want 3: %+v", len(got), got)
+		want := []DashboardLearning{
+			{
+				ID: "20261007T070000Z-cccccc", Created: "2026-10-07T07:00:00Z", Date: "2026-10-07",
+				Heading: "plan: line-keyed skillcheck maps", RunID: "20261007T070000", Branch: "feat/x",
+				Repeats: 2, RepeatIDs: []string{"20261007T071000Z-dddddd", "20261007T072000Z-eeeeee"},
+			},
+			{
+				ID: "20261006T230000Z-bbbbbb", Created: "2026-10-06T23:00:00Z", Date: "2026-10-06",
+				Heading: "No date in this line.", RepeatIDs: []string{},
+			},
+			{
+				ID: "20250901T080000Z-aaaaaa", Created: "2025-09-01T08:00:00Z", Date: "2025-09-01",
+				Heading: "old: entry of last year", RepeatIDs: []string{},
+			},
 		}
-
-		byHeading := map[string]DashboardLearning{}
-		for _, l := range got {
-			byHeading[l.Heading] = l
-		}
-
-		tagged, ok := byHeading["plan: line-keyed skillcheck maps"]
-		if !ok {
-			t.Fatalf("missing tagged entry, got %+v", got)
-		}
-		if tagged.Date != "2026-10-07" || tagged.RunID != "20261007T070000" || tagged.Branch != "feat/x" {
-			t.Errorf("tagged entry = %+v, want date 2026-10-07, runId 20261007T070000, branch feat/x", tagged)
-		}
-
-		fallback, ok := byHeading["Investigated the session cache on 2026-10-07."]
-		if !ok {
-			t.Fatalf("missing fallback-heading entry, got %+v", got)
-		}
-		if fallback.Date != "2026-10-07" || fallback.RunID != "" || fallback.Branch != "" {
-			t.Errorf("fallback entry = %+v, want date 2026-10-07, no run tag", fallback)
-		}
-
-		yesterday, ok := byHeading["fix: yesterday evening's entry"]
-		if !ok {
-			t.Fatalf("missing yesterday's entry (date-string window should include it), got %+v", got)
-		}
-		if yesterday.Date != "2026-10-06" {
-			t.Errorf("yesterday entry date = %q, want 2026-10-06", yesterday.Date)
-		}
-		if _, ok := byHeading["old: two days back"]; ok {
-			t.Errorf("entry dated 2026-10-05 should be outside the last-24h window, got %+v", got)
+		if got := dashLearnings(t, root, dashNow); !reflect.DeepEqual(got, want) {
+			t.Errorf("dashboardLearnings = %+v, want %+v", got, want)
 		}
 	})
 
-	t.Run("missing learnings log gives no entries", func(t *testing.T) {
-		root := dashRoot(t)
-		got := dashLearnings(t, root, dashNow)
-		if got != nil {
+	t.Run("a missing item directory gives no entries", func(t *testing.T) {
+		if got := dashLearnings(t, dashRoot(t), dashNow); got != nil {
 			t.Errorf("learnings = %+v, want nil", got)
 		}
 	})
 
 	t.Run("a long heading line is truncated to 120 runes", func(t *testing.T) {
-		root := dashRoot(t)
-		longTitle := strings.Repeat("y", 200)
-		content := "# SDLC Execution Learnings\n\n" +
-			"## 2026-10-07 — execute: " + longTitle + "\n- detail\n"
-		path := learningsLogPath(root)
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
+		root := dashItemRoot(t)
+		dashWriteItem(t, root, items.Item{
+			ID: "20261007T070000Z-aaaaaa", Kind: items.KindLearning,
+			Body: "## 2026-10-07 — execute: " + strings.Repeat("y", 200) + "\n- detail",
+		})
 
 		got := dashLearnings(t, root, dashNow)
 		if len(got) != 1 {
 			t.Fatalf("learnings = %d, want 1: %+v", len(got), got)
 		}
-		if n := len([]rune(got[0].Heading)); n > dashboardPreviewTextMax+1 {
-			t.Errorf("heading rune length = %d, want <= %d", n, dashboardPreviewTextMax+1)
+		if n := len([]rune(got[0].Heading)); n != dashboardPreviewTextMax+1 {
+			t.Errorf("heading rune length = %d, want %d", n, dashboardPreviewTextMax+1)
 		}
 		if !strings.HasSuffix(got[0].Heading, "…") {
 			t.Errorf("heading = %q, want a truncation marker", got[0].Heading)
@@ -243,240 +213,103 @@ func TestDashboardActivity_Learnings(t *testing.T) {
 	})
 }
 
-// TestDashboardLearningBody_MatchReturnsRedactedEntry asserts that a matching
-// date and heading return the text of that entry only, and that the body
-// passes the redactor.
-func TestDashboardLearningBody_MatchReturnsRedactedEntry(t *testing.T) {
-	root := dashRoot(t)
-	writeFile(t, learningsLogPath(root), "# SDLC Execution Learnings\n\n"+
-		"<!-- sdlc:run=20261007T070000 branch=feat/x -->\n"+
-		"## 2026-10-07 — plan: line-keyed skillcheck maps\n- detail one\n- mail owner@example.com for access\n\n"+
-		"## 2026-10-06 — fix: another entry\n- other detail\n")
-
-	got, err := DashboardLearningBody(root, "2026-10-07", "plan: line-keyed skillcheck maps")
-	if err != nil {
-		t.Fatalf("DashboardLearningBody error = %v, want nil", err)
-	}
-	if !got.Found || got.Truncated {
-		t.Fatalf("result = found %v truncated %v, want found true truncated false", got.Found, got.Truncated)
-	}
-	if !strings.Contains(got.Body, "- detail one") {
-		t.Errorf("body = %q, want the entry detail", got.Body)
-	}
-	if strings.Contains(got.Body, "owner@example.com") {
-		t.Errorf("body = %q, want the e-mail address redacted", got.Body)
-	}
-	if strings.Contains(got.Body, "other detail") {
-		t.Errorf("body = %q, want only the matched entry", got.Body)
-	}
-}
-
-// TestDashboardLearningBody_FallbackHeadingMatches asserts that an entry with
-// no "## <date> — <heading>" line is found by the fallback heading that the
-// snapshot shows for it.
-func TestDashboardLearningBody_FallbackHeadingMatches(t *testing.T) {
-	root := dashRoot(t)
-	writeFile(t, learningsLogPath(root), "# SDLC Execution Learnings\n\n"+
-		"**Investigated the session cache on 2026-10-07.**\nRoot cause was a stale pointer.\n")
-
-	got, err := DashboardLearningBody(root, "2026-10-07", "Investigated the session cache on 2026-10-07.")
-	if err != nil {
-		t.Fatalf("DashboardLearningBody error = %v, want nil", err)
-	}
-	if !got.Found || !strings.Contains(got.Body, "Root cause was a stale pointer.") {
-		t.Errorf("result = %+v, want the fallback entry", got)
-	}
-}
-
-// TestDashboardLearningBody_LongHeadingMatchesSnapshotHeading asserts that the
-// heading the snapshot shows for a heading longer than 120 runes finds the
-// entry.
-func TestDashboardLearningBody_LongHeadingMatchesSnapshotHeading(t *testing.T) {
-	root := dashRoot(t)
-	writeFile(t, learningsLogPath(root), "# SDLC Execution Learnings\n\n"+
-		"## 2026-10-07 — execute: "+strings.Repeat("y", 200)+"\n- long heading detail\n")
-
-	rows := dashLearnings(t, root, dashNow)
-	if len(rows) != 1 {
-		t.Fatalf("learnings = %d, want 1: %+v", len(rows), rows)
-	}
-	got, err := DashboardLearningBody(root, rows[0].Date, rows[0].Heading)
-	if err != nil {
-		t.Fatalf("DashboardLearningBody error = %v, want nil", err)
-	}
-	if !got.Found || !strings.Contains(got.Body, "long heading detail") {
-		t.Errorf("result = %+v, want the entry of the snapshot row", got)
-	}
-}
-
-// TestDashboardLearningBody_DuplicateKeyReturnsNewest asserts that two entries
-// with the same date and heading give the body of the one that the log holds
-// last.
-func TestDashboardLearningBody_DuplicateKeyReturnsNewest(t *testing.T) {
-	root := dashRoot(t)
-	writeFile(t, learningsLogPath(root), "# SDLC Execution Learnings\n\n"+
-		"## 2026-10-07 — plan: same title\n- first body\n\n"+
-		"## 2026-10-07 — plan: same title\n- second body\n")
-
-	got, err := DashboardLearningBody(root, "2026-10-07", "plan: same title")
-	if err != nil {
-		t.Fatalf("DashboardLearningBody error = %v, want nil", err)
-	}
-	if !got.Found || !strings.Contains(got.Body, "second body") || strings.Contains(got.Body, "first body") {
-		t.Errorf("body = %q, want the newest entry", got.Body)
-	}
-}
-
-// TestDashboardLearningBody_LongBodyIsCut asserts that a body of more than
-// dashboardLearningBodyMax runes is cut with the truncation marker and that
-// Truncated is true, while a body of exactly the limit is kept whole.
-func TestDashboardLearningBody_LongBodyIsCut(t *testing.T) {
-	const prefix = "## 2026-10-07 — plan: big entry\n"
-
-	t.Run("over the limit", func(t *testing.T) {
-		root := dashRoot(t)
-		filler := strings.Repeat("é", dashboardLearningBodyMax+500)
-		writeFile(t, learningsLogPath(root), "# SDLC Execution Learnings\n\n"+prefix+filler+"\n")
-
-		got, err := DashboardLearningBody(root, "2026-10-07", "plan: big entry")
-		if err != nil {
-			t.Fatalf("DashboardLearningBody error = %v, want nil", err)
-		}
-		if !got.Found || !got.Truncated {
-			t.Fatalf("result = found %v truncated %v, want both true", got.Found, got.Truncated)
-		}
-		if n := len([]rune(got.Body)); n != dashboardLearningBodyMax+1 {
-			t.Errorf("body rune length = %d, want %d", n, dashboardLearningBodyMax+1)
-		}
-		if !strings.HasSuffix(got.Body, "…") {
-			t.Errorf("body does not end with the truncation marker")
-		}
-	})
-
-	t.Run("exactly at the limit", func(t *testing.T) {
-		root := dashRoot(t)
-		filler := strings.Repeat("x", dashboardLearningBodyMax-len([]rune(prefix)))
-		writeFile(t, learningsLogPath(root), "# SDLC Execution Learnings\n\n"+prefix+filler+"\n")
-
-		got, err := DashboardLearningBody(root, "2026-10-07", "plan: big entry")
-		if err != nil {
-			t.Fatalf("DashboardLearningBody error = %v, want nil", err)
-		}
-		if !got.Found || got.Truncated {
-			t.Fatalf("result = found %v truncated %v, want found true truncated false", got.Found, got.Truncated)
-		}
-		if n := len([]rune(got.Body)); n != dashboardLearningBodyMax {
-			t.Errorf("body rune length = %d, want %d", n, dashboardLearningBodyMax)
-		}
-	})
-}
-
-// TestDashboardLearningBody_NoMatchIsNotAnError asserts that a missing log, an
-// unknown date, an unknown heading and an empty key each return found false
-// and no error.
-func TestDashboardLearningBody_NoMatchIsNotAnError(t *testing.T) {
-	root := dashRoot(t)
-	missing := dashRoot(t)
-	writeFile(t, learningsLogPath(root), "# SDLC Execution Learnings\n\n"+
-		"## 2026-10-07 — plan: only entry\n- detail\n")
-
-	cases := []struct {
-		name          string
-		root          string
-		date, heading string
-	}{
-		{"missing log", missing, "2026-10-07", "plan: only entry"},
-		{"other date", root, "2026-10-06", "plan: only entry"},
-		{"other heading", root, "2026-10-07", "plan: another entry"},
-		{"empty date", root, "", "plan: only entry"},
-		{"empty heading", root, "2026-10-07", ""},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			got, err := DashboardLearningBody(c.root, c.date, c.heading)
-			if err != nil {
-				t.Fatalf("DashboardLearningBody error = %v, want nil", err)
-			}
-			if got != (DashboardLearningBodyOut{}) {
-				t.Errorf("result = %+v, want the zero value", got)
-			}
-		})
-	}
-}
-
-// TestDashboardLearningBody_ReadErrorIsInfraError asserts that a log that
-// cannot be read returns an InfraError with a Suggestion and a Cause. A
-// directory in place of the log file gives a read error that is not "not found".
-func TestDashboardLearningBody_ReadErrorIsInfraError(t *testing.T) {
-	root := dashRoot(t)
-	if err := os.MkdirAll(learningsLogPath(root), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	got, err := DashboardLearningBody(root, "2026-10-07", "plan: only entry")
-	var infra *mcpserver.InfraError
-	if !errors.As(err, &infra) {
-		t.Fatalf("error = %v (%T), want *mcpserver.InfraError", err, err)
-	}
-	if infra.Suggestion == "" {
-		t.Error("InfraError.Suggestion is empty")
-	}
-	if infra.Cause == nil {
-		t.Error("InfraError.Cause is nil")
-	}
-	if got != (DashboardLearningBodyOut{}) {
-		t.Errorf("result = %+v, want the zero value", got)
-	}
-}
-
-// TestDashboardLearningBody_EmptyKeySkipsUnreadableLog asserts that an empty
-// date or heading returns found false and no error before the log is read, so
-// a log that cannot be read gives no InfraError.
-func TestDashboardLearningBody_EmptyKeySkipsUnreadableLog(t *testing.T) {
-	root := dashRoot(t)
-	if err := os.MkdirAll(learningsLogPath(root), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for _, c := range []struct{ name, date, heading string }{
-		{"empty date", "", "plan: only entry"},
-		{"empty heading", "2026-10-07", ""},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			got, err := DashboardLearningBody(root, c.date, c.heading)
-			if err != nil {
-				t.Fatalf("DashboardLearningBody error = %v, want nil", err)
-			}
-			if got != (DashboardLearningBodyOut{}) {
-				t.Errorf("result = %+v, want the zero value", got)
-			}
-		})
-	}
-}
-
 func TestDashboardActivity_Deferred(t *testing.T) {
-	root := dashRoot(t)
-	w := history.NewFileWriter(paths.HistoryDir(root))
-	for _, issue := range []history.DeferredIssue{
-		{ID: "d-low", Created: "2026-10-01T00:00:00Z", Priority: history.PriorityLow, Description: "low one", Status: history.StatusOpen},
-		{ID: "d-high-2", Created: "2026-10-03T00:00:00Z", Priority: history.PriorityHigh, Description: "high two", Status: history.StatusOpen},
-		{ID: "d-high-1", Created: "2026-10-02T00:00:00Z", Priority: history.PriorityHigh, Description: "high one", Status: history.StatusOpen},
-		{ID: "d-medium", Created: "2026-10-01T00:00:00Z", Priority: history.PriorityMedium, Description: "medium one", Status: history.StatusOpen},
-		{ID: "d-resolved", Created: "2026-10-01T00:00:00Z", Priority: history.PriorityHigh, Description: "resolved", Status: history.StatusResolved},
+	const (
+		low   = "20261001T000000Z-aaaaaa"
+		high2 = "20261002T000000Z-bbbbbb"
+		high1 = "20261003T000000Z-cccccc"
+		med   = "20261004T000000Z-dddddd"
+		none  = "20261005T000000Z-eeeeee"
+	)
+	root := dashItemRoot(t)
+	for _, it := range []items.Item{
+		{ID: low, Created: "2026-10-01T00:00:00Z", Priority: history.PriorityLow},
+		{ID: high2, Created: "2026-10-03T00:00:00Z", Priority: history.PriorityHigh},
+		{ID: high1, Created: "2026-10-02T00:00:00Z", Priority: history.PriorityHigh},
+		{ID: med, Created: "2026-10-01T00:00:00Z", Priority: history.PriorityMedium},
+		{ID: none, Created: "2026-09-01T00:00:00Z"},
+		{ID: "20261006T000000Z-ffffff", Kind: items.KindLearning},
 	} {
-		if err := w.AddDeferred(issue); err != nil {
-			t.Fatal(err)
-		}
+		dashWriteItem(t, root, it)
 	}
 
-	got := dashDeferred(t, root)
 	var ids []string
-	for _, d := range got {
+	for _, d := range dashDeferred(t, root) {
 		ids = append(ids, d.ID)
 	}
-	want := []string{"d-high-1", "d-high-2", "d-medium", "d-low"}
-	if strings.Join(ids, ",") != strings.Join(want, ",") {
-		t.Errorf("deferred order = %v, want %v (high first, Created ascending within priority, resolved excluded)", ids, want)
+	if want := []string{high1, high2, med, low, none}; !reflect.DeepEqual(ids, want) {
+		t.Errorf("deferred order = %v, want %v (high first, Created ascending within a priority, no priority last)", ids, want)
 	}
+}
+
+// TestDashboardActivity_Deferred_LongDescription checks that the row holds the
+// first 2000 characters of the group text, and that the file keeps all of it.
+func TestDashboardActivity_Deferred_LongDescription(t *testing.T) {
+	const exactID, longID = "20261001T000000Z-aaaaaa", "20261002T000000Z-bbbbbb"
+	exact, long := strings.Repeat("é", dashboardDescriptionMax), strings.Repeat("é", dashboardDescriptionMax+1)
+	root := dashItemRoot(t)
+	dashWriteItem(t, root, items.Item{ID: exactID, Body: exact})
+	dashWriteItem(t, root, items.Item{ID: longID, Body: long})
+
+	got := map[string]string{}
+	for _, d := range dashDeferred(t, root) {
+		got[d.ID] = d.Description
+	}
+	if got[exactID] != exact {
+		t.Errorf("a description of %d characters changed", dashboardDescriptionMax)
+	}
+	if got[longID] != exact+"…" {
+		t.Errorf("long description has %d characters, want %d and the marker", len([]rune(got[longID])), dashboardDescriptionMax)
+	}
+	item, err := DashboardItemGet(root, longID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if item.Body != long {
+		t.Errorf("the file has %d characters, want %d", len([]rune(item.Body)), len([]rune(long)))
+	}
+}
+
+// TestDashboardActivity_ItemWarnings checks the warnings of the item files: one
+// for each bad file, one for a directory that is not readable, and one for a
+// failed git command. The rows that can be read still show.
+func TestDashboardActivity_ItemWarnings(t *testing.T) {
+	const deferredID, learningID, badID = "20261001T000000Z-aaaaaa", "20261002T000000Z-bbbbbb", "20261003T000000Z-cccccc"
+	seed := func(t *testing.T, root string) {
+		t.Helper()
+		dashWriteItem(t, root, items.Item{ID: deferredID})
+		dashWriteItem(t, root, items.Item{ID: learningID, Kind: items.KindLearning})
+	}
+	want := func(t *testing.T, root string, rows int, prefix string) {
+		t.Helper()
+		// The second collect reads the list from the cache.
+		for i := range 2 {
+			got := collectActivity(root, dashNow)
+			if len(got.deferred) != rows || len(got.learnings) != rows {
+				t.Errorf("collect %d: deferred = %+v, learnings = %+v; want %d of each", i, got.deferred, got.learnings, rows)
+			}
+			if len(got.warnings) != 1 || !strings.HasPrefix(got.warnings[0], prefix) {
+				t.Errorf("collect %d: warnings = %q, want one with the prefix %q", i, got.warnings, prefix)
+			}
+		}
+	}
+
+	t.Run("bad file", func(t *testing.T) {
+		root := dashItemRoot(t)
+		seed(t, root)
+		writeFile(t, filepath.Join(items.Dir(root), badID+".md"), "no header\n")
+		want(t, root, 1, "items: "+badID+".md: ")
+	})
+	t.Run("directory is a file", func(t *testing.T) {
+		root := dashItemRoot(t)
+		writeFile(t, items.Dir(root), "x")
+		want(t, root, 0, "Item files unread: ")
+	})
+	t.Run("root is not a git repository", func(t *testing.T) {
+		root := dashRoot(t)
+		seed(t, root)
+		want(t, root, 1, "Git state of the item files unknown")
+	})
 }
 
 // TestDashboardActivity_Deferred_CarriesMetadata checks that an open deferred
@@ -484,34 +317,31 @@ func TestDashboardActivity_Deferred(t *testing.T) {
 // that an item without the optional values serializes them as "" or 0, never
 // null or a missing key.
 func TestDashboardActivity_Deferred_CarriesMetadata(t *testing.T) {
-	root := dashRoot(t)
-	w := history.NewFileWriter(paths.HistoryDir(root))
-	for _, issue := range []history.DeferredIssue{
-		{
-			ID: "d-full", Created: "2026-10-02T00:00:00Z", Source: "review", Priority: history.PriorityHigh,
-			Description: "full item", Status: history.StatusOpen,
-			Severity: "high", File: "internal/tools/x.go", Line: 42, Reason: history.ReasonNeedsDirection,
-		},
-		{
-			ID: "d-bare", Created: "2026-10-03T00:00:00Z", Source: "ship", Priority: history.PriorityHigh,
-			Description: "bare item", Status: history.StatusOpen,
-		},
-	} {
-		if err := w.AddDeferred(issue); err != nil {
-			t.Fatal(err)
-		}
-	}
+	const fullID, bareID = "20261002T000000Z-aaaaaa", "20261003T000000Z-bbbbbb"
+	root := dashItemRoot(t)
+	dashWriteItem(t, root, items.Item{
+		ID: fullID, Created: "2026-10-02T00:00:00Z", Source: "review", Priority: history.PriorityHigh, Body: "full item",
+		Severity: "high", File: "internal/tools/x.go", Line: 42, Reason: history.ReasonNeedsDirection,
+	})
+	dashWriteItem(t, root, items.Item{
+		ID: "20261004T000000Z-cccccc", Created: "2026-10-04T00:00:00Z", Priority: history.PriorityHigh, Parent: fullID, Body: "later line",
+	})
+	dashWriteItem(t, root, items.Item{
+		ID: bareID, Created: "2026-10-03T00:00:00Z", Source: "ship", Priority: history.PriorityHigh, Body: "bare item",
+	})
 
 	got := dashDeferred(t, root)
 	want := []DashboardDeferred{
 		{
-			ID: "d-full", Priority: history.PriorityHigh, Description: "full item",
+			ID: fullID, Priority: history.PriorityHigh, Description: "full item\n\nlater line",
 			Created: "2026-10-02T00:00:00Z", Source: "review",
 			Severity: "high", File: "internal/tools/x.go", Line: 42, Reason: history.ReasonNeedsDirection,
+			Repeats: 1, RepeatIDs: []string{"20261004T000000Z-cccccc"},
 		},
 		{
-			ID: "d-bare", Priority: history.PriorityHigh, Description: "bare item",
+			ID: bareID, Priority: history.PriorityHigh, Description: "bare item",
 			Created: "2026-10-03T00:00:00Z", Source: "ship",
+			RepeatIDs: []string{},
 		},
 	}
 	if !reflect.DeepEqual(got, want) {

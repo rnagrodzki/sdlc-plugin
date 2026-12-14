@@ -21,7 +21,7 @@ import (
 //
 //   - resolveRootBranch (evidence.go) — mainRootFunc, currentBranchFunc
 //   - resolveActiveWorktreeSafe (session_start.go) — activeRootFunc
-//   - deferredBacklogPhase (session_start.go) — mainRootFunc
+//   - deferredBacklogPhase (session_start.go) — activeRootFunc
 //   - gatedAdvancingShipState (block_askuserquestion.go) — mainRootFunc,
 //     currentBranchFunc
 //   - waveLiveness (wave_liveness.go) — findStateFunc

@@ -28,21 +28,21 @@ All three actions belong to `ship_state`. This flow needs no other MCP tool. It 
 
 | Action | Returns | Notes |
 |---|---|---|
-| `ship_state({action:"deferred_propose_followups"})` | `{openCount, groups, display, next}` | `groups` maps `high`, `medium` and `low` to short items: `id`, `priority`, `source`, `created`, `title`. `display` is markdown. It is empty when `openCount` is 0. `next` says what to call next. |
-| `ship_state({action:"deferred_list"})` | `{issues, openCount, next}` | `issues` holds every item, resolved ones too. With `detail:{ids:[…]}` (1 to 50 ids), only those items, in full. `openCount` always counts every open item of the store, also with `detail.ids`. See "Fetch by id" below. |
-| `ship_state({action:"deferred_resolve", detail:{id:"<id>"}})` | `{ok, id}` | An id that is absent from the store is an error. Its suggestion points at `deferred_list`. An id that is already resolved succeeds and changes nothing, so check `status` before you report an item as newly resolved. |
+| `ship_state({action:"deferred_propose_followups"})` | `{openCount, groups, display, warnings, next}` | `groups` maps `high`, `medium` and `low` to short items: `id`, `priority`, `source`, `created`, `title`. `display` is markdown. It is empty when `openCount` is 0. `warnings` names each item file that the tool skipped. `next` says what to call next. |
+| `ship_state({action:"deferred_list"})` | `{issues, openCount, warnings, next}` | `issues` holds the open items only, each in full. A closed item has no file, so an id of a closed item is unknown. With `detail:{ids:[…]}` (1 to 50 item ids or keys), only those items, in full. `openCount` always counts every open item, also with `detail.ids`. See "Fetch by id" below. |
+| `ship_state({action:"deferred_resolve", detail:{id:"<id>"}})` | `{ok, id, key, deletedFiles, alreadyClosed, warnings, next}` | Deletes the files of one item. `<id>` is an item id or a key. `id` of the result is the id of the closed root item, `key` is its key, and `deletedFiles` is the number of deleted files. An item id with no file succeeds with `alreadyClosed:true` and changes nothing, so report such an item as already resolved, not as newly resolved. An unknown key is an error. A key that names two items is an error that lists both item ids, and nothing is deleted. |
 
-**Fetch by id.** `detail.ids` is an array of 1 to 50 non-empty strings. The limit counts the ids of one call. The tool refuses the call and reads nothing in these cases:
+**Fetch by id.** `detail.ids` is an array of 1 to 50 non-empty strings. Each string is an item id or a key. The limit counts the ids of one call. The tool refuses the call and reads nothing in these cases:
 
 - The list is empty, the value is not an array, an element is not a string, or an id is blank. The error names the element and the type that it found.
 - The list has more than 50 ids.
-- One or more ids are not in the store. One error names every unknown id. Its suggestion is to call `deferred_list` without `detail.ids` to see every id, open and resolved.
+- One or more ids are not open items. A closed item has no file, so its id is unknown. One error names every unknown id. Its suggestion is to call `deferred_list` without `detail.ids` to see the open items.
 
-An id that appears twice is returned once. The items come in the order of the ids. A resolved id is not an error.
+An id that appears twice is returned once. The items come in the order of the ids.
 
-A short item in `groups` has only `id`, `priority`, `source`, `created` and `title` (at most 80 characters). A full item has `id`, `created`, `source`, `priority`, `description` and `status`. It may also have `severity`, `file`, `line` and `reason`. It has no body field.
+A short item in `groups` has only `id`, `priority`, `source`, `created` and `title` (at most 80 characters). A full item has `id` (the item id), `key`, `created`, `source`, `priority`, `description` and `status` (always `open`, because a closed item has no file). It may also have `severity`, `file`, `line`, `reason` and `repeats`. A repeat of the same key adds its text to the `description` of its root item. It has no body field.
 
-`source` names the tool that recorded the item, not the reason it was deferred. `ship_state defer` writes an id `review-deferred-<timestamp>-<N>` and a caller-supplied `source`, defaulting to `review-below-threshold` when the caller omits it — `/received-review` passes `source: "received-review"` explicitly for its `wont-fix`, `disagree` and `needs-direction` findings, which are not below any threshold. Read `reason` to tell those apart. One exception to the new id: a `defer` with reason `needs-direction` on a `file` that already has an open `needs-direction` row adds no row. It appends its description as a line to that row and returns that row's id. `ship_state defer` writes the caller's `description`, or the finding title when the caller passes none. `/ship` passes the finding body, so a `description` can have more than one line. The execute step writes source `execute-drift` and an id `execute-drift-<timestamp>-<N>`, with no `reason`. `deferred_add` takes a caller-supplied `source` and `id` too, so none of this is a closed set. `/sdlc:harden --auto` writes source `harden-pending` for rule edits that need a person. Its `description` starts with the line `Pending rule edits: <section>`. Item 0 of section 3 handles it. The tool that finds an item records it at that moment. This flow never adds an item.
+`source` names the tool that recorded the item, not the reason it was deferred. `ship_state defer` writes a key `review-deferred-<timestamp>-<N>` and a caller-supplied `source`, defaulting to `review-below-threshold` when the caller omits it — `/received-review` passes `source: "received-review"` explicitly for its `wont-fix`, `disagree` and `needs-direction` findings, which are not below any threshold. Read `reason` to tell those apart. One exception to the new id: a `defer` with reason `needs-direction` on a `file` that already has an open `needs-direction` row adds no row. It appends its description as a line to that row and returns that row's id. `ship_state defer` writes the caller's `description`, or the finding title when the caller passes none. `/ship` passes the finding body, so a `description` can have more than one line. The execute step writes source `execute-drift` and a key `execute-drift-<timestamp>-<N>`, with no `reason`. `deferred_add` takes a caller-supplied `source` and a key too, so none of this is a closed set. `/sdlc:harden --auto` writes source `harden-pending` for rule edits that need a person. Its `description` starts with the line `Pending rule edits: <section>`. Item 0 of section 3 handles it. The tool that finds an item records it at that moment. This flow never adds an item.
 
 ## The flow
 
@@ -54,7 +54,7 @@ Ask one `AskUserQuestion`:
 >
 > Options:
 > 1. **Create GitHub issues** - file the items you pick as issues
-> 2. **Resolve without filing** - mark the items you pick as resolved
+> 2. **Resolve without filing** - close the items you pick without an issue
 > 3. **Skip** - leave everything open and review later
 
 Option 3 ends the flow. Nothing changes. Every item stays open.
@@ -70,11 +70,11 @@ For option 1 or 2, ask which items to act on. Use one multi-select `AskUserQuest
 
 Fetch the full text first, and only for the picked items. Call `ship_state({action:"deferred_list", detail:{ids:[<picked ids>]}})`. It takes 1 to 50 ids, so split a larger pick into calls of 50 ids or fewer. The short items in `groups` have no `description`. Then take the picked items one at a time. For each item:
 
-0. **Pending rule edits.** If the item's `source` is `harden-pending`, do not draft an issue. Do not run `gh issue create`. A person must approve rule edits in a harden run. Set `<id>` to the item's `id`, such as `harden-pending-plan` or `harden-pending-plan-2`. Print these two lines:
+0. **Pending rule edits.** If the item's `source` is `harden-pending`, do not draft an issue. Do not run `gh issue create`. A person must approve rule edits in a harden run. Set `<id>` to the item's `id`, such as `20261213T101500Z-3f9a1c`. The replay command takes an item id or a key. Print these two lines:
 
    ```text
    <id> holds rule edits that need a person. Run: /sdlc:harden --failure-text "Pending rule edits: <id>" --skill deferred
-   Then resolve it: /sdlc:deferred --resolve <id>
+   The harden run closes the item when it applies or skips each rule edit.
    ```
 
    Count the item as still open. Do not call `deferred_resolve`. Go to the next item.
@@ -82,7 +82,7 @@ Fetch the full text first, and only for the picked items. Call `ship_state({acti
 2. **Show.** Print the title and the complete body in chat, in a fenced block, exactly as they will be filed. A summary or a shortened version does not count.
 3. **Get approval.** Ask one `AskUserQuestion`: file as shown, change the text, or skip this item. On "change the text", take the user's edits, show the full text again, and ask again. On "skip", leave the item open and go to the next item.
 4. **File.** Only after approval, run `gh issue create` with the approved title, the approved body, and the label `deferred-followup`. Give `gh` the body from a file or from standard input, not inline on the command line, so quotes and backticks in the body cannot break the command.
-5. **Resolve.** Only when `gh` succeeded, call `ship_state({action:"deferred_resolve", detail:{id:"<id>"}})`. Print the issue URL that `gh` returned.
+5. **Resolve.** Only when `gh` succeeded, call `ship_state({action:"deferred_resolve", detail:{id:"<id>"}})`. It deletes the item files. Print the issue URL that `gh` returned.
 6. **On failure.** If `gh` fails, print its error text. Do not call `deferred_resolve`. The item stays open. Then read the error and act:
 
 | `gh issue create` failure | What to do |
@@ -95,18 +95,28 @@ Fetch the full text first, and only for the picked items. Call `ship_state({acti
 
 **The label.** `gh label create deferred-followup` fixes a missing label, but it writes to the shared remote GitHub repo: the label is visible to everyone and stays after this session. Ask the user before running it, the same way `gh issue create` is approved. Offer the other choice in the same question: file this issue with no label and add the label later. Never run `gh label create` on your own.
 
-If `deferred_resolve` fails after the issue was created, say so, print the issue URL, and tell the user to run `/sdlc:deferred --resolve <id>`. Do not file the same issue a second time.
+If `deferred_resolve` fails after the issue was created, say so, print the issue URL, and tell the user to run `/sdlc:deferred --resolve <id>`. Count the item as still open and go to the next item. Do not file the same issue a second time.
 
 ### 4. Option 2: resolve without filing
 
 Take the picked items one at a time. For each item:
 
-- **Pending rule edits.** If the item's `source` is `harden-pending`, do not call `deferred_resolve`. Resolving it closes the item and loses the rule edits. Print the same two lines as item 0 of section 3. The second line tells the user to resolve the item after the harden run. Leave the item open and go to the next item.
-- **Any other item.** Call `ship_state({action:"deferred_resolve", detail:{id:"<id>"}})`. Make no draft and no `gh` call. The pick in step 2 is the user's decision, so ask nothing more.
+- **Pending rule edits.** If the item's `source` is `harden-pending`, do not call `deferred_resolve`. Resolving it closes the item and loses the rule edits. Print the same two lines as item 0 of section 3. The second line tells the user that the harden run closes the item. Leave the item open and go to the next item.
+- **Any other item.** Call `ship_state({action:"deferred_resolve", detail:{id:"<id>"}})`. Make no draft and no `gh` call. The pick in step 2 is the user's decision, so ask nothing more. If the call returns an error, print the error, count the item as still open and go to the next item. The items closed before stay closed.
 
 ### 5. Close out
 
-Print one line with three counts: items filed, items resolved without filing, and items still open.
+Print one line with three counts: items filed, items resolved without filing, and items still open. When at least one item was filed or resolved, print this line after it: `The item files are deleted. The next commit includes the delete.` Each closed item has no file, so no later list shows it.
+
+## After a stop or a failed call
+
+Each item is closed by its own `deferred_resolve` call. A stop in the middle of the flow leaves each closed item with no file and the others open. A new run lists only the open items.
+
+| Half-changed record | What the list shows | What to do |
+|---|---|---|
+| The issue exists, `deferred_resolve` failed, the item is open | The item again | Run the printed command `/sdlc:deferred --resolve <id>`. The flow makes no second issue, because it asks before each issue. |
+| A group lost its repeats, its root item is open | The group | Run `/sdlc:deferred --resolve <id>` again. The second call deletes the root item. |
+| An id that has no file | Nothing | `/sdlc:deferred --resolve <id>` prints `<id> is already resolved.` and changes nothing. |
 
 ## The issue text
 
@@ -149,4 +159,4 @@ The store keeps only a title for an execute-drift item. When this flow runs late
 - `gh label create` writes to the shared remote repo. Never run it without asking the user first.
 - Never append an AI-tool attribution line ("Generated with Claude Code" or similar) to an issue body.
 - Call `deferred_resolve` for an item only after its issue exists, or when the user chose to resolve it without filing.
-- Never Read or edit the deferred store file by hand. Every change goes through `ship_state`.
+- Never edit the item files in `<ACTIVE_ROOT>/.sdlc-v2/items/` by hand. Every change goes through `ship_state`.

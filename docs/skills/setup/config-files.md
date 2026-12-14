@@ -44,7 +44,7 @@ An explicit `--base` flag on `pr` or `review` still wins over `baseBranch`. `exe
 
 When setup finds legacy or outdated config, it asks whether to migrate before it configures a section. The menu also shows one warning line above the status block.
 
-- **yes**: setup imports the config, the templates, the Jira templates, the learnings and the review dimensions from the old data directory into `.sdlc-v2/`. It never overwrites a key that you already changed. Then it checks the config version and moves an old `.sdlc-v2/execution/` directory to `.sdlc-v2/runs/`.
+- **yes**: setup imports the config, the templates, the Jira templates and the review dimensions from the old data directory into `.sdlc-v2/`. It never overwrites a key that you already changed. Then it checks the config version and moves an old `.sdlc-v2/execution/` directory to `.sdlc-v2/runs/`.
 - **no**: you configure from scratch. Setup leaves the legacy files untouched.
 
 `--migrate` runs this step when setup detects no legacy config.

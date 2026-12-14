@@ -33,3 +33,6 @@ Default severity: medium
 - A changed field type or JSON tag updates every existing test that asserts the old form.
 - A Node test file is wired into `.github/workflows/*.yml`.
 - A test that scans sibling files for a banned construct reads every file of the family from one shared list, applies the same ban list to each, and fails when it reads no file or misses a named member.
+- A handler with two or more writes is tested with each write failing alone and with two writes failing in one call. Each outcome arm (held, stored) is tested with each kind of record present. The test asserts the output, the files on disk and the state row.
+- Each outcome of an action has its own test through the registered tool that asserts the whole `Next` text. A handler that processes a list of items is tested with a later item failing, and the test asserts the status of each item.
+- A function that classifies the codes of an external format (the status letters of `git status --porcelain`, the exit codes of a program) has a table test with one row for each member that the format documents, taken from its documentation and not from the `switch` in the code. A member with no row (an unmerged path, a staged change) is a finding.

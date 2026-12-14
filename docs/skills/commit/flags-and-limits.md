@@ -38,14 +38,51 @@ hint. The skill shows the commit plan and commits with no question.
 
 | Files | In the commit? |
 |---|---|
-| The files that you staged | Yes. At least one file must be staged. If not, the run stops with `no files staged for commit`. |
+| The files that you staged | Yes. At least one file must be staged, or one item file must have a change. If not, the run stops with `no files staged for commit`. |
 | Tracked files with changes that you did not stage (modified or deleted) | Yes. The plan lists them under `Also staged by commit_apply:`. |
-| Tracked files under `.sdlc-v2/` that you did not stage | No. The plan lists them under `Left out (.sdlc-v2/):`. |
+| Item files under `.sdlc-v2/items/` (new, changed or deleted) | Yes, in a second commit with its own message. The plan lists them under `Items:`. An item file that you staged goes into the item commit, not into the code commit. |
+| Other tracked files under `.sdlc-v2/` that you did not stage | No. The plan lists them under `Left out (.sdlc-v2/):`. |
 | Untracked files | No. The plan lists them under `Not committed (untracked):`. Run `git add` on a new file first. |
 
 Staging does not narrow the commit. The message describes the staged diff
 only. When the other tracked files change what the commit means, answer
 `edit` and correct the message.
+
+The skill makes at most two commits. The code commit comes first. The item
+commit comes second and holds the item files only, by exact path. The item
+commit never holds another change of yours. When only item files changed, the
+skill makes the item commit alone.
+
+### Item files that the commit skips
+
+The item commit skips a file that the item store cannot read. The result names
+each skipped file in `warnings`, with the same text that the deferred list
+shows. The file stays in your working tree. The text of a warning starts with
+`items: <file name>:`.
+
+| File in `.sdlc-v2/items/` | In the item commit? | Warning |
+|---|---|---|
+| A good file (new or changed) | Yes | none |
+| A deleted file | Yes. The commit holds the delete. | none |
+| A file with a name that is not `<YYYYMMDDThhmmssZ>-<6 hex characters>.md` | No | `the file name is not <YYYYMMDDThhmmssZ>-<6 hex characters>.md` |
+| A symlink | No | `the path is a symlink, not a regular file` |
+| A directory | No | `the path is a directory, not a regular file` |
+| Another file type | No | `the path is not a regular file` |
+| A file larger than 65536 bytes | No | `the file is larger than the limit of 65536 bytes` |
+| A file with no header between two `---` lines | No | `the file has no header between two --- lines` |
+| A file with a header that is not valid, or an unknown kind | No | `the header is not valid: <cause>`, or `unknown kind "<kind>"` |
+| A file with an open merge conflict | No | `the file has an open merge conflict` |
+| A missing folder | no item change | none |
+
+When git ignores `.sdlc-v2/items/` and the folder holds item files, the commit
+works and the result has this warning: `Git ignores .sdlc-v2/items, so new item
+files are not committed. Run /sdlc:setup and commit .sdlc-v2/.gitignore.`
+
+### Limit of the item message
+
+| Input | Limit | Over the limit |
+|---|---|---|
+| The message of the item commit | 2000 characters, not bytes | The tool refuses the call with an error. It makes no commit and does not cut the message. |
 
 ## The commit plan
 
@@ -55,7 +92,7 @@ from the `SKILL.md` of the skill, and the values are sample values:
 ```text
 Commit
 ────────────────────────────────────────────
-Message:    feat(auth): add OAuth2 PKCE flow
+Code:       feat(auth): add OAuth2 PKCE flow
 
             Replaces the implicit flow with PKCE to comply with
             the new OAuth 2.1 requirements.
@@ -67,6 +104,9 @@ Staged:     3 files changed, +142, -12
 
 Also staged by commit_apply:
   src/auth/session.ts
+
+Items:      1 file     chore(sdlc): add 1 deferred item
+  .sdlc-v2/items/20261213T101500Z-3f9a1c.md (new)
 
 Left out (.sdlc-v2/):
   .sdlc-v2/config.toml
@@ -81,21 +121,23 @@ Note:       the message describes the staged diff only; the "also staged"
 ────────────────────────────────────────────
 ```
 
-The skill leaves out the `Also staged`, `Left out` and `Not committed` blocks
-when they are empty. The `Trailer:` line shows only when the
+The skill leaves out the `Also staged`, `Items`, `Left out` and `Not committed`
+blocks when they are empty. When only item files changed, the plan has the
+`Items:` block and no `Code:` block. The `Trailer:` line shows only when the
 [OpenSpec trailer](./message-rules.md#openspec-trailer) applies.
 
 Your answers:
 
-- **yes**: the skill runs the [two gates](./message-rules.md#gates-before-the-commit), then commits.
+- **yes**: the skill runs the [two gates](./message-rules.md#gates-before-the-commit), then makes the commits. One answer covers both commits.
 - **edit**: you say what to change. The skill changes the message and shows the plan again.
 - **cancel**: the skill stops and changes nothing.
 
 ## After the commit
 
-The skill shows the first 7 characters of the commit SHA, the subject and the
-result summary of `commit_apply`. It names each path that it did not commit:
-the untracked paths and the tracked paths under `.sdlc-v2/`.
+The skill shows the first 7 characters of the SHA of each commit, the subject
+and the result summary of `commit_apply`. It lists the item files of the item
+commit. It names each path that it did not commit: the untracked paths and the
+tracked paths under `.sdlc-v2/` that are not item files.
 
 A named path is still uncommitted. Run `git add <paths>` and `/sdlc:commit`
 again. This makes a second commit, because the first commit is done.
@@ -159,7 +201,8 @@ Instructions (commit): 2 total, 1 done, 1 failed, 0 not run.
 | The manifest file for the message generator was not written | Shows the `manifestPath:` warning and stops. |
 | The subject does not match `commit.subjectPattern` | Does not commit. See [Subject pattern gate](./message-rules.md#subject-pattern-gate). |
 | A link in the message body fails the check | Shows the list of violations and stops. It does not try again. Correct the links. See [Link gate](./message-rules.md#link-gate). |
-| A pre-commit hook rejects the commit | Tells you to correct the hook problem and to run the skill again. No stash exists, so nothing needs a restore. |
+| A pre-commit hook rejects the code commit | Tells you to correct the hook problem and to run the skill again. No stash exists, so nothing needs a restore. |
+| A commit hook rejects the item commit, or the item commit fails for another cause | The code commit stays. The skill prints the warning with the cause. Correct the cause, then run the skill again: it finds the item files only and commits them alone. |
 | `commit_apply` fails for another cause | Shows the error. When the error looks like a defect of the plugin, the skill proposes an issue through [/sdlc:error-report](../error-report.md). |
 
 ## Limits
@@ -171,7 +214,8 @@ Instructions (commit): 2 total, 1 done, 1 failed, 0 not run.
   `git stash push -- <paths>`, or commit by hand with plain `git commit`.
 - **No untracked files.** Run `git add` on a new file before you run the
   skill, or the file stays out.
-- **No `.sdlc-v2/` changes.** The skill leaves changes under `.sdlc-v2/` in the
-  working tree. Commit them yourself when you want them in the history.
+- **Only item files of `.sdlc-v2/`.** The skill commits the item files under
+  `.sdlc-v2/items/`. It leaves other changes under `.sdlc-v2/` in the working
+  tree. Commit them yourself when you want them in the history.
 - **No WIP squash.** WIP commits stay as separate commits.
 - **No resume.** A stopped run does not continue. Run `/sdlc:commit` again.

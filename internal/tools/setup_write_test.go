@@ -22,6 +22,7 @@ import (
 	"github.com/rnagrodzki/sdlc-plugin/internal/config"
 	"github.com/rnagrodzki/sdlc-plugin/internal/fsx"
 	"github.com/rnagrodzki/sdlc-plugin/internal/mcpserver"
+	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
 	"github.com/rnagrodzki/sdlc-plugin/internal/shipmeta"
 )
 
@@ -1465,7 +1466,7 @@ func assertFlagSetRejected(t *testing.T, answerJSON string, want ...string) {
 func TestSetupWriteSections_FlagSetUnknownName(t *testing.T) {
 	assertFlagSetRejected(t, `["hardn"]`,
 		`ship.steps answer has an unknown step "hardn".`,
-		"Use only these names: execute, commit, review, verify-openspec, archive-openspec, harden, pr, verify-pipeline, await-remote-review, learnings-commit.")
+		"Use only these names: "+strings.Join(shipmeta.CanonicalSteps, ", ")+".")
 }
 
 // TestSetupWriteSections_FlagSetNonBool verifies that a table value that is
@@ -3132,5 +3133,83 @@ func TestSetupWriteSections_PRReleaseIntentKeepsPRKeys(t *testing.T) {
 		if !strings.Contains(string(got), line) {
 			t.Errorf("comment line %q lost:\n%s", line, got)
 		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Ignore rule for the item directory
+// ---------------------------------------------------------------------------
+
+const (
+	itemsOldGitignoreBlock = "# >>> sdlc-v2 managed (do not edit) \u2014 selective ignores\n" +
+		"*\n!.gitignore\n!config.toml\n!review-dimensions/\n!review-dimensions/**\n" +
+		"# <<< sdlc-v2 managed\n"
+	itemsNewGitignoreBlock = "# >>> sdlc-v2 managed (do not edit) \u2014 selective ignores\n" +
+		"*\n!.gitignore\n!config.toml\n!review-dimensions/\n!review-dimensions/**\n!items/\n!items/**\n" +
+		"# <<< sdlc-v2 managed\n"
+)
+
+// TestSetupInit_ItemsRuleUpgradesOldBlock: setup on a repository with the old
+// block writes the new block, keeps the user lines outside the block, and a
+// second run changes nothing.
+func TestSetupInit_ItemsRuleUpgradesOldBlock(t *testing.T) {
+	root := t.TempDir()
+	dataDir := filepath.Join(root, paths.DataDir)
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	giPath := filepath.Join(dataDir, ".gitignore")
+	if err := os.WriteFile(giPath, []byte("# user line\nscratch-*.txt\n"+itemsOldGitignoreBlock), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := setupInit(root, SetupInitIn{}); err != nil {
+		t.Fatalf("setupInit (first): %v", err)
+	}
+	first, err := os.ReadFile(giPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "# user line\nscratch-*.txt\n" + itemsNewGitignoreBlock
+	if string(first) != want {
+		t.Errorf(".gitignore after first run:\n%s\nwant:\n%s", first, want)
+	}
+
+	out, err := setupInit(root, SetupInitIn{})
+	if err != nil {
+		t.Fatalf("setupInit (second): %v", err)
+	}
+	second, err := os.ReadFile(giPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(second) != string(first) {
+		t.Errorf("second run changed .gitignore:\n%s", second)
+	}
+	if slices.Contains(out.Changed, paths.DataDir+"/.gitignore") {
+		t.Errorf("second run reported .gitignore as changed: %v", out.Changed)
+	}
+}
+
+// TestFindStrayStateEntries_AcceptsItemDirectory: the stray-state check of the
+// worktree validator accepts the item directory in a linked worktree.
+func TestFindStrayStateEntries_AcceptsItemDirectory(t *testing.T) {
+	mainRoot := t.TempDir()
+	activeRoot := t.TempDir()
+
+	itemsDir := filepath.Join(activeRoot, paths.DataDir, paths.ItemsSubdir)
+	if err := os.MkdirAll(itemsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(itemsDir, "x.md"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	findings, err := findStrayStateEntries(mainRoot, activeRoot)
+	if err != nil {
+		t.Fatalf("findStrayStateEntries: %v", err)
+	}
+	if len(findings) != 0 {
+		t.Fatalf("expected no findings for the item directory, got %+v", findings)
 	}
 }

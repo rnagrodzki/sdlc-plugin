@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -26,73 +27,12 @@ import (
 	"github.com/rnagrodzki/sdlc-plugin/internal/config"
 	"github.com/rnagrodzki/sdlc-plugin/internal/dimensions"
 	"github.com/rnagrodzki/sdlc-plugin/internal/history"
+	"github.com/rnagrodzki/sdlc-plugin/internal/items"
 	"github.com/rnagrodzki/sdlc-plugin/internal/mcpserver"
 	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
 	"github.com/rnagrodzki/sdlc-plugin/internal/pipeline"
 	"github.com/rnagrodzki/sdlc-plugin/internal/state"
 )
-
-// ---------------------------------------------------------------------------
-// history seam helpers — the durable deferred.json writes go through the
-// historyWriter var, so tests substitute an in-memory writer and never touch
-// a real history directory.
-// ---------------------------------------------------------------------------
-
-// useMemHistory points historyWriter at a fresh MemWriter for one test and
-// restores the previous writer afterwards. tools tests never call
-// t.Parallel(), so swapping a package var is safe here.
-func useMemHistory(t *testing.T) *history.MemWriter {
-	t.Helper()
-	mem := &history.MemWriter{}
-	prev := historyWriter
-	historyWriter = func(string) history.Writer { return mem }
-	t.Cleanup(func() { historyWriter = prev })
-	return mem
-}
-
-// failingHistoryWriter fails every MergeOrAddDeferred with a write error
-// while leaving ListDeferred working, so the best-effort persistence path
-// can be exercised without the read failing first.
-type failingHistoryWriter struct{ history.MemWriter }
-
-// MergeOrAddDeferred fails with a write error and stores nothing.
-func (f *failingHistoryWriter) MergeOrAddDeferred(history.DeferredIssue, bool) (history.DeferredIssue, bool, error) {
-	return history.DeferredIssue{}, false, errors.New("no space left on device")
-}
-
-// useFailingHistory points historyWriter at a writer whose
-// MergeOrAddDeferred always fails, for the "persist failure is surfaced, not
-// swallowed" cases.
-func useFailingHistory(t *testing.T) {
-	t.Helper()
-	prev := historyWriter
-	historyWriter = func(string) history.Writer { return &failingHistoryWriter{} }
-	t.Cleanup(func() { historyWriter = prev })
-}
-
-// listFailingHistoryWriter fails ListDeferred and MergeOrAddDeferred with a
-// read error — an unreadable or corrupt deferred.json. A stateless defer
-// reads the list before it merges, so this covers the earlier of its two
-// failure exits.
-type listFailingHistoryWriter struct{ history.MemWriter }
-
-func (f *listFailingHistoryWriter) ListDeferred() ([]history.DeferredIssue, error) {
-	return nil, errors.New("deferred.json is not readable")
-}
-
-// MergeOrAddDeferred fails with a read error and stores nothing.
-func (f *listFailingHistoryWriter) MergeOrAddDeferred(history.DeferredIssue, bool) (history.DeferredIssue, bool, error) {
-	return history.DeferredIssue{}, false, errors.New("deferred.json is not readable")
-}
-
-// useListFailingHistory points historyWriter at a writer whose ListDeferred
-// always fails.
-func useListFailingHistory(t *testing.T) {
-	t.Helper()
-	prev := historyWriter
-	historyWriter = func(string) history.Writer { return &listFailingHistoryWriter{} }
-	t.Cleanup(func() { historyWriter = prev })
-}
 
 // fixedNow returns a now func() time.Time pinned to a stable instant, so
 // timestamp-bearing assertions don't race real wall-clock time.
@@ -454,7 +394,7 @@ func TestShipState_BeginStep_ConditionalPendingDoesNotBlock(t *testing.T) {
 }
 
 // shipPrepareSeededFixture runs ship_prepare with the built-in default steps
-// (execute, commit, review, archive-openspec, pr, learnings-commit), which
+// (execute, commit, review, archive-openspec, learnings-commit, pr), which
 // seeds the pending received-review entry after review, and returns the state
 // file path.
 func shipPrepareSeededFixture(t *testing.T, dir, branch string) string {
@@ -535,7 +475,9 @@ func TestShipState_ReceivedReviewSeed_PendingDoesNotBlock(t *testing.T) {
 	dir := t.TempDir()
 	const branch = "feat/rr-seed-nonblocking"
 	path := shipPrepareSeededFixture(t, dir, branch)
-	for _, name := range []string{"execute", "commit", "review", "archive-openspec"} {
+	// learnings-commit is completed up front, so the test holds whether the
+	// canonical order puts it before or after pr.
+	for _, name := range []string{"execute", "commit", "review", "archive-openspec", "learnings-commit"} {
 		setStepStatus(t, path, name, "completed", map[string]any{"completedAt": "2026-01-01T00:00:00Z"})
 	}
 	if rr := findStepMap(t, readStateData(t, path), "received-review"); rr["status"] != "pending" {
@@ -561,9 +503,7 @@ func TestShipState_ReceivedReviewSeed_PendingDoesNotBlock(t *testing.T) {
 		t.Fatalf("begin-step pr: %v (pending received-review must not block)", err)
 	}
 
-	for _, name := range []string{"pr", "learnings-commit"} {
-		setStepStatus(t, path, name, "completed", map[string]any{"completedAt": "2026-01-01T00:00:00Z"})
-	}
+	setStepStatus(t, path, "pr", "completed", map[string]any{"completedAt": "2026-01-01T00:00:00Z"})
 	out, err := shipState(dir, dir, ShipStateIn{
 		Action: "cleanup-pipeline",
 		Detail: map[string]any{"branch": branch},
@@ -574,6 +514,58 @@ func TestShipState_ReceivedReviewSeed_PendingDoesNotBlock(t *testing.T) {
 	currentRun, _ := out.(map[string]any)["currentRun"].(map[string]any)
 	if currentRun["cleaned"] != true || currentRun["pipelineStatus"] != "completed" {
 		t.Errorf("currentRun = %#v, want cleaned:true pipelineStatus:completed", currentRun)
+	}
+}
+
+// TestShipState_Next_OldStepOrder stores a run whose steps keep the old order
+// (pr before learnings-commit). next follows the stored order, not the
+// canonical one, so it gives pr before learnings-commit.
+func TestShipState_Next_OldStepOrder(t *testing.T) {
+	dir := t.TempDir()
+	const branch = "feat/old-step-order"
+	path := shipPrepareSeededFixture(t, dir, branch)
+
+	data := readStateData(t, path)
+	steps, _ := data["steps"].([]any)
+	var pr, log any
+	rest := make([]any, 0, len(steps))
+	for _, raw := range steps {
+		switch raw.(map[string]any)["name"] {
+		case "pr":
+			pr = raw
+		case "learnings-commit":
+			log = raw
+		default:
+			rest = append(rest, raw)
+		}
+	}
+	if pr == nil || log == nil {
+		t.Fatalf("seeded steps lack pr or learnings-commit: %v", steps)
+	}
+	data["steps"] = append(rest, pr, log)
+	writeStateData(t, path, data)
+
+	for _, name := range []string{"execute", "commit", "review", "archive-openspec"} {
+		setStepStatus(t, path, name, "completed", map[string]any{"completedAt": "2026-01-01T00:00:00Z"})
+	}
+
+	next := func() string {
+		t.Helper()
+		out, err := shipState(dir, dir, ShipStateIn{
+			Action: "next",
+			Detail: map[string]any{"branch": branch},
+		}, fixedNow(time.Now()))
+		if err != nil {
+			t.Fatalf("next: %v", err)
+		}
+		return out.(ShipNextOut).Step
+	}
+	if got := next(); got != "pr" {
+		t.Errorf("next Step = %q, want %q (stored order: pr before learnings-commit)", got, "pr")
+	}
+	setStepStatus(t, path, "pr", "completed", map[string]any{"completedAt": "2026-01-01T00:00:00Z"})
+	if got := next(); got != "learnings-commit" {
+		t.Errorf("next Step after pr = %q, want %q", got, "learnings-commit")
 	}
 }
 
@@ -1461,9 +1453,10 @@ func deferFixture(t *testing.T, branch string) (dir, statePath string) {
 	return dir, shipStateInitFixture(t, dir, branch)
 }
 
-func TestShipState_Defer_PersistsToDeferredHistory(t *testing.T) {
+// TestShipState_Defer_WritesItemFile pins the item file of a defer call on a
+// branch with a ship state, and that the run entry and the narration name it.
+func TestShipState_Defer_WritesItemFile(t *testing.T) {
 	dir, path := deferFixture(t, "feat/defer-persist")
-	mem := useMemHistory(t)
 	now := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 
 	out, err := shipState(dir, dir, ShipStateIn{
@@ -1477,28 +1470,30 @@ func TestShipState_Defer_PersistsToDeferredHistory(t *testing.T) {
 		t.Fatalf("defer: %v", err)
 	}
 
-	if len(mem.Deferred) != 1 {
-		t.Fatalf("deferred.json entries = %d, want 1", len(mem.Deferred))
+	files := itemFileNames(t, dir)
+	if len(files) != 1 {
+		t.Fatalf("item files = %v, want 1", files)
 	}
-	got := mem.Deferred[0]
-	want := history.DeferredIssue{
-		ID:          "review-deferred-2026-03-04T05:06:07Z-1",
-		Created:     "2026-03-04T05:06:07Z",
-		Source:      history.SourceReviewBelowThreshold,
-		Priority:    history.PriorityHigh,
-		Description: "unchecked error",
-		Status:      history.StatusOpen,
-		Severity:    "high",
-		File:        "internal/foo.go",
-		Line:        42,
-		Reason:      history.ReasonBelowThreshold,
-	}
-	if got != want {
-		t.Errorf("deferred entry =\n %+v\nwant\n %+v", got, want)
+	id := strings.TrimSuffix(files[0], ".md")
+	wantFile := `---
+kind: deferred
+key: review-deferred-2026-03-04T05:06:07Z-1
+created: "2026-03-04T05:06:07Z"
+source: review-below-threshold
+priority: high
+severity: high
+file: internal/foo.go
+line: 42
+reason: below-threshold
+---
+unchecked error
+`
+	if got := string(shipErrReadFile(t, filepath.Join(items.Dir(dir), files[0]))); got != wantFile {
+		t.Errorf("item file =\n%s\nwant\n%s", got, wantFile)
 	}
 
 	// The state entry records the same normalized severity and the same
-	// parsed line as deferred.json — one input must never leave two
+	// parsed line as the item file — one input must never leave two
 	// durable records that disagree.
 	f := deferredStateEntry(t, path, 0)
 	if f["severity"] != "high" {
@@ -1507,6 +1502,9 @@ func TestShipState_Defer_PersistsToDeferredHistory(t *testing.T) {
 	if f["line"] != float64(42) {
 		t.Errorf("state finding line = %#v, want 42", f["line"])
 	}
+	if f["deferredId"] != id {
+		t.Errorf("state finding deferredId = %v, want the item id %s", f["deferredId"], id)
+	}
 
 	// A mutating call names the resource it created (the id a later
 	// deferred_resolve needs) and where it landed.
@@ -1514,11 +1512,14 @@ func TestShipState_Defer_PersistsToDeferredHistory(t *testing.T) {
 	if !ok {
 		t.Fatalf("output = %#v, want ShipStepNarrationOut", out)
 	}
-	if !strings.Contains(n.Summary, want.ID) {
-		t.Errorf("summary = %q, want it to name the generated id %q", n.Summary, want.ID)
+	if want := "Deferred finding recorded: unchecked error (id " + id + "). Written to .sdlc-v2/items/" + files[0] + "."; n.Summary != want {
+		t.Errorf("summary = %q, want %q", n.Summary, want)
 	}
-	if !strings.Contains(n.Summary, "deferred.json") {
-		t.Errorf("summary = %q, want it to name the file written", n.Summary)
+	if n.Next == nil || n.Next.ID != deferredNextID || n.Next.Instruction != "Item file written. Continue the step." {
+		t.Errorf("next = %+v, want the item-written text", n.Next)
+	}
+	if len(n.Warnings) != 0 {
+		t.Errorf("warnings = %v, want none", n.Warnings)
 	}
 }
 
@@ -1528,7 +1529,6 @@ func TestShipState_Defer_PersistsToDeferredHistory(t *testing.T) {
 // needs-direction findings under a source that names it, not review.
 func TestShipState_Defer_SourceOverride(t *testing.T) {
 	dir, _ := deferFixture(t, "feat/defer-source-override")
-	mem := useMemHistory(t)
 
 	_, err := shipState(dir, dir, ShipStateIn{
 		Action: "defer",
@@ -1540,24 +1540,24 @@ func TestShipState_Defer_SourceOverride(t *testing.T) {
 	if err != nil {
 		t.Fatalf("defer: %v", err)
 	}
-	if len(mem.Deferred) != 1 {
-		t.Fatalf("deferred.json entries = %d, want 1", len(mem.Deferred))
+	rows := storedDeferred(t, dir)
+	if len(rows) != 1 {
+		t.Fatalf("item groups = %d, want 1", len(rows))
 	}
-	if got := mem.Deferred[0].Source; got != history.SourceReceivedReview {
+	if got := rows[0].Source; got != history.SourceReceivedReview {
 		t.Errorf("Source = %q, want %q", got, history.SourceReceivedReview)
 	}
 }
 
 // TestShipState_Defer_StatelessFallback pins E10: a branch with no ship
 // state file (never ran ship_state init) must still be able to defer a
-// finding — history.json is the only durable store, so it becomes the
-// sole target instead of failing outright.
+// finding — the item file is the only durable record then, so the call writes
+// that file and does not fail.
 func TestShipState_Defer_StatelessFallback(t *testing.T) {
 	dir := t.TempDir()
 	initGitFixture(t, dir)
 	gitCommit(t, dir, "initial")
 	checkoutBranch(t, dir, "feat/defer-stateless")
-	mem := useMemHistory(t)
 
 	out, err := shipState(dir, dir, ShipStateIn{
 		Action: "defer",
@@ -1567,12 +1567,13 @@ func TestShipState_Defer_StatelessFallback(t *testing.T) {
 		},
 	}, fixedNow(time.Now()))
 	if err != nil {
-		t.Fatalf("defer with no ship state: want success via the history-only fallback, got: %v", err)
+		t.Fatalf("defer with no ship state: want success with the item file only, got: %v", err)
 	}
-	if len(mem.Deferred) != 1 {
-		t.Fatalf("deferred.json entries = %d, want 1", len(mem.Deferred))
+	rows := storedDeferred(t, dir)
+	if len(rows) != 1 {
+		t.Fatalf("item groups = %d, want 1", len(rows))
 	}
-	if got := mem.Deferred[0].Source; got != history.SourceReviewBelowThreshold {
+	if got := rows[0].Source; got != history.SourceReviewBelowThreshold {
 		t.Errorf("Source = %q, want the default %q", got, history.SourceReviewBelowThreshold)
 	}
 
@@ -1580,42 +1581,67 @@ func TestShipState_Defer_StatelessFallback(t *testing.T) {
 	if !ok {
 		t.Fatalf("output = %#v, want ShipStepNarrationOut", out)
 	}
-	if !strings.Contains(n.Summary, "deferred.json") {
-		t.Errorf("summary = %q, want it to name the file written", n.Summary)
+	if want := itemRelPath(rows[0].ID); !strings.Contains(n.Summary, want) {
+		t.Errorf("summary = %q, want it to name the file written %q", n.Summary, want)
 	}
 }
 
-// TestShipState_Defer_StatelessFallback_IDCountsExistingHistory pins the
-// id-counter half of the stateless path: with no run-scoped
-// deferredFindings slice to measure, the running count must come from
-// history's own ListDeferred instead of resetting to 1 on every call.
-func TestShipState_Defer_StatelessFallback_IDCountsExistingHistory(t *testing.T) {
+// TestShipStateDefer_TwoFindingsInOneSecond pins the key of a defer call: two
+// findings in one second get two different keys and two item files, with and
+// without a ship state.
+func TestShipStateDefer_TwoFindingsInOneSecond(t *testing.T) {
+	const branch = "feat/defer-one-second"
+	now := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+	for name, fixture := range map[string]func(t *testing.T) string{
+		"no ship state": func(t *testing.T) string { return t.TempDir() },
+		"ship state": func(t *testing.T) string {
+			dir, _ := deferFixture(t, branch)
+			return dir
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := fixture(t)
+			deferOnce(t, dir, branch, "a.go", "first", "", now)
+			deferOnce(t, dir, branch, "a.go", "second", "", now)
+
+			rows := storedDeferred(t, dir)
+			if len(rows) != 2 || len(itemFileNames(t, dir)) != 2 {
+				t.Fatalf("rows = %+v, want 2 items in 2 files", rows)
+			}
+			keys := map[string]string{rows[0].Description: rows[0].Key, rows[1].Description: rows[1].Key}
+			want := map[string]string{"first": "review-deferred-2026-03-04T05:06:07Z-1", "second": "review-deferred-2026-03-04T05:06:07Z-2"}
+			if !reflect.DeepEqual(keys, want) {
+				t.Errorf("keys = %v, want %v", keys, want)
+			}
+		})
+	}
+}
+
+// TestShipStateDefer_KeyOfRepeatIsNotReused pins that a finding in the same
+// second as a repeat gets a key that no item file has, the repeat file included.
+func TestShipStateDefer_KeyOfRepeatIsNotReused(t *testing.T) {
+	const branch = "feat/defer-repeat-key"
 	dir := t.TempDir()
-	initGitFixture(t, dir)
-	gitCommit(t, dir, "initial")
-	checkoutBranch(t, dir, "feat/defer-stateless-count")
-	mem := useMemHistory(t)
+	now := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+	deferOnce(t, dir, branch, "a.go", "choose A or B", history.ReasonNeedsDirection, now)
+	deferOnce(t, dir, branch, "a.go", "also choose C or D", history.ReasonNeedsDirection, now)
+	deferOnce(t, dir, branch, "b.go", "nit", "", now)
 
-	detail := map[string]any{
-		"branch": "feat/defer-stateless-count", "severity": "low",
-		"file": "internal/foo.go", "title": "first",
+	groups, _, err := items.List(dir, items.KindDeferred)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := shipState(dir, dir, ShipStateIn{Action: "defer", Detail: detail}, fixedNow(time.Now())); err != nil {
-		t.Fatalf("first defer: %v", err)
+	var keys []string
+	for _, g := range groups {
+		keys = append(keys, g.Root.Key)
+		for _, r := range g.Repeats {
+			keys = append(keys, r.Key)
+		}
 	}
-	detail["title"] = "second"
-	if _, err := shipState(dir, dir, ShipStateIn{Action: "defer", Detail: detail}, fixedNow(time.Now())); err != nil {
-		t.Fatalf("second defer: %v", err)
-	}
-
-	if len(mem.Deferred) != 2 {
-		t.Fatalf("deferred.json entries = %d, want 2", len(mem.Deferred))
-	}
-	if !strings.HasSuffix(mem.Deferred[0].ID, "-1") {
-		t.Errorf("first id = %q, want it to end in -1", mem.Deferred[0].ID)
-	}
-	if !strings.HasSuffix(mem.Deferred[1].ID, "-2") {
-		t.Errorf("second id = %q, want it to end in -2", mem.Deferred[1].ID)
+	slices.Sort(keys)
+	prefix := "review-deferred-2026-03-04T05:06:07Z-"
+	if want := []string{prefix + "1", prefix + "2", prefix + "3"}; !slices.Equal(keys, want) {
+		t.Errorf("keys of the item files = %v, want %v", keys, want)
 	}
 }
 
@@ -1641,7 +1667,6 @@ func deferredStateEntry(t *testing.T, path string, i int) map[string]any {
 // must be accepted by the handler and by ship-state.schema.json.
 func TestShipState_Defer_AcceptsInfoSeverity(t *testing.T) {
 	dir, path := deferFixture(t, "feat/defer-info")
-	mem := useMemHistory(t)
 
 	if _, err := shipState(dir, dir, ShipStateIn{
 		Action: "defer",
@@ -1652,13 +1677,14 @@ func TestShipState_Defer_AcceptsInfoSeverity(t *testing.T) {
 	}, fixedNow(time.Now())); err != nil {
 		t.Fatalf("defer with severity info: %v", err)
 	}
-	if len(mem.Deferred) != 1 {
-		t.Fatalf("deferred.json entries = %d, want 1", len(mem.Deferred))
+	rows := storedDeferred(t, dir)
+	if len(rows) != 1 {
+		t.Fatalf("item groups = %d, want 1", len(rows))
 	}
-	if got := mem.Deferred[0].Severity; got != "info" {
-		t.Errorf("deferred.json severity = %q, want %q", got, "info")
+	if got := rows[0].Severity; got != "info" {
+		t.Errorf("item severity = %q, want %q", got, "info")
 	}
-	if got := mem.Deferred[0].Priority; got != history.PriorityLow {
+	if got := rows[0].Priority; got != history.PriorityLow {
 		t.Errorf("priority = %q, want %q", got, history.PriorityLow)
 	}
 	if f := deferredStateEntry(t, path, 0); f["severity"] != "info" {
@@ -1671,7 +1697,6 @@ func TestShipState_Defer_AcceptsInfoSeverity(t *testing.T) {
 // both records while priorityFromSeverity silently bucketed it as medium.
 func TestShipState_Defer_RejectsUnknownSeverity(t *testing.T) {
 	dir, path := deferFixture(t, "feat/defer-bad-severity")
-	mem := useMemHistory(t)
 
 	_, err := shipState(dir, dir, ShipStateIn{
 		Action: "defer",
@@ -1695,8 +1720,9 @@ func TestShipState_Defer_RejectsUnknownSeverity(t *testing.T) {
 			t.Errorf("error message does not name accepted severity %q: %s", want, msg)
 		}
 	}
-	if len(mem.Deferred) != 0 {
-		t.Errorf("deferred entries = %d, want 0 — a rejected call must not persist", len(mem.Deferred))
+	rows := storedDeferred(t, dir)
+	if len(rows) != 0 {
+		t.Errorf("deferred entries = %d, want 0 — a rejected call must not persist", len(rows))
 	}
 	if findings, _ := readStateData(t, path)["deferredFindings"].([]any); len(findings) != 0 {
 		t.Errorf("deferredFindings = %v, want 0 — a rejected call must not touch the state file", findings)
@@ -1718,7 +1744,6 @@ func TestShipState_Defer_RejectsWrongTypedDetails(t *testing.T) {
 	for key, extra := range cases {
 		t.Run(key, func(t *testing.T) {
 			dir, path := deferFixture(t, "feat/defer-bad-"+key)
-			mem := useMemHistory(t)
 
 			detail := map[string]any{
 				"branch": "feat/defer-bad-" + key, "severity": "low",
@@ -1737,8 +1762,9 @@ func TestShipState_Defer_RejectsWrongTypedDetails(t *testing.T) {
 			if !strings.Contains(err.Error(), "detail."+key) {
 				t.Errorf("error message does not name the offending key: %s", err.Error())
 			}
-			if len(mem.Deferred) != 0 {
-				t.Errorf("deferred entries = %d, want 0", len(mem.Deferred))
+			rows := storedDeferred(t, dir)
+			if len(rows) != 0 {
+				t.Errorf("deferred entries = %d, want 0", len(rows))
 			}
 			if findings, _ := readStateData(t, path)["deferredFindings"].([]any); len(findings) != 0 {
 				t.Errorf("deferredFindings = %v, want 0", findings)
@@ -1752,7 +1778,6 @@ func TestShipState_Defer_RejectsWrongTypedDetails(t *testing.T) {
 // take the omitted defaults rather than being rejected as a wrong type.
 func TestShipState_Defer_NullDetailsReadAsOmitted(t *testing.T) {
 	dir, path := deferFixture(t, "feat/defer-null-details")
-	mem := useMemHistory(t)
 
 	if _, err := shipState(dir, dir, ShipStateIn{
 		Action: "defer",
@@ -1763,10 +1788,11 @@ func TestShipState_Defer_NullDetailsReadAsOmitted(t *testing.T) {
 	}, fixedNow(time.Now())); err != nil {
 		t.Fatalf("defer with null optional details: %v", err)
 	}
-	if len(mem.Deferred) != 1 {
-		t.Fatalf("deferred.json entries = %d, want 1", len(mem.Deferred))
+	rows := storedDeferred(t, dir)
+	if len(rows) != 1 {
+		t.Fatalf("item groups = %d, want 1", len(rows))
 	}
-	got := mem.Deferred[0]
+	got := rows[0]
 	if got.Reason != history.ReasonBelowThreshold || got.Description != "nit" || got.Line != 0 {
 		t.Errorf("entry = %+v, want the omitted defaults (reason=%s, description=title, line=0)",
 			got, history.ReasonBelowThreshold)
@@ -1778,7 +1804,6 @@ func TestShipState_Defer_NullDetailsReadAsOmitted(t *testing.T) {
 
 func TestShipState_Defer_StoresValidReason(t *testing.T) {
 	dir, _ := deferFixture(t, "feat/defer-reason")
-	mem := useMemHistory(t)
 
 	if _, err := shipState(dir, dir, ShipStateIn{
 		Action: "defer",
@@ -1789,14 +1814,14 @@ func TestShipState_Defer_StoresValidReason(t *testing.T) {
 	}, fixedNow(time.Now())); err != nil {
 		t.Fatalf("defer: %v", err)
 	}
-	if len(mem.Deferred) != 1 || mem.Deferred[0].Reason != history.ReasonBelowThreshold {
-		t.Errorf("reason = %+v, want %q", mem.Deferred, history.ReasonBelowThreshold)
+	rows := storedDeferred(t, dir)
+	if len(rows) != 1 || rows[0].Reason != history.ReasonBelowThreshold {
+		t.Errorf("reason = %+v, want %q", rows, history.ReasonBelowThreshold)
 	}
 }
 
 func TestShipState_Defer_RejectsUnknownReason(t *testing.T) {
 	dir, _ := deferFixture(t, "feat/defer-bad-reason")
-	mem := useMemHistory(t)
 
 	_, err := shipState(dir, dir, ShipStateIn{
 		Action: "defer",
@@ -1811,8 +1836,9 @@ func TestShipState_Defer_RejectsUnknownReason(t *testing.T) {
 	if !isDomainError(err) {
 		t.Errorf("error = %v (%T), want DomainError", err, err)
 	}
-	if len(mem.Deferred) != 0 {
-		t.Errorf("deferred entries = %d, want 0 — a rejected call must not persist", len(mem.Deferred))
+	rows := storedDeferred(t, dir)
+	if len(rows) != 0 {
+		t.Errorf("deferred entries = %d, want 0 — a rejected call must not persist", len(rows))
 	}
 }
 
@@ -1821,7 +1847,6 @@ func TestShipState_Defer_RejectsUnknownReason(t *testing.T) {
 // text must learn the full accepted set from it (mcp-error-actionable).
 func TestShipState_Defer_UnknownReasonErrorNamesEveryAcceptedValue(t *testing.T) {
 	dir, _ := deferFixture(t, "feat/defer-invented-reason")
-	useMemHistory(t)
 
 	_, err := shipState(dir, dir, ShipStateIn{
 		Action: "defer",
@@ -1846,7 +1871,6 @@ func TestShipState_Defer_UnknownReasonErrorNamesEveryAcceptedValue(t *testing.T)
 // says so in both stores rather than carrying an empty field.
 func TestShipState_Defer_OmittedReasonRecordsBelowThreshold(t *testing.T) {
 	dir, path := deferFixture(t, "feat/defer-no-reason")
-	mem := useMemHistory(t)
 
 	if _, err := shipState(dir, dir, ShipStateIn{
 		Action: "defer",
@@ -1857,11 +1881,12 @@ func TestShipState_Defer_OmittedReasonRecordsBelowThreshold(t *testing.T) {
 	}, fixedNow(time.Now())); err != nil {
 		t.Fatalf("defer without reason: %v", err)
 	}
-	if len(mem.Deferred) != 1 {
-		t.Fatalf("deferred.json entries = %d, want 1", len(mem.Deferred))
+	rows := storedDeferred(t, dir)
+	if len(rows) != 1 {
+		t.Fatalf("item groups = %d, want 1", len(rows))
 	}
-	if got := mem.Deferred[0].Reason; got != history.ReasonBelowThreshold {
-		t.Errorf("deferred.json reason = %q, want %q", got, history.ReasonBelowThreshold)
+	if got := rows[0].Reason; got != history.ReasonBelowThreshold {
+		t.Errorf("item reason = %q, want %q", got, history.ReasonBelowThreshold)
 	}
 
 	findings, _ := readStateData(t, path)["deferredFindings"].([]any)
@@ -1880,7 +1905,6 @@ func TestShipState_Defer_OmittedReasonRecordsBelowThreshold(t *testing.T) {
 // instead of being replaced by the finding title.
 func TestShipState_Defer_DescriptionCarriesReasoning(t *testing.T) {
 	dir, path := deferFixture(t, "feat/defer-description")
-	mem := useMemHistory(t)
 	const reasoning = "either widen the interface or add an adapter; trade-off: churn vs one more layer"
 
 	if _, err := shipState(dir, dir, ShipStateIn{
@@ -1893,17 +1917,18 @@ func TestShipState_Defer_DescriptionCarriesReasoning(t *testing.T) {
 	}, fixedNow(time.Now())); err != nil {
 		t.Fatalf("defer with description: %v", err)
 	}
-	if len(mem.Deferred) != 1 {
-		t.Fatalf("deferred.json entries = %d, want 1", len(mem.Deferred))
+	rows := storedDeferred(t, dir)
+	if len(rows) != 1 {
+		t.Fatalf("item groups = %d, want 1", len(rows))
 	}
-	if got := mem.Deferred[0].Description; got != reasoning {
+	if got := rows[0].Description; got != reasoning {
 		t.Errorf("description = %q, want the caller's reasoning %q", got, reasoning)
 	}
-	if got := mem.Deferred[0].Reason; got != history.ReasonNeedsDirection {
+	if got := rows[0].Reason; got != history.ReasonNeedsDirection {
 		t.Errorf("reason = %q, want %q", got, history.ReasonNeedsDirection)
 	}
 	// The run-scoped entry carries it too: ship's harden step reads each
-	// deferred finding's body from there, not from deferred.json.
+	// deferred finding's body from there, not from a deferred item file.
 	findings, _ := readStateData(t, path)["deferredFindings"].([]any)
 	if len(findings) != 1 {
 		t.Fatalf("deferredFindings = %v, want 1 entry", findings)
@@ -1913,182 +1938,132 @@ func TestShipState_Defer_DescriptionCarriesReasoning(t *testing.T) {
 	}
 }
 
-// TestShipState_Defer_PersistFailureNamedInNarration also pins
-// deferredPersistWarning's recovery instruction (not just the loss): a
-// warning that only names what was lost, with no path back to a durable
-// record, leaves the caller stuck. now is fixed so the generated id is
-// predictable and can be asserted verbatim, the same way
-// TestShipState_Defer_PersistsToDeferredHistory does for the success path.
-func TestShipState_Defer_PersistFailureNamedInNarration(t *testing.T) {
-	dir, path := deferFixture(t, "feat/defer-persist-fail")
-	useFailingHistory(t)
+// deferNotWrittenNext is the next text of a defer call with severity medium whose
+// item write failed, for the key and the recovery text of the finding.
+func deferNotWrittenNext(key, description string) string {
+	return fmt.Sprintf("Call ship_state with action deferred_add and these values, each a JSON string: detail.id %q, detail.source %q, detail.priority %q, detail.description %q. Then continue. Do not repeat the first call.",
+		key, history.SourceReviewBelowThreshold, history.PriorityMedium, description)
+}
+
+// TestShipStateDefer_UnusableStoreNamesHandFixBeforeDeferredAdd pins a defer call whose item write
+// fails, for a directory that cannot be read, cannot be written, or is full:
+// the call succeeds, warnings names the cause and where the finding is stored,
+// next names the deferred_add call, and the run entry has no deferredId.
+func TestShipStateDefer_UnusableStoreNamesHandFixBeforeDeferredAdd(t *testing.T) {
 	now := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
-	const wantID = "review-deferred-2026-03-04T05:06:07Z-1"
+	const key = "review-deferred-2026-03-04T05:06:07Z-1"
+	for _, tt := range itemStoreDamages {
+		for _, stateless := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s stateless=%v", tt.name, stateless), func(t *testing.T) {
+				if tt.skipAsRoot {
+					shipErrSkipAsRoot(t)
+				}
+				branch := "feat/defer-item-fail"
+				var dir, path string
+				if stateless {
+					dir = t.TempDir()
+					initGitFixture(t, dir)
+					gitCommit(t, dir, "initial")
+					checkoutBranch(t, dir, branch)
+				} else {
+					dir, path = deferFixture(t, branch)
+				}
+				tt.setup(t, dir)
 
-	out, err := shipState(dir, dir, ShipStateIn{
-		Action: "defer",
-		Detail: map[string]any{
-			"branch": "feat/defer-persist-fail", "severity": "medium",
-			"file": "internal/foo.go", "title": "unchecked error",
-		},
-	}, fixedNow(now))
-	if err != nil {
-		t.Fatalf("defer must not fail when deferred.json is unwritable: %v", err)
-	}
+				n := deferOnce(t, dir, branch, "internal/foo.go", "unchecked error", "", now)
+				kept, summary := "The run state holds the item until the cleanup of the run.", "Deferred finding recorded in the run state only: unchecked error."
+				if stateless {
+					kept, summary = "Nothing stores this item.", "Deferred finding not stored: unchecked error."
+				}
+				if len(n.Warnings) != 1 || !strings.HasPrefix(n.Warnings[0], "Item file not written: ") ||
+					!strings.Contains(n.Warnings[0], tt.wantCause) || !strings.HasSuffix(n.Warnings[0], ". "+kept) {
+					t.Errorf("warnings = %q, want one with cause %q and %q", n.Warnings, tt.wantCause, kept)
+				}
+				if !strings.HasPrefix(n.Summary, summary) {
+					t.Errorf("summary = %q, want prefix %q", n.Summary, summary)
+				}
+				wantNext := deferNotWrittenNext(key, "internal/foo.go [medium] unchecked error — reason: below-threshold.")
+				if tt.wantKind == shipErrData { // a full directory: deferred_add fails too
+					wantNext = tt.wantSugg + " " + wantNext
+				}
+				if n.Next == nil || n.Next.Instruction != wantNext {
+					t.Errorf("next = %+v, want %q", n.Next, wantNext)
+				}
 
-	n, ok := out.(ShipStepNarrationOut)
-	if !ok {
-		t.Fatalf("output = %#v, want ShipStepNarrationOut", out)
-	}
-	if !strings.Contains(n.Summary, "deferred.json") || !strings.Contains(n.Summary, "no space left on device") {
-		t.Errorf("summary = %q, want it to name the deferred.json write failure", n.Summary)
-	}
-	if !strings.Contains(n.Summary, "deferred_add") {
-		t.Errorf("summary = %q, want it to name the ship_state deferred_add recovery action", n.Summary)
-	}
-	if !strings.Contains(n.Summary, wantID) {
-		t.Errorf("summary = %q, want it to name the lost item's id %q so deferred_add can recreate it", n.Summary, wantID)
-	}
-	if !strings.Contains(n.Summary, "unchecked error") {
-		t.Errorf("summary = %q, want it to name the lost item's description", n.Summary)
-	}
-	if !strings.Contains(n.Summary, "second entry") {
-		t.Errorf("summary = %q, want it to warn that repeating the original call is not a recovery", n.Summary)
-	}
-
-	// The run-scoped write still happened — only the durable one was lost.
-	data := readStateData(t, path)
-	if findings, _ := data["deferredFindings"].([]any); len(findings) != 1 {
-		t.Errorf("deferredFindings = %v, want 1 entry", findings)
-	}
-	// No deferred.json row holds the text, so the entry names none.
-	if id, has := deferredStateEntry(t, path, 0)["deferredId"]; has {
-		t.Errorf("deferredFindings[0].deferredId = %v, want absent after a failed deferred.json write", id)
+				if stateless {
+					return
+				}
+				// The run-scoped write still happened — only the item file was lost.
+				if findings, _ := readStateData(t, path)["deferredFindings"].([]any); len(findings) != 1 {
+					t.Fatalf("deferredFindings = %v, want 1 entry", findings)
+				}
+				if id, has := deferredStateEntry(t, path, 0)["deferredId"]; has {
+					t.Errorf("deferredFindings[0].deferredId = %v, want absent after a failed item write", id)
+				}
+			})
+		}
 	}
 }
 
-// TestShipState_Defer_ReadFailureNamedInNarration covers the read failure of
-// persistDeferred: deferred.json is unreadable, so nothing is merged or
-// added. The call must still succeed and still surface the loss — the same
-// contract as the write-failure case above.
-func TestShipState_Defer_ReadFailureNamedInNarration(t *testing.T) {
-	dir, path := deferFixture(t, "feat/defer-read-fail")
-	useListFailingHistory(t)
-
-	out, err := shipState(dir, dir, ShipStateIn{
-		Action: "defer",
-		Detail: map[string]any{
-			"branch": "feat/defer-read-fail", "severity": "medium",
-			"file": "internal/foo.go", "title": "unchecked error",
-		},
-	}, fixedNow(time.Now()))
-	if err != nil {
-		t.Fatalf("defer must not fail when deferred.json is unreadable: %v", err)
-	}
-
-	n, ok := out.(ShipStepNarrationOut)
-	if !ok {
-		t.Fatalf("output = %#v, want ShipStepNarrationOut", out)
-	}
-	if !strings.Contains(n.Summary, "deferred.json") || !strings.Contains(n.Summary, "not readable") {
-		t.Errorf("summary = %q, want it to name the deferred.json read failure", n.Summary)
-	}
-
-	// The run-scoped write still happened — only the durable one was lost.
-	if findings, _ := readStateData(t, path)["deferredFindings"].([]any); len(findings) != 1 {
-		t.Errorf("deferredFindings = %v, want 1 entry", findings)
-	}
-}
-
-// TestShipState_Defer_RealStoreReadFailure runs a stateful defer against the
-// real file store with a deferred.json that cannot be read (a directory at its
-// path) or does not parse. The call succeeds, the run entry is written with no
-// deferredId, and the summary carries the persist warning. For the parse case
-// the hand-fix is spliced in without its "then retry" (the warning forbids a
-// repeat of the call) and is followed by the deferred_add recovery.
-func TestShipState_Defer_RealStoreReadFailure(t *testing.T) {
-	tests := []struct {
-		name    string
-		setup   func(t *testing.T, root string)
-		wantErr string
-		wantFix string
-	}{
-		{
-			name: "unreadable",
-			setup: func(t *testing.T, root string) {
-				if err := os.MkdirAll(filepath.Join(historyDir(root), "deferred.json"), 0o755); err != nil {
-					t.Fatal(err)
-				}
-			},
-			wantErr: "is a directory",
-		},
-		{
-			name: "does not parse",
-			setup: func(t *testing.T, root string) {
-				writeFile(t, filepath.Join(historyDir(root), "deferred.json"), "{garbage")
-			},
-			wantFix: "Fix the JSON syntax in .sdlc-v2/history/deferred.json by hand. After that, recover it with ship_state action=deferred_add",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			branch := "feat/defer-real-read-fail"
-			dir, path := deferFixture(t, branch)
-			tt.setup(t, dir)
-
-			n := deferOnce(t, dir, branch, "internal/foo.go", "unchecked error", "", time.Now())
-			for _, want := range []string{"Deferred finding recorded", "WARNING: could not persist this item", "deferred.json", "deferred_add", tt.wantErr, tt.wantFix} {
-				if !strings.Contains(n.Summary, want) {
-					t.Errorf("summary = %q, want it to contain %q", n.Summary, want)
-				}
-			}
-			if strings.Contains(n.Summary, "then retry") || (n.Next != nil && strings.Contains(n.Next.Instruction, "then retry")) {
-				t.Errorf("summary = %q, next = %+v, want no \"then retry\" next to the no-repeat rule", n.Summary, n.Next)
-			}
-			if findings, _ := readStateData(t, path)["deferredFindings"].([]any); len(findings) != 1 {
-				t.Fatalf("deferredFindings = %v, want 1 entry", findings)
-			}
-			if id, has := deferredStateEntry(t, path, 0)["deferredId"]; has {
-				t.Errorf("deferredFindings[0].deferredId = %v, want absent after a failed deferred.json read", id)
+// TestShipStateDefer_ParallelCallsInOneSecond pins that parallel defer calls in
+// one second never share a key: the choice of the key and the write of the item
+// are one step.
+func TestShipStateDefer_ParallelCallsInOneSecond(t *testing.T) {
+	const calls = 8
+	dir := t.TempDir()
+	now := fixedNow(time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC))
+	var wg sync.WaitGroup
+	for i := range calls {
+		wg.Go(func() {
+			if _, err := shipState(dir, dir, ShipStateIn{Action: "defer", Detail: map[string]any{
+				"branch": "feat/parallel", "severity": "low", "file": "a.go", "title": fmt.Sprintf("nit %d", i),
+			}}, now); err != nil {
+				t.Errorf("defer %d: %v", i, err)
 			}
 		})
 	}
+	wg.Wait()
+	keys := map[string]bool{}
+	for _, r := range storedDeferred(t, dir) {
+		keys[r.Key] = true
+	}
+	if len(keys) != calls {
+		t.Errorf("keys = %v, want %d different keys", keys, calls)
+	}
 }
 
-// TestShipState_Defer_StatelessPersistFailureSaysStoredNowhere pins the
-// summary of a defer with no ship state file whose deferred.json write fails:
-// no store holds the item, so the summary must not claim a record on a state
-// file. The received-review match substring stays in it.
-func TestShipState_Defer_StatelessPersistFailureSaysStoredNowhere(t *testing.T) {
-	dir := t.TempDir()
-	initGitFixture(t, dir)
-	gitCommit(t, dir, "initial")
-	branch := "feat/defer-stateless-fail"
-	checkoutBranch(t, dir, branch)
-	useFailingHistory(t)
-
-	n := deferOnce(t, dir, branch, "internal/foo.go", "unchecked error", "", time.Now())
-	for _, want := range []string{"Deferred finding not stored", "WARNING: could not persist this item", "stored nowhere", "deferred_add"} {
-		if !strings.Contains(n.Summary, want) {
-			t.Errorf("summary = %q, want it to contain %q", n.Summary, want)
+// TestItemNotWritten pins that both texts mask the cause and each value of the
+// row, so a token in a finding never reaches the output, and that each value of
+// the recovery call is a JSON string on one line.
+func TestItemNotWritten(t *testing.T) {
+	token := "ghp_" + strings.Repeat("a", 36)
+	warning, next := itemNotWritten(fmt.Errorf("%w: cannot write %s", items.ErrWrite, token), history.DeferredIssue{
+		Key: "k " + token, Source: "received-review " + token, Priority: history.PriorityHigh, Description: "first \"quoted\" line\nsecond, detail.id x " + token,
+	}, true)
+	for name, text := range map[string]string{"warning": warning, "next": next} {
+		if strings.Contains(text, token) {
+			t.Errorf("%s = %q, want the token masked", name, text)
 		}
 	}
-	for _, bad := range []string{"Deferred finding recorded", "run-scoped state file"} {
-		if strings.Contains(n.Summary, bad) {
-			t.Errorf("summary = %q, want no %q: no state file exists", n.Summary, bad)
+	if !strings.Contains(warning, items.ErrWrite.Error()) {
+		t.Errorf("warning = %q, want the cause", warning)
+	}
+	for _, want := range []string{`detail.id "k `, `detail.source "received-review `, `detail.priority "high"`, `detail.description "first \"quoted\" line\nsecond, detail.id x `} {
+		if !strings.Contains(next, want) {
+			t.Errorf("next = %q, want it to contain %q", next, want)
 		}
 	}
 }
 
 // TestShipState_Defer_BothWritesFailNamesBoth pins the error of a defer whose
-// deferred.json write and ship state write both fail: the message names both
-// failures, and the suggestion says nothing was stored and gives the
-// deferred.json hand-fix before the retry.
+// item write and ship state write both fail: the message names both failures,
+// and the suggestion says nothing was stored, gives the recovery of the item
+// directory before the retry, and claims no written item.
 func TestShipState_Defer_BothWritesFailNamesBoth(t *testing.T) {
 	shipErrSkipAsRoot(t)
 	branch := "feat/defer-both-fail"
 	dir, path := deferFixture(t, branch)
-	writeFile(t, filepath.Join(historyDir(dir), "deferred.json"), "{garbage")
+	blockItemDir(t, dir)
 	before := shipErrReadFile(t, path)
 	shipErrChmod(t, filepath.Dir(path), 0o555)
 
@@ -2099,40 +2074,27 @@ func TestShipState_Defer_BothWritesFailNamesBoth(t *testing.T) {
 	text, _ := requireShipErr(t, err, shipErrInfra)
 	for _, want := range []string{
 		"write ship state to",
-		"deferred.json also failed",
+		"the item file was not written either: items: read failed",
 		"This call stored the finding nowhere.",
-		"Before the retry: Fix the JSON syntax in .sdlc-v2/history/deferred.json by hand.",
+		"Before the retry: " + itemsAccessRecovery,
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("error text = %q, want it to contain %q", text, want)
 		}
+	}
+	if strings.Contains(text, "is written") {
+		t.Errorf("error text = %q, must not name a written item", text)
 	}
 	if !bytes.Equal(before, shipErrReadFile(t, path)) {
 		t.Error("state file changed although the write failed")
 	}
 }
 
-// TestPersistDeferred_SkipsDuplicateID verifies that persistDeferred without
-// merge by id stores one row for an id sent three times.
-func TestPersistDeferred_SkipsDuplicateID(t *testing.T) {
-	mem := useMemHistory(t)
-	issue := history.DeferredIssue{ID: "review-deferred-x-1", Description: "same", Status: "open"}
-
-	for i := 0; i < 3; i++ {
-		if _, _, err := persistDeferred(t.TempDir(), issue, false); err != nil {
-			t.Fatalf("persistDeferred call %d: %v", i, err)
-		}
-	}
-	if len(mem.Deferred) != 1 {
-		t.Errorf("entries for a re-entered write = %d, want 1", len(mem.Deferred))
-	}
-}
-
 // ---------------------------------------------------------------------------
-// defer / deferred_add: merge into an open row, store failures
+// defer / deferred_*: item files in .sdlc-v2/items/, store failures
 //
-// These tests use the real FileWriter on a temp directory, so they pin what
-// reaches deferred.json and not a stub of it.
+// These tests use the real item store on a temp directory, so they pin what
+// reaches the disk and not a stub of it.
 // ---------------------------------------------------------------------------
 
 // deferOnce runs one defer call and returns its narration.
@@ -2153,67 +2115,171 @@ func deferOnce(t *testing.T, dir, branch, file, title, reason string, now time.T
 	return n
 }
 
-// storedDeferred reads the rows of deferred.json under root with the file store.
+// storedDeferred lists the open deferred items under root from disk, as rows.
+// It fails the test when the store skips a file.
 func storedDeferred(t *testing.T, root string) []history.DeferredIssue {
 	t.Helper()
-	rows, err := history.NewFileWriter(historyDir(root)).ListDeferred()
-	if err != nil {
-		t.Fatalf("read deferred.json: %v", err)
+	groups, warnings, err := items.List(root, items.KindDeferred)
+	if err != nil || len(warnings) != 0 {
+		t.Fatalf("list the item files: %v, warnings %v", err, warnings)
 	}
-	return rows
+	return groupRows(groups)
 }
 
-// TestShipStateDefer_NeedsDirectionSameFileMergesIntoOneRow verifies that a
-// second needs-direction defer for one file merges into the first row, and
-// that the summary and next text name the row each time.
-func TestShipStateDefer_NeedsDirectionSameFileMergesIntoOneRow(t *testing.T) {
-	dir, _ := deferFixture(t, "feat/defer-merge")
+// itemFileNames returns the name of each entry of the item directory of root,
+// oldest item first. A missing directory has no names.
+func itemFileNames(t *testing.T, root string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(items.Dir(root))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatalf("read the item directory: %v", err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
+// itemFileContents returns the content of each item file of root by its name.
+func itemFileContents(t *testing.T, root string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	for _, name := range itemFileNames(t, root) {
+		out[name] = string(shipErrReadFile(t, filepath.Join(items.Dir(root), name)))
+	}
+	return out
+}
+
+// blockItemDir puts a regular file at the path of the item directory, so each
+// list and each write of the store fails on any platform.
+func blockItemDir(t *testing.T, root string) {
+	t.Helper()
+	writeFile(t, items.Dir(root), "not a directory")
+}
+
+// itemStoreDamages lists the states of the item directory that make a write
+// fail. wantKind is the error class that each state gives in an action,
+// wantSugg is its recovery, and wantCause is a part of the message.
+var itemStoreDamages = []struct {
+	name       string
+	setup      func(t *testing.T, root string)
+	wantKind   shipErrKind
+	wantSugg   string
+	wantCause  string
+	skipAsRoot bool
+}{
+	{
+		name:      "read fails",
+		setup:     blockItemDir,
+		wantKind:  shipErrInfra,
+		wantSugg:  itemsAccessRecovery,
+		wantCause: "items: read failed",
+	},
+	{
+		name: "write fails",
+		setup: func(t *testing.T, root string) {
+			if err := os.MkdirAll(items.Dir(root), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			shipErrChmod(t, items.Dir(root), 0o555)
+		},
+		wantKind:   shipErrInfra,
+		wantSugg:   itemsAccessRecovery,
+		wantCause:  "items: write failed",
+		skipAsRoot: true,
+	},
+	{
+		name:      "directory full",
+		setup:     fillItemDir,
+		wantKind:  shipErrData,
+		wantSugg:  "Close deferred items with /sdlc:deferred or failure log entries with /sdlc:harden --from-learnings, then try again.",
+		wantCause: fmt.Sprintf("%d files, the limit is %d", items.MaxFiles, items.MaxFiles),
+	},
+}
+
+// fillItemDir writes items.MaxFiles failure log entries under root. Both kinds
+// count for the limit of the directory.
+func fillItemDir(t *testing.T, root string) {
+	t.Helper()
+	dir := items.Dir(root)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const content = "---\nkind: learning\nkey: k\ncreated: \"2026-01-01T00:00:00Z\"\n---\nx\n"
+	for i := range items.MaxFiles {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("20260101T000000Z-%06x.md", i)), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestShipStateDefer_NeedsDirectionSameFileAddsRepeat verifies that a second
+// needs-direction defer for one file adds a repeat file to the first item, and
+// that the first file does not change.
+func TestShipStateDefer_NeedsDirectionSameFileAddsRepeat(t *testing.T) {
+	dir, path := deferFixture(t, "feat/defer-merge")
 	now := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 
-	first := deferOnce(t, dir, "feat/defer-merge", "a.go", "choose A or B", history.ReasonNeedsDirection, now)
-	second := deferOnce(t, dir, "feat/defer-merge", "a.go", "also choose C or D", history.ReasonNeedsDirection, now)
+	deferOnce(t, dir, "feat/defer-merge", "a.go", "choose A or B", history.ReasonNeedsDirection, now)
+	before := itemFileContents(t, dir)
+	second := deferOnce(t, dir, "feat/defer-merge", "a.go", "also choose C or D", history.ReasonNeedsDirection, now.Add(time.Minute))
 
 	rows := storedDeferred(t, dir)
 	if len(rows) != 1 {
-		t.Fatalf("deferred.json rows = %+v, want 1", rows)
+		t.Fatalf("rows = %+v, want 1 group", rows)
 	}
-	if rows[0].Status != history.StatusOpen || rows[0].File != "a.go" || rows[0].Reason != history.ReasonNeedsDirection {
-		t.Errorf("row = %+v, want an open needs-direction row for a.go", rows[0])
+	id := rows[0].ID
+	if rows[0].Repeats != 1 || rows[0].File != "a.go" || rows[0].Reason != history.ReasonNeedsDirection {
+		t.Errorf("row = %+v, want a needs-direction item for a.go with 1 repeat", rows[0])
 	}
-	if want := "choose A or B\n- also choose C or D"; rows[0].Description != want {
+	if want := "choose A or B\n\nalso choose C or D"; rows[0].Description != want {
 		t.Errorf("description = %q, want %q", rows[0].Description, want)
 	}
-	if !strings.Contains(first.Summary, "Deferred finding recorded") {
-		t.Errorf("first summary = %q, want the add text", first.Summary)
+	files := itemFileNames(t, dir)
+	if len(files) != 2 || files[0] != id+".md" {
+		t.Fatalf("item files = %v, want the root %s.md and one repeat", files, id)
 	}
-	if first.Next == nil || first.Next.Instruction != "added deferred item "+rows[0].ID+". Continue." {
-		t.Errorf("first next = %+v, want the added text naming %s", first.Next, rows[0].ID)
+	if after := itemFileContents(t, dir)[files[0]]; after != before[files[0]] {
+		t.Errorf("root file = %q, want it unchanged: %q", after, before[files[0]])
 	}
-	// The narration names the row the call merged into, not the id it minted.
-	if want := "Merged into deferred item " + rows[0].ID + "."; second.Summary != want {
+	// The narration names the item and the new file.
+	want := "Deferred finding recorded: also choose C or D. Added to deferred item " + id + " as a repeat. Written to .sdlc-v2/items/" + files[1] + "."
+	if second.Summary != want {
 		t.Errorf("second summary = %q, want %q", second.Summary, want)
 	}
-	if second.Next == nil || second.Next.Instruction != "merged into deferred item "+rows[0].ID+". Continue." {
-		t.Errorf("second next = %+v, want the merged text naming %s", second.Next, rows[0].ID)
+	if second.Next == nil || second.Next.Instruction != "Item file written. Continue the step." {
+		t.Errorf("second next = %+v, want the item-written text", second.Next)
+	}
+	for i := range 2 {
+		if got := deferredStateEntry(t, path, i)["deferredId"]; got != id {
+			t.Errorf("deferredFindings[%d].deferredId = %v, want the root id %s", i, got, id)
+		}
 	}
 }
 
-// TestShipStateDefer_RepeatedTextNamesTheRowThatHoldsIt verifies that a defer
-// with text a row already holds changes nothing and names that row.
-func TestShipStateDefer_RepeatedTextNamesTheRowThatHoldsIt(t *testing.T) {
-	dir, _ := deferFixture(t, "feat/defer-repeat")
+// TestShipStateDefer_RepeatedTextNamesTheItemThatHoldsIt verifies that a defer
+// with text that an open item holds writes no file and names that item.
+func TestShipStateDefer_RepeatedTextNamesTheItemThatHoldsIt(t *testing.T) {
+	dir, path := deferFixture(t, "feat/defer-repeat")
 	now := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 
 	deferOnce(t, dir, "feat/defer-repeat", "a.go", "choose A or B", history.ReasonNeedsDirection, now)
+	before := itemFileContents(t, dir)
 	again := deferOnce(t, dir, "feat/defer-repeat", "a.go", "choose A or B", history.ReasonNeedsDirection, now)
 
-	rows := storedDeferred(t, dir)
-	if len(rows) != 1 || rows[0].Description != "choose A or B" {
-		t.Fatalf("deferred.json rows = %+v, want 1 row that holds the text once", rows)
+	if after := itemFileContents(t, dir); len(before) != 1 || !reflect.DeepEqual(after, before) {
+		t.Fatalf("item files = %v, want them unchanged: %v", after, before)
 	}
-	want := "deferred item " + rows[0].ID + " already holds this text. Continue."
-	if again.Summary != want || again.Next == nil || again.Next.Instruction != want {
-		t.Errorf("summary = %q next = %+v, want %q in both", again.Summary, again.Next, want)
+	id := storedDeferred(t, dir)[0].ID
+	if want := "Deferred item " + id + " already holds this text. No item file written."; again.Summary != want {
+		t.Errorf("summary = %q, want %q", again.Summary, want)
+	}
+	if again.Next == nil || again.Next.Instruction != "No new text, no file. Continue." {
+		t.Errorf("next = %+v, want the no-new-text instruction", again.Next)
+	}
+	if got := deferredStateEntry(t, path, 1)["deferredId"]; got != id {
+		t.Errorf("deferredFindings[1].deferredId = %v, want %s", got, id)
 	}
 }
 
@@ -2228,23 +2294,12 @@ func TestShipStateDefer_BelowThresholdSameFileGivesTwoRows(t *testing.T) {
 
 	rows := storedDeferred(t, dir)
 	if len(rows) != 2 {
-		t.Fatalf("deferred.json rows = %+v, want 2", rows)
+		t.Fatalf("rows = %+v, want 2", rows)
 	}
-	if rows[0].Description != "nit one" || rows[1].Description != "nit two" || rows[0].ID == rows[1].ID {
+	// Two items of one second sort by the random part of the id.
+	slices.SortFunc(rows, func(a, b history.DeferredIssue) int { return strings.Compare(a.Key, b.Key) })
+	if rows[0].Description != "nit one" || rows[1].Description != "nit two" || rows[0].ID == rows[1].ID || rows[0].Key == rows[1].Key {
 		t.Errorf("rows = %+v, want two separate rows with their own text and id", rows)
-	}
-}
-
-// TestShipStateDefer_WriteFailureNextNamesRecovery verifies the next text of a
-// defer whose write failed for a cause that needs no hand edit of the file.
-func TestShipStateDefer_WriteFailureNextNamesRecovery(t *testing.T) {
-	dir, _ := deferFixture(t, "feat/defer-next-fail")
-	useFailingHistory(t)
-
-	n := deferOnce(t, dir, "feat/defer-next-fail", "a.go", "unchecked error", "", time.Now())
-	want := "deferred item not written. Add it with deferred_add, then continue."
-	if n.Next == nil || n.Next.Instruction != want {
-		t.Errorf("next = %+v, want %q", n.Next, want)
 	}
 }
 
@@ -2262,425 +2317,382 @@ func deferredAddOnce(t *testing.T, root string, detail map[string]any) map[strin
 	return m
 }
 
-// TestShipStateDeferredAdd_MergeAppendsOnlyNewLines verifies deferred_add with
-// merge: a new row, a merge of only the new line, and a repeat that changes
-// nothing, each with its output.
-func TestShipStateDeferredAdd_MergeAppendsOnlyNewLines(t *testing.T) {
+// TestShipStateDeferredAdd_RepeatHoldsOnlyNewLines verifies the three results
+// of deferred_add for one key: a new item, a repeat file with only the new
+// line, and a call with no new text that writes nothing.
+func TestShipStateDeferredAdd_RepeatHoldsOnlyNewLines(t *testing.T) {
+	const key = "harden-pending-plan"
 	root := t.TempDir()
-	detail := func(desc string) map[string]any {
-		return map[string]any{"id": "harden-pending-plan", "description": desc, "merge": true}
+	add := func(desc string) map[string]any {
+		return deferredAddOnce(t, root, map[string]any{"id": key, "description": desc, "source": "harden-pending"})
 	}
-
-	first := deferredAddOnce(t, root, detail("plan A is pending"))
-	if first["merged"] != false || first["id"] != "harden-pending-plan" ||
-		first["next"] != "added deferred item harden-pending-plan. Continue." {
-		t.Errorf("first call = %v, want a new row", first)
-	}
-
-	second := deferredAddOnce(t, root, detail("plan A is pending\nplan B is pending"))
-	if second["merged"] != true || second["next"] != "merged into deferred item harden-pending-plan. Continue." {
-		t.Errorf("second call = %v, want a merge", second)
-	}
-
-	repeat := deferredAddOnce(t, root, detail("plan A is pending\nplan B is pending"))
-	if repeat["merged"] != false || repeat["id"] != "harden-pending-plan" ||
-		repeat["next"] != "deferred item harden-pending-plan already holds this text. Continue." {
-		t.Errorf("repeat call = %v, want nothing added", repeat)
-	}
-
-	rows := storedDeferred(t, root)
-	if len(rows) != 1 {
-		t.Fatalf("deferred.json rows = %+v, want 1", rows)
-	}
-	if want := "plan A is pending\n- plan B is pending"; rows[0].Description != want {
-		t.Errorf("description = %q, want %q", rows[0].Description, want)
-	}
-	// Each response echoes the row as stored after the call: the merge and
-	// the repeat both return the merged description, not the input text.
-	for name, got := range map[string]map[string]any{"second": second, "repeat": repeat} {
-		if got["description"] != rows[0].Description || got["created"] != rows[0].Created ||
-			got["priority"] != rows[0].Priority || got["source"] != rows[0].Source {
-			t.Errorf("%s call = %v, want it to echo the stored row %+v", name, got, rows[0])
+	// text and file are those of the file that holds the text after the call.
+	want := func(got map[string]any, id string, changed bool, repeats int, file, text, next string) {
+		t.Helper()
+		w := map[string]any{"ok": true, "id": id, "key": key, "changed": changed, "repeats": repeats,
+			"file": ".sdlc-v2/items/" + file, "created": got["created"], "source": "harden-pending", "priority": "medium", "description": text,
+			"warnings": []string{}, "next": next}
+		if created, _ := got["created"].(string); created == "" {
+			t.Errorf("output = %v, want created", got)
+		}
+		if !reflect.DeepEqual(got, w) {
+			t.Errorf("output = %v, want %v", got, w)
 		}
 	}
-}
 
-// TestShipStateDeferredAdd_EchoesStoredRow verifies that deferred_add without
-// merge echoes created, priority, source and description, with the defaults
-// it filled in, and keeps next a string.
-func TestShipStateDeferredAdd_EchoesStoredRow(t *testing.T) {
-	root := t.TempDir()
-	got := deferredAddOnce(t, root, map[string]any{"id": "e1", "description": "later", "source": "harden-pending"})
-	rows := storedDeferred(t, root)
-	if len(rows) != 1 {
-		t.Fatalf("deferred.json rows = %+v, want 1", rows)
+	first := add("plan A is pending")
+	files := itemFileNames(t, root)
+	if len(files) != 1 {
+		t.Fatalf("item files = %v, want 1", files)
 	}
-	if got["created"] != rows[0].Created || rows[0].Created == "" ||
-		got["priority"] != history.PriorityMedium || got["source"] != "harden-pending" || got["description"] != "later" {
-		t.Errorf("call = %v, want it to echo the stored row %+v", got, rows[0])
-	}
-	if _, isStr := got["next"].(string); !isStr {
-		t.Errorf("next = %#v, want a string", got["next"])
-	}
-}
-
-// TestShipStateDeferredAdd_MergeOnResolvedRowAddsSuffixedRow verifies that
-// deferred_add with merge, when only a resolved row has the id, adds the row
-// <id>-2, and that a repeat call adds nothing.
-func TestShipStateDeferredAdd_MergeOnResolvedRowAddsSuffixedRow(t *testing.T) {
-	root := t.TempDir()
-	deferredAddOnce(t, root, map[string]any{"id": "harden-pending-plan", "description": "old plan"})
-	if _, err := shipState(root, root, ShipStateIn{Action: "deferred_resolve", Detail: map[string]any{"id": "harden-pending-plan"}}, fixedNow(time.Now())); err != nil {
-		t.Fatalf("deferred_resolve: %v", err)
-	}
-
-	got := deferredAddOnce(t, root, map[string]any{"id": "harden-pending-plan", "description": "new plan", "merge": true})
-	if got["id"] != "harden-pending-plan-2" || got["merged"] != false ||
-		got["next"] != "added deferred item harden-pending-plan-2. Continue." {
-		t.Errorf("call = %v, want a new row harden-pending-plan-2", got)
-	}
-	rows := storedDeferred(t, root)
-	if len(rows) != 2 || rows[0].Status != history.StatusResolved || rows[1].ID != "harden-pending-plan-2" || rows[1].Status != history.StatusOpen {
-		t.Errorf("rows = %+v, want the resolved row and an open harden-pending-plan-2", rows)
-	}
-
-	// A repeat call finds the open suffixed row and adds nothing.
-	repeat := deferredAddOnce(t, root, map[string]any{"id": "harden-pending-plan", "description": "new plan", "merge": true})
-	if repeat["id"] != "harden-pending-plan-2" || repeat["merged"] != false ||
-		repeat["next"] != "deferred item harden-pending-plan-2 already holds this text. Continue." {
-		t.Errorf("repeat call = %v, want nothing added", repeat)
-	}
-	if rows := storedDeferred(t, root); len(rows) != 2 {
-		t.Errorf("rows after the repeat call = %+v, want 2", rows)
-	}
-}
-
-// TestShipStateDeferredAdd_WithoutMergeKeepsAppendOnly verifies that
-// deferred_add without merge adds a row for each call, also for one id.
-func TestShipStateDeferredAdd_WithoutMergeKeepsAppendOnly(t *testing.T) {
-	root := t.TempDir()
-	for i := 0; i < 2; i++ {
-		got := deferredAddOnce(t, root, map[string]any{"id": "dup", "description": "same"})
-		if got["merged"] != false || got["next"] != "added deferred item dup. Continue." {
-			t.Errorf("call %d = %v, want an added row", i, got)
+	id := strings.TrimSuffix(files[0], ".md")
+	want(first, id, true, 0, files[0], "plan A is pending", "Item file written. The next commit_apply commits it.")
+	rootFile := itemFileContents(t, root)[files[0]]
+	for _, line := range []string{"kind: deferred\n", "key: " + key + "\n", "source: harden-pending\n", "priority: medium\n"} {
+		if !strings.Contains(rootFile, line) {
+			t.Errorf("item file = %q, want the line %q", rootFile, line)
 		}
 	}
-	if rows := storedDeferred(t, root); len(rows) != 2 {
-		t.Errorf("rows = %+v, want 2: without detail.merge the store stays append-only", rows)
+
+	second := add("plan A is pending\nplan B is pending")
+	contents := itemFileContents(t, root)
+	repeatFile := ""
+	for name := range contents {
+		if name != files[0] {
+			repeatFile = name
+		}
+	}
+	want(second, id, true, 1, repeatFile, "plan B is pending", "Item file written. The next commit_apply commits it.")
+	if len(contents) != 2 || contents[files[0]] != rootFile {
+		t.Fatalf("item files = %v, want the unchanged root and one repeat", contents)
+	}
+	delete(contents, files[0])
+	for _, repeat := range contents {
+		if !strings.Contains(repeat, "parent: "+id+"\n") || !strings.HasSuffix(repeat, "---\nplan B is pending\n") {
+			t.Errorf("repeat file = %q, want parent %s and only the new line", repeat, id)
+		}
+	}
+
+	want(add("plan A is pending\nplan B is pending"), id, false, 1, files[0], "plan A is pending", "No new text, no file. Continue.")
+	if files := itemFileNames(t, root); len(files) != 2 {
+		t.Errorf("item files after the repeat call = %v, want 2", files)
 	}
 }
 
-// TestShipStateDeferredAdd_MergeMustBeBoolean verifies that a detail.merge that
-// is not a boolean returns a DomainError and writes nothing.
-func TestShipStateDeferredAdd_MergeMustBeBoolean(t *testing.T) {
-	for _, bad := range []any{"true", float64(1), []any{true}} {
-		t.Run(fmt.Sprintf("%T", bad), func(t *testing.T) {
+// TestShipStateDeferredAdd_RefusedInputs verifies that each refused input gives
+// a DomainError with its recovery and writes nothing. detail.merge is refused
+// with any value.
+func TestShipStateDeferredAdd_RefusedInputs(t *testing.T) {
+	const mergeSugg = "Remove detail.merge. A repeat with new text always adds a file."
+	for name, tt := range map[string]struct {
+		extra map[string]any
+		want  string
+	}{
+		"merge true":       {map[string]any{"merge": true}, mergeSugg},
+		"merge false":      {map[string]any{"merge": false}, mergeSugg},
+		"merge null":       {map[string]any{"merge": nil}, mergeSugg},
+		"merge a string":   {map[string]any{"merge": "true"}, mergeSugg},
+		"no id":            {map[string]any{"id": ""}, "deferred_add: detail.id is required"},
+		"blank id":         {map[string]any{"id": "  "}, "key is empty"},
+		"no description":   {map[string]any{"description": ""}, "deferred_add: detail.description is required"},
+		"blank text":       {map[string]any{"description": " \n "}, "the body is empty"},
+		"id a number":      {map[string]any{"id": float64(7)}, "It is the key that names the item. Nothing was written."},
+		"priority a list":  {map[string]any{"priority": []any{"high"}}, "Use one of: high, medium, low. Nothing was written."},
+		"source a number":  {map[string]any{"source": float64(7)}, "It names the tool or step that records the item. Nothing was written."},
+		"created a number": {map[string]any{"created": float64(7)}, "It is an RFC 3339 time"},
+		"unknown priority": {map[string]any{"priority": "urgent"}, "A priority is one of: high, medium, low."},
+	} {
+		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
-			_, err := shipState(root, root, ShipStateIn{
-				Action: "deferred_add",
-				Detail: map[string]any{"id": "x", "description": "y", "merge": bad},
-			}, fixedNow(time.Now()))
+			detail := map[string]any{"id": "x", "description": "y"}
+			maps.Copy(detail, tt.extra)
+			_, err := shipState(root, root, ShipStateIn{Action: "deferred_add", Detail: detail}, shipErrNow)
 			text, _ := requireShipErr(t, err, shipErrDomain)
-			for _, want := range []string{
-				"deferred_add: detail.merge must be true or false",
-				"send merge:true to merge into an open item with the same id, or omit it",
-			} {
-				if !strings.Contains(text, want) {
-					t.Errorf("error text = %q, want it to contain %q", text, want)
-				}
+			if !strings.Contains(text, tt.want) {
+				t.Errorf("error text = %q, want it to contain %q", text, tt.want)
 			}
-			if _, statErr := os.Stat(filepath.Join(historyDir(root), "deferred.json")); !os.IsNotExist(statErr) {
-				t.Errorf("deferred.json after a rejected call: stat err = %v, want it absent", statErr)
+			if files := itemFileNames(t, root); len(files) != 0 {
+				t.Errorf("item files after a refused call = %v, want none", files)
 			}
 		})
 	}
 }
 
-// TestShipStateDeferredAdd_StoreFailures verifies the error type and the
-// suggestion of deferred_add for each failure of deferred.json, with and
-// without merge, and that a failed call leaves the file as it was.
+// TestShipStateDeferredAdd_StoreFailures verifies the error class and the
+// recovery of deferred_add for each failure of the item directory.
 func TestShipStateDeferredAdd_StoreFailures(t *testing.T) {
-	const store = "deferred.json"
-	tests := []struct {
+	for _, tt := range itemStoreDamages {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.skipAsRoot {
+				shipErrSkipAsRoot(t)
+			}
+			root := t.TempDir()
+			tt.setup(t, root)
+
+			_, err := shipState(root, root, ShipStateIn{
+				Action: "deferred_add",
+				Detail: map[string]any{"id": "x", "description": "y"},
+			}, shipErrNow)
+			text, _ := requireShipErr(t, err, tt.wantKind)
+			for _, want := range []string{tt.wantSugg, tt.wantCause} {
+				if !strings.Contains(text, want) {
+					t.Errorf("error text = %q, want it to contain %q", text, want)
+				}
+			}
+		})
+	}
+}
+
+// TestItemsError pins the error class and the recovery for each error of the
+// item store, that each keeps the cause, and that the message is masked.
+func TestItemsError(t *testing.T) {
+	token := "ghp_" + strings.Repeat("a", 36)
+	for _, tt := range []struct {
+		name     string
+		err      error
+		wantKind shipErrKind
+		wantSugg string
+	}{
+		{"refused input", items.ErrInvalid, shipErrDomain, fmt.Sprintf("holds at most %d bytes", items.FileMaxBytes)},
+		{"full", items.ErrFull, shipErrData, itemsFullRecovery},
+		{"read", items.ErrRead, shipErrInfra, itemsAccessRecovery},
+		{"write", items.ErrWrite, shipErrInfra, itemsAccessRecovery},
+		{"other", errors.New("the file cannot be removed"), shipErrInfra, itemsAccessRecovery},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cause := fmt.Errorf("%w: %s", tt.err, token)
+			text, got := requireShipErr(t, itemsError("do it", cause), tt.wantKind)
+			if !strings.HasPrefix(text, "do it: "+tt.err.Error()) || !strings.Contains(text, tt.wantSugg) {
+				t.Errorf("error text = %q, want %q and %q", text, "do it: "+tt.err.Error(), tt.wantSugg)
+			}
+			if strings.Contains(text, token) {
+				t.Errorf("error text = %q, want the token masked", text)
+			}
+			if !errors.Is(got, tt.err) {
+				t.Errorf("cause = %v, want %v", got, tt.err)
+			}
+		})
+	}
+}
+
+// TestShipStateDeferredReaders_StoreFailureSuggestion covers a directory that
+// cannot be read: deferred_list, deferred_propose_followups and
+// deferred_resolve (by id and by key) give an InfraError with the recovery.
+func TestShipStateDeferredReaders_StoreFailureSuggestion(t *testing.T) {
+	for name, in := range map[string]ShipStateIn{
+		"deferred_list":              {Action: "deferred_list"},
+		"deferred_propose_followups": {Action: "deferred_propose_followups"},
+		"deferred_resolve by key":    {Action: "deferred_resolve", Detail: map[string]any{"id": "d1"}},
+		"deferred_resolve by id":     {Action: "deferred_resolve", Detail: map[string]any{"id": "20260101T000000Z-aaaaaa"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			blockItemDir(t, root)
+			_, err := shipState(root, root, in, shipErrNow)
+			text, _ := requireShipErr(t, err, shipErrInfra)
+			if !strings.Contains(text, itemsAccessRecovery) {
+				t.Errorf("error text = %q, want it to contain %q", text, itemsAccessRecovery)
+			}
+		})
+	}
+}
+
+// TestShipStateDeferredResolve_WriteFailureSuggestion covers the delete failure
+// of deferred_resolve: the item directory is read-only, so the file stays. The
+// Suggestion names the recovery of the item store.
+func TestShipStateDeferredResolve_WriteFailureSuggestion(t *testing.T) {
+	shipErrSkipAsRoot(t)
+	root := t.TempDir()
+	id, _ := deferredAddOnce(t, root, map[string]any{"id": "d1", "description": "later"})["id"].(string)
+	before := itemFileContents(t, root)
+	shipErrChmod(t, items.Dir(root), 0o555)
+
+	for _, idOrKey := range []string{"d1", id} {
+		_, err := shipState(root, root, ShipStateIn{Action: "deferred_resolve", Detail: map[string]any{"id": idOrKey}}, shipErrNow)
+		text, _ := requireShipErr(t, err, shipErrInfra)
+		for _, want := range []string{itemsAccessRecovery, id + ".md", "the file cannot be removed"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s: error text = %q, want it to contain %q", idOrKey, text, want)
+			}
+		}
+	}
+	if after := itemFileContents(t, root); len(after) != 1 || !reflect.DeepEqual(after, before) {
+		t.Errorf("item files = %v, want them unchanged: %v", after, before)
+	}
+}
+
+// deferredResolve runs one deferred_resolve call under root.
+func deferredResolve(root, idOrKey string) (map[string]any, error) {
+	out, err := shipState(root, root, ShipStateIn{Action: "deferred_resolve", Detail: map[string]any{"id": idOrKey}}, shipErrNow)
+	m, _ := out.(map[string]any)
+	return m, err
+}
+
+// TestShipStateDeferredResolve_DeletesGroup pins the good outcomes: a key, the
+// id of the root and the id of a repeat each delete the whole group and leave
+// another item as it is, and an item id with no file is closed already.
+func TestShipStateDeferredResolve_DeletesGroup(t *testing.T) {
+	for _, by := range []string{"key", "root id", "repeat id"} {
+		t.Run(by, func(t *testing.T) {
+			root := t.TempDir()
+			id, _ := deferredAddOnce(t, root, map[string]any{"id": "d1", "description": "one"})["id"].(string)
+			deferredAddOnce(t, root, map[string]any{"id": "d1", "description": "two"})
+			other, _ := deferredAddOnce(t, root, map[string]any{"id": "d2", "description": "stays"})["id"].(string)
+			groups, _, err := items.List(root, items.KindDeferred)
+			if err != nil {
+				t.Fatal(err)
+			}
+			in := map[string]string{"key": "d1", "root id": id, "repeat id": items.Find(groups, id)[0].Repeats[0].ID}[by]
+
+			got, err := deferredResolve(root, in)
+			want := map[string]any{"ok": true, "id": id, "key": "d1", "deletedFiles": 2, "alreadyClosed": false, "warnings": []string{}, "next": "Item files deleted. The next commit_apply commits the delete."}
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Errorf("output = %v, %v, want %v", got, err, want)
+			}
+			if files := itemFileNames(t, root); !slices.Equal(files, []string{other + ".md"}) {
+				t.Errorf("item files = %v, want only %s.md", files, other)
+			}
+
+			got, err = deferredResolve(root, id)
+			want = map[string]any{"ok": true, "id": id, "key": "", "deletedFiles": 0, "alreadyClosed": true, "warnings": []string{},
+				"next": "No file has this id, so the item is closed already. If you expected an open item, call deferred_list and compare the id. Continue."}
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Errorf("repeat by id = %v, %v, want %v", got, err, want)
+			}
+		})
+	}
+}
+
+// TestShipStateDeferredResolve_KeyOfTwoItems pins two root items with one key,
+// the state after a merge of two branches: the key deletes nothing and the error
+// lists both ids, deferred_list by the key gives both, and an id deletes one.
+func TestShipStateDeferredResolve_KeyOfTwoItems(t *testing.T) {
+	const a, b = "20260101T000000Z-aaaaaa", "20260102T000000Z-bbbbbb"
+	root := t.TempDir()
+	for _, id := range []string{a, b} {
+		writeItemFile(t, root, id, "deferred", "lint-fail", "text of "+id)
+	}
+
+	_, err := deferredResolve(root, "lint-fail")
+	text, _ := requireShipErr(t, err, shipErrDomain)
+	if want := "Call deferred_resolve with one of these item ids: " + a + ", " + b + "."; !strings.Contains(text, want) {
+		t.Errorf("error text = %q, want it to contain %q", text, want)
+	}
+	if files := itemFileNames(t, root); len(files) != 2 {
+		t.Fatalf("item files = %v, want both", files)
+	}
+
+	out, err := shipState(root, root, ShipStateIn{Action: "deferred_list", Detail: map[string]any{"ids": []any{"lint-fail", a}}}, shipErrNow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := out.(map[string]any)["issues"].([]history.DeferredIssue); len(got) != 2 || got[0].ID != a || got[1].ID != b {
+		t.Errorf("issues = %+v, want both items once", got)
+	}
+
+	if _, err := deferredResolve(root, a); err != nil {
+		t.Fatalf("resolve by id: %v", err)
+	}
+	if files := itemFileNames(t, root); !slices.Equal(files, []string{b + ".md"}) {
+		t.Errorf("item files = %v, want only %s.md", files, b)
+	}
+}
+
+// TestShipStateDeferredResolve_NamesSkippedFiles pins that a file the store
+// cannot read goes to warnings and does not stop the delete of another item.
+func TestShipStateDeferredResolve_NamesSkippedFiles(t *testing.T) {
+	const bad = "20260101T000000Z-ffffff.md"
+	root := t.TempDir()
+	writeFile(t, filepath.Join(items.Dir(root), bad), "no header\n")
+	deferredAddOnce(t, root, map[string]any{"id": "d1", "description": "one"})
+
+	got, err := deferredResolve(root, "d1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w, _ := got["warnings"].([]string); len(w) != 1 || !strings.Contains(w[0], bad) {
+		t.Errorf("warnings = %q, want one that names %s", w, bad)
+	}
+	if files := itemFileNames(t, root); !slices.Equal(files, []string{bad}) {
+		t.Errorf("item files = %v, want only %s", files, bad)
+	}
+}
+
+// writeItemFile writes an item file with the smallest valid header under root.
+func writeItemFile(t *testing.T, root, id, kind, key, body string) {
+	t.Helper()
+	writeFile(t, filepath.Join(items.Dir(root), id+".md"),
+		"---\nkind: "+kind+"\nkey: "+key+"\ncreated: \"2026-01-01T00:00:00Z\"\n---\n"+body+"\n")
+}
+
+// TestShipStateDeferredResolve_Refused pins the calls that delete nothing: an
+// unknown key, the id of a failure log entry, and a file that the store does not
+// accept. Each gives its error class and recovery, and the path stays.
+func TestShipStateDeferredResolve_Refused(t *testing.T) {
+	const id = "20260101T000000Z-aaaaaa"
+	const rel = ".sdlc-v2/items/" + id + ".md"
+	const header = "Correct the header of " + rel + ", or delete the file."
+	for _, tt := range []struct {
 		name       string
-		setup      func(t *testing.T, root string) // leaves the store in the failing state
+		setup      func(t *testing.T, root, path string)
+		in         string
 		wantKind   shipErrKind
 		wantSugg   string
 		skipAsRoot bool
 	}{
-		{
-			name: "read fails",
-			setup: func(t *testing.T, root string) {
-				if err := os.MkdirAll(filepath.Join(historyDir(root), store), 0o755); err != nil {
-					t.Fatal(err)
-				}
-			},
-			wantKind: shipErrInfra,
-			wantSugg: dashboardDeleteDeferredReadSuggestion,
-		},
-		{
-			name: "parse fails",
-			setup: func(t *testing.T, root string) {
-				writeFile(t, filepath.Join(historyDir(root), store), "{garbage")
-			},
-			wantKind: shipErrData,
-			wantSugg: dashboardDeleteDeferredParseSuggestion,
-		},
-		{
-			name: "file over 8 MiB",
-			setup: func(t *testing.T, root string) {
-				big := bytes.Repeat([]byte(" "), history.DeferredFileMax+1)
-				copy(big, "[]")
-				writeFile(t, filepath.Join(historyDir(root), store), string(big))
-			},
-			wantKind: shipErrData,
-			wantSugg: dashboardDeleteDeferredLargeSuggestion,
-		},
-		{
-			name: "write fails",
-			setup: func(t *testing.T, root string) {
-				dir := historyDir(root)
-				writeFile(t, filepath.Join(dir, store), "[]\n")
-				if err := os.Chmod(dir, 0o555); err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
-			},
-			wantKind:   shipErrInfra,
-			wantSugg:   dashboardDeleteDeferredWriteSuggestion,
-			skipAsRoot: true,
-		},
-	}
-	for _, tt := range tests {
-		for _, merge := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s merge=%v", tt.name, merge), func(t *testing.T) {
-				if tt.skipAsRoot {
-					shipErrSkipAsRoot(t)
-				}
-				root := t.TempDir()
-				tt.setup(t, root)
-				path := filepath.Join(historyDir(root), store)
-				before, beforeErr := os.ReadFile(path)
-
-				_, err := shipState(root, root, ShipStateIn{
-					Action: "deferred_add",
-					Detail: map[string]any{"id": "x", "description": "y", "merge": merge},
-				}, fixedNow(time.Now()))
-				text, _ := requireShipErr(t, err, tt.wantKind)
-				if !strings.Contains(text, tt.wantSugg) {
-					t.Errorf("error text = %q, want it to contain the suggestion %q", text, tt.wantSugg)
-				}
-				if after, afterErr := os.ReadFile(path); string(after) != string(before) || (beforeErr == nil) != (afterErr == nil) {
-					t.Errorf("deferred.json changed by a failed call")
-				}
-			})
-		}
-	}
-}
-
-// deferredStoreDamages lists the states of deferred.json that make a read or
-// a write fail. wantKind is the error type each state gives and wantSugg is
-// the recovery that the Suggestion names. The "read fails" state puts a
-// directory where the file belongs.
-var deferredStoreDamages = []struct {
-	name     string
-	setup    func(t *testing.T, root string)
-	wantKind shipErrKind
-	wantSugg string
-}{
-	{
-		name: "read fails",
-		setup: func(t *testing.T, root string) {
-			if err := os.MkdirAll(filepath.Join(historyDir(root), "deferred.json"), 0o755); err != nil {
+		{"unknown key", func(t *testing.T, root, _ string) { writeItemFile(t, root, id, "deferred", "d1", "x") },
+			"nope", shipErrDomain, "Call deferred_list and use an id from its result.", false},
+		{"key of a failure log entry", func(t *testing.T, root, _ string) { writeItemFile(t, root, id, "learning", "d1", "x") },
+			"d1", shipErrDomain, "Call deferred_list and use an id from its result.", false},
+		{"id of a failure log entry", func(t *testing.T, root, _ string) { writeItemFile(t, root, id, "learning", "d1", "x") },
+			id, shipErrDomain, "This id is a failure log entry. Use learnings_log with action remove.", false},
+		{"bad header", func(t *testing.T, _, path string) { writeFile(t, path, "no header\n") },
+			id, shipErrData, header, false},
+		{"file over the limit", func(t *testing.T, root, _ string) {
+			writeItemFile(t, root, id, "deferred", "d1", strings.Repeat("x", items.FileMaxBytes))
+		}, id, shipErrData, header, false},
+		{"directory", func(t *testing.T, _, path string) {
+			if err := os.MkdirAll(path, 0o755); err != nil {
 				t.Fatal(err)
 			}
-		},
-		wantKind: shipErrInfra,
-		wantSugg: dashboardDeleteDeferredReadSuggestion,
-	},
-	{
-		name: "parse fails",
-		setup: func(t *testing.T, root string) {
-			writeFile(t, filepath.Join(historyDir(root), "deferred.json"), "{garbage")
-		},
-		wantKind: shipErrData,
-		wantSugg: dashboardDeleteDeferredParseSuggestion,
-	},
-	{
-		name: "file over 8 MiB",
-		setup: func(t *testing.T, root string) {
-			big := bytes.Repeat([]byte(" "), history.DeferredFileMax+1)
-			copy(big, "[]")
-			writeFile(t, filepath.Join(historyDir(root), "deferred.json"), string(big))
-		},
-		wantKind: shipErrData,
-		wantSugg: dashboardDeleteDeferredLargeSuggestion,
-	},
-}
-
-// TestDeferredHandFix pins which failures need a hand edit of deferred.json:
-// a file that does not parse and a file over the size limit, also when the
-// store wraps the error. Every other failure, and no failure, needs none.
-func TestDeferredHandFix(t *testing.T) {
-	tests := []struct {
-		name string
-		err  error
-		want string
-	}{
-		{"too large", fmt.Errorf("%w (9000000 bytes)", history.ErrDeferredTooLarge), dashboardDeleteDeferredLargeSuggestion},
-		{"parse", fmt.Errorf("%w: %w", history.ErrDeferredParse, errors.New("bad json")), dashboardDeleteDeferredParseSuggestion},
-		{"write", fmt.Errorf("%w: %w", history.ErrDeferredWrite, errors.New("disk full")), ""},
-		{"other", errors.New("no space left on device"), ""},
-		{"nil", nil, ""},
-	}
-	for _, tt := range tests {
+		}, id, shipErrData, header, false},
+		{"symlink", func(t *testing.T, root, path string) {
+			target := filepath.Join(root, "target.md")
+			writeFile(t, target, "---\nkind: deferred\nkey: d1\ncreated: \"2026-01-01T00:00:00Z\"\n---\nx\n")
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, path); err != nil {
+				t.Fatal(err)
+			}
+		}, id, shipErrData, header, false},
+		{"no read permission", func(t *testing.T, root, path string) {
+			writeItemFile(t, root, id, "deferred", "d1", "x")
+			shipErrChmod(t, path, 0)
+		}, id, shipErrData, header, true},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := deferredHandFix(tt.err); got != tt.want {
-				t.Errorf("deferredHandFix(%v) = %q, want %q", tt.err, got, tt.want)
+			if tt.skipAsRoot {
+				shipErrSkipAsRoot(t)
 			}
-		})
-	}
-}
+			root := t.TempDir()
+			path := filepath.Join(items.Dir(root), id+".md")
+			tt.setup(t, root, path)
+			before, err := os.Lstat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
 
-// TestShipStateDefer_UnusableStoreNamesHandFixBeforeDeferredAdd pins the
-// recovery text of a defer whose write failed because deferred.json does not
-// parse or is too large. deferred_add fails with the same error, so the
-// summary and the next text name the hand edit first. The file stays as it
-// was and the run-scoped record is still written.
-func TestShipStateDefer_UnusableStoreNamesHandFixBeforeDeferredAdd(t *testing.T) {
-	for _, tt := range deferredStoreDamages {
-		if tt.wantKind != shipErrData {
-			continue
-		}
-		t.Run(tt.name, func(t *testing.T) {
-			dir, statePath := deferFixture(t, "feat/defer-unusable")
-			tt.setup(t, dir)
-			storePath := filepath.Join(historyDir(dir), "deferred.json")
-			before := shipErrReadFile(t, storePath)
-
-			n := deferOnce(t, dir, "feat/defer-unusable", "a.go", "unchecked error", "", time.Now())
-
-			// The hand-fix comes without its "then retry": the text forbids
-			// a repeat of the original call and names deferred_add instead.
-			fix := strings.TrimSuffix(tt.wantSugg, ", then retry.") + "."
-			if fix == tt.wantSugg+"." {
-				t.Fatalf("suggestion %q does not end with \", then retry.\"", tt.wantSugg)
-			}
-			wantNext := "deferred item not written. " + fix + " After that, add it with deferred_add, then continue."
-			if n.Next == nil || n.Next.Instruction != wantNext {
-				t.Errorf("next = %+v, want %q", n.Next, wantNext)
-			}
-			if strings.Contains(n.Summary, "then retry") {
-				t.Errorf("summary = %q, want no \"then retry\" next to the no-repeat rule", n.Summary)
-			}
-			for _, want := range []string{fix + " After that, recover it with ship_state action=deferred_add", "second entry"} {
-				if !strings.Contains(n.Summary, want) {
-					t.Errorf("summary = %q, want it to contain %q", n.Summary, want)
-				}
-			}
-			if after := shipErrReadFile(t, storePath); !bytes.Equal(after, before) {
-				t.Error("deferred.json changed by a failed defer")
-			}
-			if findings, _ := readStateData(t, statePath)["deferredFindings"].([]any); len(findings) != 1 {
-				t.Errorf("deferredFindings = %v, want 1 entry", findings)
-			}
-		})
-	}
-}
-
-// TestShipStateDefer_StatelessStoreFailureSuggestion covers the first failure
-// exit of a defer with no ship state: the read of deferred.json. Each damage
-// gives the error type and the recovery of its cause.
-func TestShipStateDefer_StatelessStoreFailureSuggestion(t *testing.T) {
-	for _, tt := range deferredStoreDamages {
-		t.Run(tt.name, func(t *testing.T) {
-			dir := t.TempDir()
-			initGitFixture(t, dir)
-			gitCommit(t, dir, "initial")
-			checkoutBranch(t, dir, "feat/defer-stateless-damaged")
-			tt.setup(t, dir)
-
-			_, err := shipState(dir, dir, ShipStateIn{
-				Action: "defer",
-				Detail: map[string]any{
-					"branch": "feat/defer-stateless-damaged", "severity": "medium",
-					"file": "internal/foo.go", "title": "unchecked error",
-				},
-			}, fixedNow(time.Now()))
+			_, err = deferredResolve(root, tt.in)
 			text, _ := requireShipErr(t, err, tt.wantKind)
-			for _, want := range []string{"list deferred issues", tt.wantSugg, "This call changed nothing in deferred.json."} {
-				if !strings.Contains(text, want) {
-					t.Errorf("error text = %q, want it to contain %q", text, want)
-				}
+			if !strings.Contains(text, tt.wantSugg) {
+				t.Errorf("error text = %q, want it to contain %q", text, tt.wantSugg)
 			}
-			if strings.Contains(text, "read/write permission") {
-				t.Errorf("error text = %q, must not send the caller to a permission check for this cause", text)
+			after, err := os.Lstat(path)
+			if err != nil || after.Mode() != before.Mode() {
+				t.Errorf("path after the call = %v, %v, want it unchanged", after, err)
 			}
 		})
-	}
-}
-
-// TestShipStateDeferredReaders_StoreFailureSuggestion covers the store failure
-// of deferred_list, deferred_propose_followups and deferred_resolve. Each
-// damage of deferred.json gives the error type and the recovery of its cause,
-// and the file stays as it was.
-func TestShipStateDeferredReaders_StoreFailureSuggestion(t *testing.T) {
-	actions := []ShipStateIn{
-		{Action: "deferred_list"},
-		{Action: "deferred_propose_followups"},
-		{Action: "deferred_resolve", Detail: map[string]any{"id": "d1"}},
-	}
-	for _, in := range actions {
-		for _, tt := range deferredStoreDamages {
-			t.Run(in.Action+" "+tt.name, func(t *testing.T) {
-				root := t.TempDir()
-				tt.setup(t, root)
-				storePath := filepath.Join(historyDir(root), "deferred.json")
-				before, beforeErr := os.ReadFile(storePath)
-
-				_, err := shipState(root, root, in, shipErrNow)
-				text, _ := requireShipErr(t, err, tt.wantKind)
-				for _, want := range []string{tt.wantSugg, "This call changed nothing in deferred.json."} {
-					if !strings.Contains(text, want) {
-						t.Errorf("error text = %q, want it to contain %q", text, want)
-					}
-				}
-				if strings.Contains(text, "not corrupted") || strings.Contains(text, "write permission on .sdlc-v2/history/deferred.json") {
-					t.Errorf("error text = %q, must not carry the old generic permission advice", text)
-				}
-				if after, afterErr := os.ReadFile(storePath); !bytes.Equal(after, before) || (beforeErr == nil) != (afterErr == nil) {
-					t.Error("deferred.json changed by a failed call")
-				}
-			})
-		}
-	}
-}
-
-// TestShipStateDeferredResolve_WriteFailureSuggestion covers the write failure
-// of deferred_resolve: the history directory is read-only, so the atomic write
-// fails and the row stays open. The Suggestion names the write recovery.
-func TestShipStateDeferredResolve_WriteFailureSuggestion(t *testing.T) {
-	shipErrSkipAsRoot(t)
-	root := t.TempDir()
-	deferredAddOnce(t, root, map[string]any{"id": "d1", "description": "later"})
-	dir := historyDir(root)
-	storePath := filepath.Join(dir, "deferred.json")
-	before := shipErrReadFile(t, storePath)
-	if err := os.Chmod(dir, 0o555); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
-
-	_, err := shipState(root, root, ShipStateIn{Action: "deferred_resolve", Detail: map[string]any{"id": "d1"}}, shipErrNow)
-	text, _ := requireShipErr(t, err, shipErrInfra)
-	if want := dashboardDeleteDeferredWriteSuggestion; !strings.Contains(text, want) {
-		t.Errorf("error text = %q, want it to contain %q", text, want)
-	}
-	if after := shipErrReadFile(t, storePath); !bytes.Equal(after, before) {
-		t.Error("deferred.json changed by a failed resolve")
-	}
-	if rows := storedDeferred(t, root); len(rows) != 1 || rows[0].Status != history.StatusOpen {
-		t.Errorf("rows = %+v, want the one row still open", rows)
 	}
 }
 
@@ -5525,31 +5537,6 @@ func TestShipState_HistoryRecordPlanFields_PlanTimingJoinIgnoresShipRow(t *testi
 // deferred_add
 // ---------------------------------------------------------------------------
 
-func TestShipState_DeferredAdd_Success(t *testing.T) {
-	root := t.TempDir()
-
-	out, err := shipState(root, root, ShipStateIn{
-		Action: "deferred_add",
-		Detail: map[string]any{
-			"id":          "issue-1",
-			"description": "Fix flaky test",
-		},
-	}, fixedNow(time.Now()))
-	if err != nil {
-		t.Fatalf("deferred_add: %v", err)
-	}
-	m, ok := out.(map[string]any)
-	if !ok {
-		t.Fatalf("output = %#v, want map[string]any", out)
-	}
-	if m["ok"] != true {
-		t.Errorf("ok = %v, want true", m["ok"])
-	}
-	if m["id"] != "issue-1" {
-		t.Errorf("id = %v, want issue-1", m["id"])
-	}
-}
-
 func TestShipState_DeferredAdd_MissingID(t *testing.T) {
 	root := t.TempDir()
 	_, err := shipState(root, root, ShipStateIn{
@@ -5728,8 +5715,8 @@ func TestShipState_DeferredResolve_Success(t *testing.T) {
 	if m["ok"] != true {
 		t.Errorf("ok = %v, want true", m["ok"])
 	}
-	if m["id"] != "resolve-me" {
-		t.Errorf("id = %v, want resolve-me", m["id"])
+	if id, _ := m["id"].(string); !items.ValidID(id) || m["key"] != "resolve-me" || m["deletedFiles"] != 1 {
+		t.Errorf("output = %v, want the item id, the key resolve-me and one deleted file", m)
 	}
 
 	// Verify via list that the issue is no longer open.
@@ -6966,7 +6953,7 @@ func TestShipStateHealingRecord_FixedNoFixProgress(t *testing.T) {
 // with a fixProgress value that is not a list still writes the fixed record:
 // the damaged value stays as it is, and the summary, next and warnings carry
 // a warning that names the state file. With a deferredId the call also
-// resolves the deferred.json row and sets fixedInRun.
+// deletes the item files and sets fixedInRun.
 func TestShipStateHealingRecord_FixedDamagedFixProgress(t *testing.T) {
 	for name, damaged := range map[string]any{"string": "oops", "null": nil, "object": map[string]any{}} {
 		for _, withID := range []bool{false, true} {
@@ -7014,8 +7001,8 @@ func TestShipStateHealingRecord_FixedDamagedFixProgress(t *testing.T) {
 				if !withID {
 					return
 				}
-				if rows := storedDeferred(t, dir); len(rows) != 1 || rows[0].Status != history.StatusResolved {
-					t.Errorf("deferred.json rows = %+v, want the row resolved", rows)
+				if files := itemFileNames(t, dir); len(files) != 0 {
+					t.Errorf("item files = %v, want none after the fix", files)
 				}
 				if entry := deferredStateEntry(t, path, 0); entry["fixedInRun"] != true {
 					t.Errorf("deferredFindings[0] = %v, want fixedInRun true", entry)
@@ -7873,7 +7860,7 @@ func TestShipStateHealingRecord_TextsMatchLimits(t *testing.T) {
 		// deferred_list are pinned to their constants here.
 		fmt.Sprintf("text (decide: plain text, 1 to %d characters after trimming)", shipDecideTextMax),
 		fmt.Sprintf("seconds (wait only: a whole number from %d to %d)", shipWaitMinSeconds, shipWaitMaxSeconds),
-		fmt.Sprintf("ids (deferred_list only: a JSON array of 1 to %d non-empty strings.", deferredListMaxIDs),
+		fmt.Sprintf("ids (deferred_list only: a JSON array of 1 to %d non-empty strings, each an item id or a key.", deferredListMaxIDs),
 		"Every other action refuses detail.seconds and detail.ids with a DomainError that names the action sent and the action that takes the key",
 	}
 	for _, w := range wants {
@@ -7915,10 +7902,10 @@ func TestShipStateHealingRecord_TextsMatchLimits(t *testing.T) {
 		fmt.Sprintf("detail.seconds (a whole number from %d to %d)", shipWaitMinSeconds, shipWaitMaxSeconds),
 		"Returns step, waitingUntil (RFC 3339 UTC: now plus detail.seconds), narration and next",
 		"(wait also changes the state, but returns its own shape: see wait)",
-		fmt.Sprintf("detail.ids (an array of 1 to %d non-empty string ids)", deferredListMaxIDs),
-		"Returns {issues, openCount, next}; openCount always counts every open item of the file",
-		fmt.Sprintf("cut to %d characters or fewer; an empty description gives \"Deferred follow-up <id>\", not cut", history.DeferredTitleMaxRunes),
-		"Returns {openCount, groups, display, next}: next is always set",
+		fmt.Sprintf("detail.ids (an array of 1 to %d non-empty strings, each an item id or a key)", deferredListMaxIDs),
+		"Returns {issues, openCount, warnings, next}",
+		fmt.Sprintf("cut to %d characters or fewer)", history.DeferredTitleMaxRunes),
+		"Returns {openCount, groups, display, warnings, next}: next is always set",
 		"detail.seconds (wait), detail.ids (deferred_list); any other action refuses them with a DomainError",
 		fmt.Sprintf("they are equal, or one has at least %d runes and is a prefix of the other", hardenTriggerMinPrefixLen),
 		fmt.Sprintf("the trigger has at least %d runes and is a prefix of it", hardenTriggerMinPrefixLen),
@@ -8212,7 +8199,6 @@ func TestShipStateHealingRecord_SchemaAcceptsWrittenRecords(t *testing.T) {
 func TestShipStateHealingRecord_ReadReportsLedger(t *testing.T) {
 	branch := "feat/heal-read"
 	dir, _ := deferFixture(t, branch)
-	useMemHistory(t)
 
 	read := func() ShipReportData {
 		t.Helper()
@@ -9554,36 +9540,11 @@ func TestShipStateSchema_LinkedPlan(t *testing.T) {
 // defer deferredId and healing_record fixed with deferredId
 // ---------------------------------------------------------------------------
 
-// TestShipStateDefer_RunEntryCarriesStoredDeferredID pins that the run entry
-// names the deferred.json row that holds its text: the new row for an add,
-// and the first row for a needs-direction defer that merged into it.
-func TestShipStateDefer_RunEntryCarriesStoredDeferredID(t *testing.T) {
-	branch := "feat/defer-id"
-	dir, path := deferFixture(t, branch)
-	now := time.Date(2026, 10, 12, 3, 0, 0, 0, time.UTC)
-
-	deferOnce(t, dir, branch, "a.go", "choose A or B", history.ReasonNeedsDirection, now)
-	deferOnce(t, dir, branch, "a.go", "also choose C or D", history.ReasonNeedsDirection, now)
-
-	rows := storedDeferred(t, dir)
-	if len(rows) != 1 {
-		t.Fatalf("deferred.json rows = %+v, want 1", rows)
-	}
-	const wantID = "review-deferred-2026-10-12T03:00:00Z-1"
-	if rows[0].ID != wantID {
-		t.Fatalf("row id = %q, want %q (the id counts the entry being added)", rows[0].ID, wantID)
-	}
-	for i := 0; i < 2; i++ {
-		if got := deferredStateEntry(t, path, i)["deferredId"]; got != wantID {
-			t.Errorf("deferredFindings[%d].deferredId = %v, want %q", i, got, wantID)
-		}
-	}
-}
-
 // TestShipStateDefer_StateWriteFailsAfterDeferredWrite pins the failure of
-// the state write that follows a good deferred.json write: the call fails
-// with an InfraError that names the written row, deferred.json keeps that
-// row, and the state file is unchanged.
+// the state write that follows a good item write: the call fails with an
+// InfraError that names the item, the item file stays, and the state file is
+// unchanged. After a write of a new item the recovery closes it before a retry.
+// When the text is in an older item, the recovery keeps that item.
 func TestShipStateDefer_StateWriteFailsAfterDeferredWrite(t *testing.T) {
 	shipErrSkipAsRoot(t)
 	branch := "feat/defer-state-fail"
@@ -9595,46 +9556,44 @@ func TestShipStateDefer_StateWriteFailsAfterDeferredWrite(t *testing.T) {
 		"branch": branch, "severity": "low", "file": "a.go", "title": "nit",
 	}}, fixedNow(time.Date(2026, 10, 12, 3, 0, 0, 0, time.UTC)))
 	text, _ := requireShipErr(t, err, shipErrInfra)
-	const id = "review-deferred-2026-10-12T03:00:00Z-1"
+	rows := storedDeferred(t, dir)
+	if len(rows) != 1 || rows[0].Description != "nit" {
+		t.Fatalf("rows = %+v, want the one open item", rows)
+	}
+	id := rows[0].ID
 	for _, want := range []string{
 		"retry ship_state defer.",
-		"Deferred item " + id + " is written. If you retry, run deferred_resolve on it first: a retry in a later second adds a second row. Retry without it only when you accept the second row.",
+		"Deferred item " + id + " is written. If you retry, call ship_state with action deferred_resolve and detail.id " + id + " first: a retry adds a second item. Retry without it only when you accept the second item.",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("error text = %q, want it to contain %q", text, want)
 		}
 	}
-	if rows := storedDeferred(t, dir); len(rows) != 1 || rows[0].ID != id || rows[0].Status != history.StatusOpen {
-		t.Errorf("deferred.json rows = %+v, want the one open row %s", rows, id)
+
+	// Two calls with one needs-direction text: the second finds it in the first item.
+	needsDirection := func() string {
+		_, err := shipState(dir, dir, ShipStateIn{Action: "defer", Detail: map[string]any{
+			"branch": branch, "severity": "low", "file": "b.go", "title": "A or B", "reason": history.ReasonNeedsDirection,
+		}}, fixedNow(time.Date(2026, 10, 12, 3, 1, 0, 0, time.UTC)))
+		text, _ := requireShipErr(t, err, shipErrInfra)
+		return text
+	}
+	needsDirection()
+	files := itemFileNames(t, dir)
+	want := "Deferred item " + storedDeferred(t, dir)[1].ID + " holds the text. Do not close it before the retry: a retry adds no second file."
+	if text := needsDirection(); !strings.Contains(text, want) {
+		t.Errorf("error text = %q, want it to contain %q", text, want)
+	}
+	if got := itemFileNames(t, dir); len(got) != 2 || !slices.Equal(got, files) {
+		t.Errorf("item files = %v, want no new file: %v", got, files)
 	}
 	if after := shipErrReadFile(t, path); !bytes.Equal(after, before) {
 		t.Error("ship state changed by a failed state write")
 	}
 }
 
-// TestShipStateDefer_BothWritesFail pins that a failed state write after a
-// failed deferred.json write does not claim a written row: no row exists.
-func TestShipStateDefer_BothWritesFail(t *testing.T) {
-	shipErrSkipAsRoot(t)
-	branch := "feat/defer-both-fail"
-	dir, path := deferFixture(t, branch)
-	useFailingHistory(t)
-	shipErrChmod(t, filepath.Dir(path), 0o555)
-
-	_, err := shipState(dir, dir, ShipStateIn{Action: "defer", Detail: map[string]any{
-		"branch": branch, "severity": "low", "file": "a.go", "title": "nit",
-	}}, fixedNow(time.Now()))
-	text, _ := requireShipErr(t, err, shipErrInfra)
-	if !strings.Contains(text, "retry ship_state defer.") {
-		t.Errorf("error text = %q, want the state-write recovery", text)
-	}
-	if strings.Contains(text, "is written") {
-		t.Errorf("error text = %q, must not name a written row when the deferred.json write failed", text)
-	}
-}
-
 // deferredFixedFixture runs a ship state on branch with one deferred finding
-// (title "unchecked error" in a.go) written by defer through the real file
+// (title "unchecked error" in a.go) written by defer through the real item
 // store. It returns the repo dir, the state path and the deferredId of the
 // run entry.
 func deferredFixedFixture(t *testing.T, branch string) (dir, path, id string) {
@@ -9675,7 +9634,7 @@ func healingFixedOut(t *testing.T, dir, branch string, deferredID any, overrides
 }
 
 // TestShipStateHealingRecord_FixedDeferredIDResolvesRow pins the main path:
-// the deferred.json row is resolved, the run entry gets fixedInRun:true, the
+// the item files are deleted, the run entry gets fixedInRun:true, the
 // fixed record stores the deferredId, and the response echoes it with the
 // resolved next.
 func TestShipStateHealingRecord_FixedDeferredIDResolvesRow(t *testing.T) {
@@ -9690,8 +9649,8 @@ func TestShipStateHealingRecord_FixedDeferredIDResolvesRow(t *testing.T) {
 		t.Errorf("record = %v, want deferredId %q", out.Record, id)
 	}
 	wantFixNext(t, out, "deferred item "+id+" resolved. Continue the fix pass.")
-	if rows := storedDeferred(t, dir); len(rows) != 1 || rows[0].Status != history.StatusResolved {
-		t.Errorf("deferred.json rows = %+v, want the row resolved", rows)
+	if files := itemFileNames(t, dir); len(files) != 0 {
+		t.Errorf("item files = %v, want none after the fix", files)
 	}
 	if got := deferredStateEntry(t, path, 0)["fixedInRun"]; got != true {
 		t.Errorf("deferredFindings[0].fixedInRun = %v, want true", got)
@@ -9705,27 +9664,21 @@ func TestShipStateHealingRecord_FixedDeferredIDResolvesRow(t *testing.T) {
 	}
 }
 
-// TestShipStateHealingRecord_FixedDeferredIDAlreadyResolved pins that a row
-// resolved before the call is left as it is: deferred.json is byte-equal,
-// the flag is still set, and next says the row was already resolved. A
-// repeat of the same call then changes nothing.
+// TestShipStateHealingRecord_FixedDeferredIDAlreadyResolved pins that an item
+// with no file counts as resolved: the flag is still set, and next says the
+// item was already resolved. A repeat of the same call then changes nothing.
 func TestShipStateHealingRecord_FixedDeferredIDAlreadyResolved(t *testing.T) {
 	branch := "feat/heal-deferred-resolved"
 	dir, path, id := deferredFixedFixture(t, branch)
-	if _, err := shipState(dir, dir, ShipStateIn{Action: "deferred_resolve", Detail: map[string]any{"id": id}}, shipErrNow); err != nil {
+	if _, err := deferredResolve(dir, id); err != nil {
 		t.Fatalf("deferred_resolve: %v", err)
 	}
-	storePath := filepath.Join(historyDir(dir), "deferred.json")
-	before := shipErrReadFile(t, storePath)
 
 	out := healingFixedOut(t, dir, branch, id, nil)
 	if !out.Written || !out.FixedInRun {
 		t.Errorf("written=%v fixedInRun=%v, want true/true", out.Written, out.FixedInRun)
 	}
 	wantFixNext(t, out, "deferred item "+id+" was already resolved. Continue the fix pass.")
-	if after := shipErrReadFile(t, storePath); !bytes.Equal(after, before) {
-		t.Error("deferred.json changed although the row was already resolved")
-	}
 	if got := deferredStateEntry(t, path, 0)["fixedInRun"]; got != true {
 		t.Errorf("deferredFindings[0].fixedInRun = %v, want true", got)
 	}
@@ -9780,8 +9733,8 @@ func TestShipStateHealingRecord_FixedWithoutDeferredIDNext(t *testing.T) {
 	if _, has := deferredStateEntry(t, path, 0)["fixedInRun"]; has {
 		t.Error("fixedInRun set although no call named the deferredId")
 	}
-	if rows := storedDeferred(t, dir); rows[0].Status != history.StatusOpen {
-		t.Errorf("row status = %q, want open", rows[0].Status)
+	if rows := storedDeferred(t, dir); len(rows) != 1 {
+		t.Errorf("rows = %+v, want the one open item", rows)
 	}
 }
 
@@ -9792,7 +9745,7 @@ func TestShipStateHealingRecord_FixedDeferredIDNotAString(t *testing.T) {
 	branch := "feat/heal-deferred-type"
 	dir, path, _ := deferredFixedFixture(t, branch)
 	stateBefore := shipErrReadFile(t, path)
-	storeBefore := shipErrReadFile(t, filepath.Join(historyDir(dir), "deferred.json"))
+	itemsBefore := itemFileContents(t, dir)
 
 	for _, v := range []any{float64(7), true, []any{"x"}} {
 		_, err := healingFixedWithID(dir, branch, v, nil)
@@ -9809,8 +9762,8 @@ func TestShipStateHealingRecord_FixedDeferredIDNotAString(t *testing.T) {
 	if after := shipErrReadFile(t, path); !bytes.Equal(after, stateBefore) {
 		t.Error("ship state changed by a rejected call")
 	}
-	if after := shipErrReadFile(t, filepath.Join(historyDir(dir), "deferred.json")); !bytes.Equal(after, storeBefore) {
-		t.Error("deferred.json changed by a rejected call")
+	if after := itemFileContents(t, dir); !reflect.DeepEqual(after, itemsBefore) {
+		t.Error("item files changed by a rejected call")
 	}
 
 	noRun := t.TempDir()
@@ -9862,7 +9815,7 @@ func TestShipStateHealingRecord_SchemaAcceptsDeferFixFlow(t *testing.T) {
 
 // TestShipStateHealingRecord_FixedDeferredIDNoLiveRun pins that a fixed record
 // with a deferredId on a run that already completed returns the no-live-run
-// narration, writes nothing, and leaves the deferred.json row open. Its next
+// narration, writes nothing, and leaves the item open. Its next
 // names the row and says it stays open, so the caller does not count it as
 // resolved.
 func TestShipStateHealingRecord_FixedDeferredIDNoLiveRun(t *testing.T) {
@@ -9877,7 +9830,7 @@ func TestShipStateHealingRecord_FixedDeferredIDNoLiveRun(t *testing.T) {
 	if err := os.WriteFile(path, raw, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	storeBefore := shipErrReadFile(t, filepath.Join(historyDir(dir), "deferred.json"))
+	itemsBefore := itemFileContents(t, dir)
 
 	out := healingFixedOut(t, dir, branch, id, nil)
 	if out.Written || !strings.HasSuffix(out.Summary, healingNarrNoLiveRun) || out.FixedInRun || out.DeferredID != "" {
@@ -9891,8 +9844,8 @@ func TestShipStateHealingRecord_FixedDeferredIDNoLiveRun(t *testing.T) {
 	if after := shipErrReadFile(t, path); !bytes.Equal(after, raw) {
 		t.Error("ship state of a completed run changed")
 	}
-	if after := shipErrReadFile(t, filepath.Join(historyDir(dir), "deferred.json")); !bytes.Equal(after, storeBefore) {
-		t.Error("deferred.json changed without a live run")
+	if after := itemFileContents(t, dir); !reflect.DeepEqual(after, itemsBefore) {
+		t.Error("item files changed without a live run")
 	}
 }
 
@@ -9915,24 +9868,23 @@ func TestShipStateHealingRecord_FixedDeferredIDNoStateFile(t *testing.T) {
 	}
 }
 
-// TestShipStateHealingRecord_FixedDeferredIDUnknown pins the unknown
-// deferredId error in both of its forms: an id that no deferredFindings entry
-// carries, and an id that the entry carries but deferred.json does not hold.
-// Each is a DomainError whose suggestion offers the recovery that works for
-// that form (omit detail.deferredId), and each changes neither store.
+// TestShipStateHealingRecord_FixedDeferredIDUnknown pins the two forms of an
+// unknown deferredId. An id that no deferredFindings entry carries is a
+// DomainError and changes nothing. An id that an entry carries and that names no
+// item file counts as resolved.
 func TestShipStateHealingRecord_FixedDeferredIDUnknown(t *testing.T) {
 	t.Run("not in deferredFindings", func(t *testing.T) {
 		branch := "feat/heal-deferred-unknown"
 		dir, path, _ := deferredFixedFixture(t, branch)
 		stateBefore := shipErrReadFile(t, path)
-		storeBefore := shipErrReadFile(t, filepath.Join(historyDir(dir), "deferred.json"))
+		itemsBefore := itemFileContents(t, dir)
 
 		_, err := healingFixedWithID(dir, branch, "review-deferred-ghost-9", nil)
 		text, _ := requireShipErr(t, err, shipErrDomain)
 		for _, want := range []string{
 			"is not in deferredFindings",
 			"Pass a deferredId from ship_state read deferredFindings",
-			"omit detail.deferredId to record the fix without resolving a deferred row",
+			"omit detail.deferredId to record the fix without resolving a deferred item",
 		} {
 			if !strings.Contains(text, want) {
 				t.Errorf("error text = %q, want %q", text, want)
@@ -9941,92 +9893,98 @@ func TestShipStateHealingRecord_FixedDeferredIDUnknown(t *testing.T) {
 		if after := shipErrReadFile(t, path); !bytes.Equal(after, stateBefore) {
 			t.Error("ship state changed by a rejected call")
 		}
-		if after := shipErrReadFile(t, filepath.Join(historyDir(dir), "deferred.json")); !bytes.Equal(after, storeBefore) {
-			t.Error("deferred.json changed by a rejected call")
+		if after := itemFileContents(t, dir); !reflect.DeepEqual(after, itemsBefore) {
+			t.Error("item files changed by a rejected call")
 		}
 	})
-	t.Run("not in deferred.json", func(t *testing.T) {
-		branch := "feat/heal-deferred-missing-row"
-		dir, path, id := deferredFixedFixture(t, branch)
-		storePath := filepath.Join(historyDir(dir), "deferred.json")
-		writeFile(t, storePath, "[]\n")
-		stateBefore := shipErrReadFile(t, path)
-
-		_, err := healingFixedWithID(dir, branch, id, nil)
-		text, _ := requireShipErr(t, err, shipErrDomain)
-		for _, want := range []string{
-			"is not in " + storePath,
-			"Omit detail.deferredId to record the fix without resolving the row",
-			"run ship_state deferred_list to check the row ids",
-		} {
-			if !strings.Contains(text, want) {
-				t.Errorf("error text = %q, want %q", text, want)
+	t.Run("no item file", func(t *testing.T) {
+		// An id that the run entry carries and that names no file: an item that
+		// is closed, and a key-form id that an older plugin version stored.
+		for _, oldID := range []string{"", "review-deferred-2026-10-12T03:00:00Z-1"} {
+			branch := "feat/heal-deferred-missing-row"
+			dir, path, id := deferredFixedFixture(t, branch)
+			if oldID != "" {
+				data := readStateData(t, path)
+				data["deferredFindings"].([]any)[0].(map[string]any)["deferredId"] = oldID
+				writeStateData(t, path, data)
+				id = oldID
 			}
-		}
-		if after := shipErrReadFile(t, path); !bytes.Equal(after, stateBefore) {
-			t.Error("ship state changed by a rejected call")
-		}
-		if after := shipErrReadFile(t, storePath); string(after) != "[]\n" {
-			t.Errorf("deferred.json = %q, want it unchanged", after)
+			if err := os.RemoveAll(items.Dir(dir)); err != nil {
+				t.Fatal(err)
+			}
+
+			out := healingFixedOut(t, dir, branch, id, nil)
+			wantFixNext(t, out, "deferred item "+id+" was already resolved. Continue the fix pass.")
+			if got := deferredStateEntry(t, path, 0)["fixedInRun"]; !out.Written || len(out.Warnings) != 0 || got != true {
+				t.Errorf("out = %+v, fixedInRun = %v, want a written record, no warning and the flag", out, got)
+			}
 		}
 	})
 }
 
-// healingStoreRetryText is the sentence that every healing_record error from
-// a deferred.json failure ends with: it names the call that retries.
-const healingStoreRetryText = "Retry by calling ship_state healing_record again with the same detail."
+// TestShipStateHealingRecord_FixedDeferredIDBothWritesFail pins a fixed record
+// whose item delete and ship state write both fail: the error names both, the
+// item files and the state stay, and the retry after the repair closes the item.
+func TestShipStateHealingRecord_FixedDeferredIDBothWritesFail(t *testing.T) {
+	shipErrSkipAsRoot(t)
+	branch := "feat/heal-deferred-both-fail"
+	dir, path, id := deferredFixedFixture(t, branch)
+	stateBefore, itemsBefore := shipErrReadFile(t, path), itemFileContents(t, dir)
+	shipErrChmod(t, items.Dir(dir), 0o555)
+	shipErrChmod(t, filepath.Dir(path), 0o555)
 
-// TestShipStateHealingRecord_FixedDeferredIDStoreFailures pins the errors of
-// a fixed record with a deferredId when deferred.json cannot be used: a read
-// failure, a file that does not parse, a file over 8 MiB, and a failed write.
-// Each gives its error type and recovery, and neither store changes.
+	_, err := healingFixedWithID(dir, branch, id, nil)
+	text, _ := requireShipErr(t, err, shipErrInfra)
+	for _, want := range []string{
+		"write ship state to " + path,
+		"then retry ship_state healing_record. Deferred item " + id + " is still open: ",
+		"the file cannot be removed",
+		"The retry tries the delete again and sets fixedInRun.",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("error text = %q, want it to contain %q", text, want)
+		}
+	}
+	if !bytes.Equal(stateBefore, shipErrReadFile(t, path)) || !reflect.DeepEqual(itemsBefore, itemFileContents(t, dir)) {
+		t.Error("the ship state or the item files changed although both writes failed")
+	}
+
+	for _, d := range []string{items.Dir(dir), filepath.Dir(path)} {
+		if err := os.Chmod(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := healingFixedOut(t, dir, branch, id, nil)
+	wantFixNext(t, out, "deferred item "+id+" resolved. Continue the fix pass.")
+	if files := itemFileNames(t, dir); len(files) != 0 {
+		t.Errorf("item files after the retry = %v, want none", files)
+	}
+	if got := deferredStateEntry(t, path, 0)["fixedInRun"]; got != true {
+		t.Errorf("fixedInRun after the retry = %v, want true", got)
+	}
+}
+
+// TestShipStateHealingRecord_FixedDeferredIDStoreFailures pins a fixed record
+// with a deferredId when the item files cannot be deleted: the call succeeds,
+// the fix is recorded and flagged, a warning names the cause, and next names the
+// deferred_resolve call. The item files stay.
 func TestShipStateHealingRecord_FixedDeferredIDStoreFailures(t *testing.T) {
 	tests := []struct {
 		name       string
-		setup      func(t *testing.T, root string)
-		wantKind   shipErrKind
-		wantSugg   string
+		setup      func(t *testing.T, dir, id string)
+		wantCause  string
 		skipAsRoot bool
 	}{
-		{
-			name: "read fails",
-			setup: func(t *testing.T, root string) {
-				store := filepath.Join(historyDir(root), "deferred.json")
-				if err := os.Remove(store); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Mkdir(store, 0o755); err != nil {
-					t.Fatal(err)
-				}
-			},
-			wantKind: shipErrInfra,
-			wantSugg: dashboardDeleteDeferredReadSuggestion,
-		},
-		{
-			name: "parse fails",
-			setup: func(t *testing.T, root string) {
-				writeFile(t, filepath.Join(historyDir(root), "deferred.json"), "{garbage")
-			},
-			wantKind: shipErrData,
-			wantSugg: dashboardDeleteDeferredParseSuggestion,
-		},
-		{
-			name: "file over 8 MiB",
-			setup: func(t *testing.T, root string) {
-				big := bytes.Repeat([]byte(" "), history.DeferredFileMax+1)
-				copy(big, "[]")
-				writeFile(t, filepath.Join(historyDir(root), "deferred.json"), string(big))
-			},
-			wantKind: shipErrData,
-			wantSugg: dashboardDeleteDeferredLargeSuggestion,
-		},
-		{
-			name:       "write fails",
-			setup:      func(t *testing.T, root string) { shipErrChmod(t, historyDir(root), 0o555) },
-			wantKind:   shipErrInfra,
-			wantSugg:   dashboardDeleteDeferredWriteSuggestion,
-			skipAsRoot: true,
-		},
+		{"directory cannot be read", func(t *testing.T, dir, _ string) {
+			if err := os.RemoveAll(items.Dir(dir)); err != nil {
+				t.Fatal(err)
+			}
+			blockItemDir(t, dir)
+		}, "items: read failed", false},
+		{"bad header", func(t *testing.T, dir, id string) {
+			writeFile(t, filepath.Join(items.Dir(dir), id+".md"), "no header\n")
+		}, "the file has no header", false},
+		{"delete fails", func(t *testing.T, dir, _ string) { shipErrChmod(t, items.Dir(dir), 0o555) }, "the file cannot be removed", true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -10035,35 +9993,30 @@ func TestShipStateHealingRecord_FixedDeferredIDStoreFailures(t *testing.T) {
 			}
 			branch := "feat/heal-deferred-store"
 			dir, path, id := deferredFixedFixture(t, branch)
-			tt.setup(t, dir)
-			storePath := filepath.Join(historyDir(dir), "deferred.json")
-			storeBefore, storeErr := os.ReadFile(storePath)
-			stateBefore := shipErrReadFile(t, path)
+			tt.setup(t, dir, id)
 
-			_, err := healingFixedWithID(dir, branch, id, nil)
-			text, cause := requireShipErr(t, err, tt.wantKind)
-			for _, want := range []string{tt.wantSugg, healingStoreRetryText} {
-				if !strings.Contains(text, want) {
-					t.Errorf("error text = %q, want it to contain %q", text, want)
-				}
+			out := healingFixedOut(t, dir, branch, id, nil)
+			if !out.Written || !out.FixedInRun || out.DeferredID != id {
+				t.Errorf("out = %+v, want a written record with fixedInRun and deferredId %s", out, id)
 			}
-			if cause == nil {
-				t.Error("error has no Cause")
+			wantFixNext(t, out, "Call ship_state with action deferred_resolve and detail.id "+id+". Continue the fix pass.")
+			if len(out.Warnings) != 1 || !strings.HasPrefix(out.Warnings[0], "Deferred item "+id+" is still open: ") || !strings.Contains(out.Warnings[0], tt.wantCause) {
+				t.Errorf("warnings = %q, want one that names %s and %q", out.Warnings, id, tt.wantCause)
 			}
-			if after, afterErr := os.ReadFile(storePath); !bytes.Equal(after, storeBefore) || (storeErr == nil) != (afterErr == nil) {
-				t.Error("deferred.json changed by a failed call")
+			if got := deferredStateEntry(t, path, 0)["fixedInRun"]; got != true {
+				t.Errorf("deferredFindings[0].fixedInRun = %v, want true", got)
 			}
-			if after := shipErrReadFile(t, path); !bytes.Equal(after, stateBefore) {
-				t.Error("ship state changed by a failed call")
+			if _, err := os.Lstat(items.Dir(dir)); err != nil {
+				t.Errorf("item path after the call: %v, want it to stay", err)
 			}
 		})
 	}
 }
 
 // TestShipStateHealingRecord_FixedDeferredIDStateWriteFails pins the failure
-// of the state write that follows the resolve of the row: the row stays
-// resolved, the flag is not set, and a retry finds the row resolved and sets
-// the flag.
+// of the state write that follows the delete of the item files: the item stays
+// closed, the flag is not set, and a retry finds the item resolved and sets the
+// flag.
 func TestShipStateHealingRecord_FixedDeferredIDStateWriteFails(t *testing.T) {
 	shipErrSkipAsRoot(t)
 	branch := "feat/heal-deferred-state-fail"
@@ -10077,11 +10030,11 @@ func TestShipStateHealingRecord_FixedDeferredIDStateWriteFails(t *testing.T) {
 	if !strings.Contains(text, "retry ship_state healing_record.") {
 		t.Errorf("error text = %q, want the state-write recovery", text)
 	}
-	if want := "Deferred item " + id + " is already resolved in deferred.json"; !strings.Contains(text, want) {
-		t.Errorf("error text = %q, want it to name the resolved row: %q", text, want)
+	if want := "The item files of deferred item " + id + " are deleted already"; !strings.Contains(text, want) {
+		t.Errorf("error text = %q, want it to name the closed item: %q", text, want)
 	}
-	if rows := storedDeferred(t, dir); len(rows) != 1 || rows[0].Status != history.StatusResolved {
-		t.Errorf("deferred.json rows = %+v, want the row resolved", rows)
+	if files := itemFileNames(t, dir); len(files) != 0 {
+		t.Errorf("item files = %v, want none", files)
 	}
 	if after := shipErrReadFile(t, path); !bytes.Equal(after, stateBefore) {
 		t.Error("ship state changed by a failed state write")
@@ -10100,20 +10053,22 @@ func TestShipStateHealingRecord_FixedDeferredIDStateWriteFails(t *testing.T) {
 	}
 }
 
-// TestHealingResolveDeferred_SetsEveryEntryWithTheID pins that every run
-// entry with the deferredId gets the flag (two defers merged into one row),
-// entries with another id or of another type are left as they are, and a
-// second call reports no flag change.
-func TestHealingResolveDeferred_SetsEveryEntryWithTheID(t *testing.T) {
-	mem := useMemHistory(t)
-	mem.Deferred = []history.DeferredIssue{{ID: "d1", Status: history.StatusOpen}}
-	other := map[string]any{"deferredId": "d2"}
-	a, b := map[string]any{"deferredId": "d1"}, map[string]any{"deferredId": "d1"}
+// TestHealingCloseDeferred_SetsEveryEntryWithTheID pins that every run
+// entry with the deferredId gets the flag (two defers in one group), entries
+// with another id or of another type are left as they are, and a second call
+// reports no flag change.
+func TestHealingCloseDeferred_SetsEveryEntryWithTheID(t *testing.T) {
+	const d1, d2 = "20260101T000000Z-aaaaaa", "20260101T000000Z-bbbbbb"
+	root := t.TempDir()
+	writeItemFile(t, root, d1, "deferred", "k1", "x")
+	writeItemFile(t, root, d2, "deferred", "k2", "x")
+	other := map[string]any{"deferredId": d2}
+	a, b := map[string]any{"deferredId": d1}, map[string]any{"deferredId": d1}
 	st := &state.State{Path: "ship.json", Data: map[string]any{"deferredFindings": []any{a, "not an object", other, b}}}
 
-	already, changed, err := healingResolveDeferred(t.TempDir(), st, "d1")
-	if err != nil || already || !changed {
-		t.Fatalf("first call = %v, %v, %v, want false, true, nil", already, changed, err)
+	got, err := healingCloseDeferred(root, st, d1)
+	if want := (healingDeferredResult{FlagChanged: true}); err != nil || got != want {
+		t.Fatalf("first call = %+v, %v, want %+v", got, err, want)
 	}
 	if a["fixedInRun"] != true || b["fixedInRun"] != true {
 		t.Errorf("entries = %v / %v, want both fixedInRun:true", a, b)
@@ -10121,21 +10076,22 @@ func TestHealingResolveDeferred_SetsEveryEntryWithTheID(t *testing.T) {
 	if _, has := other["fixedInRun"]; has {
 		t.Errorf("entry with another id = %v, want it unchanged", other)
 	}
-	if mem.Deferred[0].Status != history.StatusResolved {
-		t.Errorf("row status = %q, want resolved", mem.Deferred[0].Status)
+	if files := itemFileNames(t, root); !slices.Equal(files, []string{d2 + ".md"}) {
+		t.Errorf("item files = %v, want only %s.md", files, d2)
 	}
-	already, changed, err = healingResolveDeferred(t.TempDir(), st, "d1")
-	if err != nil || !already || changed {
-		t.Errorf("second call = %v, %v, %v, want true, false, nil", already, changed, err)
+	got, err = healingCloseDeferred(root, st, d1)
+	if want := (healingDeferredResult{AlreadyResolved: true}); err != nil || got != want {
+		t.Errorf("second call = %+v, %v, want %+v", got, err, want)
 	}
 }
 
-// TestHealingResolveDeferred_DeferredFindingsNotAList pins how a damaged
+// TestHealingCloseDeferred_DeferredFindingsNotAList pins how a damaged
 // deferredFindings key is told from a missing one: a key that exists and is
 // not a list (a string, an object, a number) is a DataError that names the
 // state path and the recovery, and a key that is absent or null is the
-// unknown-id DomainError. The deferred.json row stays open in every case.
-func TestHealingResolveDeferred_DeferredFindingsNotAList(t *testing.T) {
+// unknown-id DomainError. The item file stays in every case.
+func TestHealingCloseDeferred_DeferredFindingsNotAList(t *testing.T) {
+	const d1 = "20260101T000000Z-aaaaaa"
 	tests := []struct {
 		name     string
 		data     map[string]any
@@ -10143,27 +10099,27 @@ func TestHealingResolveDeferred_DeferredFindingsNotAList(t *testing.T) {
 		wantText string
 	}{
 		{"string", map[string]any{"deferredFindings": "oops"}, shipErrData, "data.deferredFindings in ship.json is not a list"},
-		{"object", map[string]any{"deferredFindings": map[string]any{"deferredId": "d1"}}, shipErrData, "data.deferredFindings in ship.json is not a list"},
+		{"object", map[string]any{"deferredFindings": map[string]any{"deferredId": d1}}, shipErrData, "data.deferredFindings in ship.json is not a list"},
 		{"number", map[string]any{"deferredFindings": float64(3)}, shipErrData, "data.deferredFindings in ship.json is not a list"},
 		{"null", map[string]any{"deferredFindings": nil}, shipErrDomain, "is not in deferredFindings"},
 		{"absent", map[string]any{}, shipErrDomain, "is not in deferredFindings"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			mem := useMemHistory(t)
-			mem.Deferred = []history.DeferredIssue{{ID: "d1", Status: history.StatusOpen}}
+			root := t.TempDir()
+			writeItemFile(t, root, d1, "deferred", "k1", "x")
 			st := &state.State{Path: "ship.json", Data: tt.data}
 
-			_, _, err := healingResolveDeferred(t.TempDir(), st, "d1")
+			_, err := healingCloseDeferred(root, st, d1)
 			text, _ := requireShipErr(t, err, tt.wantKind)
 			if !strings.Contains(text, tt.wantText) {
 				t.Errorf("error text = %q, want it to contain %q", text, tt.wantText)
 			}
-			if tt.wantKind == shipErrData && !strings.Contains(text, "Call healing_record again without it, and resolve the row with ship_state deferred_resolve") {
+			if tt.wantKind == shipErrData && !strings.Contains(text, "Call healing_record again without it, and resolve the item with ship_state deferred_resolve") {
 				t.Errorf("error text = %q, want the recovery that omits detail.deferredId", text)
 			}
-			if mem.Deferred[0].Status != history.StatusOpen {
-				t.Errorf("row status = %q, want open", mem.Deferred[0].Status)
+			if files := itemFileNames(t, root); len(files) != 1 {
+				t.Errorf("item files = %v, want the one file", files)
 			}
 		})
 	}
@@ -10173,7 +10129,7 @@ func TestHealingResolveDeferred_DeferredFindingsNotAList(t *testing.T) {
 // deferredFindings key through the handler with the real file store: the
 // call fails with a DataError that names the state file, neither store
 // changes, and the recovery in the suggestion (the same record without
-// detail.deferredId) succeeds and leaves the deferred.json row open.
+// detail.deferredId) succeeds and leaves the item open.
 func TestShipStateHealingRecord_FixedDeferredIDDamagedFindings(t *testing.T) {
 	branch := "feat/heal-deferred-damaged"
 	dir, path, id := deferredFixedFixture(t, branch)
@@ -10186,8 +10142,7 @@ func TestShipStateHealingRecord_FixedDeferredIDDamagedFindings(t *testing.T) {
 	if err := os.WriteFile(path, raw, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	storePath := filepath.Join(historyDir(dir), "deferred.json")
-	storeBefore := shipErrReadFile(t, storePath)
+	itemsBefore := itemFileContents(t, dir)
 
 	_, err = healingFixedWithID(dir, branch, id, nil)
 	text, _ := requireShipErr(t, err, shipErrData)
@@ -10199,46 +10154,16 @@ func TestShipStateHealingRecord_FixedDeferredIDDamagedFindings(t *testing.T) {
 	if after := shipErrReadFile(t, path); !bytes.Equal(after, raw) {
 		t.Error("ship state changed by a rejected call")
 	}
-	if after := shipErrReadFile(t, storePath); !bytes.Equal(after, storeBefore) {
-		t.Error("deferred.json changed by a rejected call")
+	if after := itemFileContents(t, dir); !reflect.DeepEqual(after, itemsBefore) {
+		t.Error("item files changed by a rejected call")
 	}
 
 	healingCall(t, dir, branch, healingFixedDetail(nil))
 	if fixed, _ := healingData(t, path)["fixed"].([]any); len(fixed) != 1 {
 		t.Errorf("healing.fixed = %v, want the one record from the recovery call", fixed)
 	}
-	if rows := storedDeferred(t, dir); len(rows) != 1 || rows[0].Status != history.StatusOpen {
-		t.Errorf("deferred.json rows = %+v, want the one open row", rows)
-	}
-}
-
-// TestHealingDeferredStoreError pins the error type and recovery for each
-// class of store failure, also when the store wraps the error, and that each
-// keeps the cause.
-func TestHealingDeferredStoreError(t *testing.T) {
-	tests := []struct {
-		name     string
-		err      error
-		wantKind shipErrKind
-		wantSugg string
-	}{
-		{"too large", fmt.Errorf("%w (9000000 bytes)", history.ErrDeferredTooLarge), shipErrData, dashboardDeleteDeferredLargeSuggestion},
-		{"parse", fmt.Errorf("%w: %w", history.ErrDeferredParse, errors.New("bad json")), shipErrData, dashboardDeleteDeferredParseSuggestion},
-		{"write", fmt.Errorf("%w: %w", history.ErrDeferredWrite, errors.New("disk full")), shipErrInfra, dashboardDeleteDeferredWriteSuggestion},
-		{"read", errors.New("permission denied"), shipErrInfra, dashboardDeleteDeferredReadSuggestion},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			text, cause := requireShipErr(t, healingDeferredStoreError("/x/deferred.json", "d1", tt.err), tt.wantKind)
-			for _, want := range []string{tt.wantSugg, healingStoreRetryText, "This call changed nothing in deferred.json.", `"d1"`, "/x/deferred.json"} {
-				if !strings.Contains(text, want) {
-					t.Errorf("error text = %q, want it to contain %q", text, want)
-				}
-			}
-			if !errors.Is(cause, tt.err) {
-				t.Errorf("cause = %v, want %v", cause, tt.err)
-			}
-		})
+	if rows := storedDeferred(t, dir); len(rows) != 1 || rows[0].ID != id {
+		t.Errorf("rows = %+v, want the one open item", rows)
 	}
 }
 
@@ -10299,22 +10224,21 @@ func deferFixRows(t *testing.T, path string) []any {
 // TestShipState_Defer_SetsFixRow pins the row update of a defer call for a
 // queued and a fixing row: the row becomes deferred, updatedAt is the call
 // time, firstAt and the other fields stay, and deferredId is the id of the
-// deferred.json row. The summary and next end with the note that echoes the
+// item file. The summary and next end with the note that echoes the
 // write and the prior status. The state on disk validates against the schema.
 func TestShipState_Defer_SetsFixRow(t *testing.T) {
 	const stamp = "2026-10-13T10:05:00Z"
-	const wantID = "review-deferred-" + stamp + "-1"
 	at := time.Date(2026, 10, 13, 10, 5, 0, 0, time.UTC)
 	for _, status := range []string{"queued", "fixing"} {
 		t.Run(status, func(t *testing.T) {
 			branch := "feat/defer-row-set"
 			dir, path := deferFixture(t, branch)
-			useMemHistory(t)
 			seedFixProgress(t, path, []any{fixRowSeed(status, nil)})
 
 			n := deferFixRowCall(t, dir, branch, at, nil)
 			wantDeferNote(t, n, "Fix-progress row set to deferred (was "+status+").")
 
+			wantID := storedDeferred(t, dir)[0].ID
 			want := []any{fixRowSeed("deferred", map[string]any{"updatedAt": stamp, "deferredId": wantID})}
 			if rows := deferFixRows(t, path); !reflect.DeepEqual(rows, want) {
 				t.Errorf("fixProgress = %#v, want %#v", rows, want)
@@ -10336,14 +10260,13 @@ func TestShipState_Defer_TitleFallback(t *testing.T) {
 	const stamp = "2026-10-13T10:05:00Z"
 	branch := "feat/defer-row-title"
 	dir, path := deferFixture(t, branch)
-	useMemHistory(t)
 	seedFixProgress(t, path, []any{fixRowSeed("queued", map[string]any{"title": "reworded title"})})
 
 	n := deferFixRowCall(t, dir, branch, time.Date(2026, 10, 13, 10, 5, 0, 0, time.UTC), nil)
 	wantDeferNote(t, n, "Fix-progress row set to deferred (was queued).")
 
 	want := []any{fixRowSeed("deferred", map[string]any{
-		"title": "reworded title", "updatedAt": stamp, "deferredId": "review-deferred-" + stamp + "-1",
+		"title": "reworded title", "updatedAt": stamp, "deferredId": storedDeferred(t, dir)[0].ID,
 	})}
 	if rows := deferFixRows(t, path); !reflect.DeepEqual(rows, want) {
 		t.Errorf("fixProgress = %#v, want %#v", rows, want)
@@ -10353,7 +10276,7 @@ func TestShipState_Defer_TitleFallback(t *testing.T) {
 // TestShipState_Defer_KeepsFailed pins the three kept outcomes: a failed row
 // stays failed with its updatedAt and gets the deferredId; a deferred row that
 // a second defer call reaches gets the new deferredId; a failed row stays
-// as it is, with no note, when the deferred.json write failed and the entry
+// as it is, with no note, when the item write failed and the entry
 // has no deferredId.
 func TestShipState_Defer_KeepsFailed(t *testing.T) {
 	const old = "2026-10-10T10:00:00Z"
@@ -10362,13 +10285,12 @@ func TestShipState_Defer_KeepsFailed(t *testing.T) {
 	t.Run("failed row gets the id", func(t *testing.T) {
 		branch := "feat/defer-row-failed"
 		dir, path := deferFixture(t, branch)
-		useMemHistory(t)
 		seedFixProgress(t, path, []any{fixRowSeed("failed", nil)})
 
 		n := deferFixRowCall(t, dir, branch, at, nil)
 		wantDeferNote(t, n, "Fix-progress row kept failed and got the deferred id.")
 		want := []any{fixRowSeed("failed", map[string]any{
-			"updatedAt": old, "deferredId": "review-deferred-2026-10-13T10:05:00Z-1",
+			"updatedAt": old, "deferredId": storedDeferred(t, dir)[0].ID,
 		})}
 		if rows := deferFixRows(t, path); !reflect.DeepEqual(rows, want) {
 			t.Errorf("fixProgress = %#v, want %#v", rows, want)
@@ -10378,7 +10300,6 @@ func TestShipState_Defer_KeepsFailed(t *testing.T) {
 	t.Run("second defer on a deferred row", func(t *testing.T) {
 		branch := "feat/defer-row-twice"
 		dir, path := deferFixture(t, branch)
-		useMemHistory(t)
 		seedFixProgress(t, path, []any{fixRowSeed("queued", nil)})
 
 		deferFixRowCall(t, dir, branch, at, nil)
@@ -10386,17 +10307,17 @@ func TestShipState_Defer_KeepsFailed(t *testing.T) {
 		n := deferFixRowCall(t, dir, branch, later, nil)
 		wantDeferNote(t, n, "Fix-progress row kept deferred and got the deferred id.")
 		want := []any{fixRowSeed("deferred", map[string]any{
-			"updatedAt": "2026-10-13T10:05:00Z", "deferredId": "review-deferred-2026-10-13T10:06:00Z-2",
+			"updatedAt": "2026-10-13T10:05:00Z", "deferredId": storedDeferred(t, dir)[1].ID,
 		})}
 		if rows := deferFixRows(t, path); !reflect.DeepEqual(rows, want) {
 			t.Errorf("fixProgress = %#v, want %#v", rows, want)
 		}
 	})
 
-	t.Run("failed row, deferred.json write failed", func(t *testing.T) {
+	t.Run("failed row, item write failed", func(t *testing.T) {
 		branch := "feat/defer-row-failed-nostore"
 		dir, path := deferFixture(t, branch)
-		useFailingHistory(t)
+		blockItemDir(t, dir)
 		seedFixProgress(t, path, []any{fixRowSeed("failed", nil)})
 
 		n := deferFixRowCall(t, dir, branch, at, nil)
@@ -10416,12 +10337,11 @@ func TestShipState_Defer_FixedRowToDeferred(t *testing.T) {
 	const stamp = "2026-10-13T10:05:00Z"
 	branch := "feat/defer-row-fixed"
 	dir, path := deferFixture(t, branch)
-	useMemHistory(t)
 	seedFixProgress(t, path, []any{fixRowSeed("fixed", nil)})
 
 	n := deferFixRowCall(t, dir, branch, time.Date(2026, 10, 13, 10, 5, 0, 0, time.UTC), nil)
 	wantDeferNote(t, n, "Fix-progress row set to deferred (was fixed).")
-	want := []any{fixRowSeed("deferred", map[string]any{"updatedAt": stamp, "deferredId": "review-deferred-" + stamp + "-1"})}
+	want := []any{fixRowSeed("deferred", map[string]any{"updatedAt": stamp, "deferredId": storedDeferred(t, dir)[0].ID})}
 	if rows := deferFixRows(t, path); !reflect.DeepEqual(rows, want) {
 		t.Errorf("fixProgress = %#v, want %#v", rows, want)
 	}
@@ -10455,7 +10375,6 @@ func TestShipState_Defer_DamagedHealing(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			branch := "feat/defer-row-damaged"
 			dir, path := deferFixture(t, branch)
-			useMemHistory(t)
 			seedHealingValue(t, path, tc.healing)
 
 			n := deferFixRowCall(t, dir, branch, time.Date(2026, 10, 13, 10, 5, 0, 0, time.UTC), nil)
@@ -10475,8 +10394,6 @@ func TestShipState_Defer_DamagedHealing(t *testing.T) {
 // changes no row and returns the same summary and next as a defer call
 // without healing data.
 func TestShipState_Defer_NoRow(t *testing.T) {
-	const stamp = "2026-10-13T10:05:00Z"
-	const id = "review-deferred-" + stamp + "-1"
 	cases := []struct {
 		name string
 		seed func(t *testing.T, path string)
@@ -10503,7 +10420,6 @@ func TestShipState_Defer_NoRow(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			branch := "feat/defer-row-none"
 			dir, path := deferFixture(t, branch)
-			useMemHistory(t)
 			tc.seed(t, path)
 			beforeHealing, beforePresent := readStateData(t, path)["healing"]
 
@@ -10513,12 +10429,12 @@ func TestShipState_Defer_NoRow(t *testing.T) {
 				t.Errorf("data.healing = %#v (present %v), want %#v (present %v): the call must not create or change it",
 					afterHealing, afterPresent, beforeHealing, beforePresent)
 			}
-			wantSummary := "Deferred finding recorded: unchecked error (id " + id + "). Written to " +
-				history.NewFileWriter(historyDir(dir)).DeferredPath() + "."
+			id := storedDeferred(t, dir)[0].ID
+			wantSummary := "Deferred finding recorded: unchecked error (id " + id + "). Written to .sdlc-v2/items/" + id + ".md."
 			if n.Summary != wantSummary {
 				t.Errorf("summary = %q, want %q", n.Summary, wantSummary)
 			}
-			if want := deferredNext(id, false, false); n.Next == nil || n.Next.Instruction != want {
+			if want := "Item file written. Continue the step."; n.Next == nil || n.Next.Instruction != want {
 				t.Errorf("next = %+v, want instruction %q", n.Next, want)
 			}
 			if rows := deferFixRows(t, path); !reflect.DeepEqual(rows, tc.rows) {
@@ -10551,22 +10467,22 @@ func TestShipStateHealingRecord_FixProgressKeepsDeferredID(t *testing.T) {
 	}
 }
 
-// TestShipState_Defer_PersistFailureKeepsRow pins that a failed deferred.json
+// TestShipState_Defer_PersistFailureKeepsRow pins that a failed item
 // write leaves the fix row as it is, with no row note: the caller's
 // deferred_add fallback and its own fix-progress call decide the row. The
-// summary still carries the deferred.json write failure.
+// warnings still carries the item write failure.
 func TestShipState_Defer_PersistFailureKeepsRow(t *testing.T) {
 	branch := "feat/defer-row-persist-fail"
 	dir, path := deferFixture(t, branch)
-	useFailingHistory(t)
+	blockItemDir(t, dir)
 	seedFixProgress(t, path, []any{fixRowSeed("queued", nil)})
 
 	n := deferFixRowCall(t, dir, branch, time.Date(2026, 10, 13, 10, 5, 0, 0, time.UTC), nil)
 	if strings.Contains(n.Summary, "Fix-progress row") || strings.Contains(n.Next.Instruction, "Fix-progress row") {
 		t.Errorf("summary = %q, next = %q, want no row note", n.Summary, n.Next.Instruction)
 	}
-	if !strings.Contains(n.Summary, "no space left on device") {
-		t.Errorf("summary = %q, want it to keep the deferred.json write failure", n.Summary)
+	if len(n.Warnings) != 1 || !strings.HasPrefix(n.Warnings[0], "Item file not written: ") {
+		t.Errorf("warnings = %q, want the item write failure", n.Warnings)
 	}
 	want := []any{fixRowSeed("queued", nil)}
 	if rows := deferFixRows(t, path); !reflect.DeepEqual(rows, want) {
@@ -10585,13 +10501,12 @@ func TestShipState_Defer_NoLineRow(t *testing.T) {
 	t.Run("row with no line", func(t *testing.T) {
 		branch := "feat/defer-row-no-line"
 		dir, path := deferFixture(t, branch)
-		useMemHistory(t)
 		seedFixProgress(t, path, []any{fixRowSeed("queued", noLine)})
 
 		n := deferFixRowCall(t, dir, branch, at, noLine)
 		wantDeferNote(t, n, "Fix-progress row set to deferred (was queued).")
 		want := []any{fixRowSeed("deferred", map[string]any{
-			"line": nil, "updatedAt": stamp, "deferredId": "review-deferred-" + stamp + "-1",
+			"line": nil, "updatedAt": stamp, "deferredId": storedDeferred(t, dir)[0].ID,
 		})}
 		if rows := deferFixRows(t, path); !reflect.DeepEqual(rows, want) {
 			t.Errorf("fixProgress = %#v, want %#v", rows, want)
@@ -10601,7 +10516,6 @@ func TestShipState_Defer_NoLineRow(t *testing.T) {
 	t.Run("row with a line", func(t *testing.T) {
 		branch := "feat/defer-row-no-line-other"
 		dir, path := deferFixture(t, branch)
-		useMemHistory(t)
 		seedFixProgress(t, path, []any{fixRowSeed("queued", nil)})
 
 		n := deferFixRowCall(t, dir, branch, at, noLine)
@@ -11706,5 +11620,314 @@ func TestRegisteredShipState_ReadRunID(t *testing.T) {
 	want := "- runId: " + strings.TrimSuffix(filepath.Base(path), ".json")
 	if !slices.Contains(strings.Split(text, "\n"), want) {
 		t.Errorf("output has no line %q:\n%s", want, text)
+	}
+}
+
+// deferHeldCall runs one defer call for the finding of the held-item tests.
+func deferHeldCall(t *testing.T, dir, branch string) (any, error) {
+	t.Helper()
+	return shipState(dir, dir, ShipStateIn{
+		Action: "defer",
+		Detail: map[string]any{
+			"branch": branch, "severity": "medium", "file": "internal/foo.go",
+			"line": float64(42), "title": "unchecked error",
+		},
+	}, fixedNow(time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)))
+}
+
+// TestShipStateDefer_PrNotCompletedWritesItem pins the first row of the state
+// table of deferHoldsItem: the pr step is not completed, so defer writes the
+// item file and the run entry, also when the worktree has no code change.
+func TestShipStateDefer_PrNotCompletedWritesItem(t *testing.T) {
+	branch := "feat/defer-held-pr-open"
+	dir, path := deferFixture(t, branch)
+	setStepStatus(t, path, "pr", "in_progress", nil)
+
+	if _, err := deferHeldCall(t, dir, branch); err != nil {
+		t.Fatalf("defer: %v", err)
+	}
+	files := itemFileNames(t, dir)
+	if len(files) != 1 {
+		t.Fatalf("item files = %v, want 1", files)
+	}
+	entry := deferredStateEntry(t, path, 0)
+	if entry["deferredId"] != strings.TrimSuffix(files[0], ".md") {
+		t.Errorf("deferredId = %v, want the item id", entry["deferredId"])
+	}
+	if _, ok := entry["itemHeld"]; ok {
+		t.Errorf("entry = %v, want no itemHeld", entry)
+	}
+	if err := shipStateSchemaValidator(t)(readStateData(t, path)); err != nil {
+		t.Errorf("schema rejected a run entry without itemHeld: %v", err)
+	}
+}
+
+// TestShipStateDefer_NoLiveRunWritesItemOnly pins the second row: with no ship
+// state, defer writes the item file only, and it runs no git check.
+func TestShipStateDefer_NoLiveRunWritesItemOnly(t *testing.T) {
+	dir := t.TempDir() // not a git repository: a git check would fail
+	if _, err := deferHeldCall(t, dir, "feat/defer-held-none"); err != nil {
+		t.Fatalf("defer: %v", err)
+	}
+	if files := itemFileNames(t, dir); len(files) != 1 {
+		t.Fatalf("item files = %v, want 1", files)
+	}
+}
+
+// TestShipStateDefer_PrCompletedWithCodeChangeWritesItem pins the third row:
+// the pr step is completed and the worktree has a code change, so the item
+// file and the run entry are written. Each kind of change counts.
+func TestShipStateDefer_PrCompletedWithCodeChangeWritesItem(t *testing.T) {
+	for name, change := range map[string]func(t *testing.T, dir string){
+		"untracked": func(t *testing.T, dir string) {
+			writeFile(t, filepath.Join(dir, "new.go"), "package x\n")
+		},
+		"modified": func(t *testing.T, dir string) {
+			writeFile(t, filepath.Join(dir, "initial.txt"), "changed")
+		},
+		"staged": func(t *testing.T, dir string) {
+			writeFile(t, filepath.Join(dir, "new.go"), "package x\n")
+			runGit(t, dir, "add", "new.go")
+		},
+		"deleted": func(t *testing.T, dir string) {
+			if err := os.Remove(filepath.Join(dir, "initial.txt")); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			branch := "feat/defer-held-change-" + name
+			dir, path := deferFixture(t, branch)
+			setStepStatus(t, path, "pr", "completed", nil)
+			change(t, dir)
+
+			if _, err := deferHeldCall(t, dir, branch); err != nil {
+				t.Fatalf("defer: %v", err)
+			}
+			files := itemFileNames(t, dir)
+			if len(files) != 1 {
+				t.Fatalf("item files = %v, want 1", files)
+			}
+			entry := deferredStateEntry(t, path, 0)
+			if entry["deferredId"] != strings.TrimSuffix(files[0], ".md") {
+				t.Errorf("deferredId = %v, want the item id", entry["deferredId"])
+			}
+			if _, ok := entry["itemHeld"]; ok {
+				t.Errorf("entry = %v, want no itemHeld", entry)
+			}
+		})
+	}
+}
+
+// TestShipStateDefer_PrCompletedNoCodeChangeHoldsItem pins the fourth row: no
+// item file, a run entry with itemHeld:true and no deferredId, a narration
+// that names the run report, and a state that the schema accepts. A change
+// under .sdlc-v2/ is no code change.
+func TestShipStateDefer_PrCompletedNoCodeChangeHoldsItem(t *testing.T) {
+	branch := "feat/defer-held"
+	dir, path := deferFixture(t, branch)
+	setStepStatus(t, path, "pr", "completed", nil)
+	writeFile(t, filepath.Join(dir, paths.DataDir, "scratch.txt"), "x")
+
+	out, err := deferHeldCall(t, dir, branch)
+	if err != nil {
+		t.Fatalf("defer: %v", err)
+	}
+	if files := itemFileNames(t, dir); len(files) != 0 {
+		t.Errorf("item files = %v, want none", files)
+	}
+	entry := deferredStateEntry(t, path, 0)
+	if entry["itemHeld"] != true {
+		t.Errorf("itemHeld = %v, want true", entry["itemHeld"])
+	}
+	if _, ok := entry["deferredId"]; ok {
+		t.Errorf("entry = %v, want no deferredId", entry)
+	}
+	n, ok := out.(ShipStepNarrationOut)
+	if !ok {
+		t.Fatalf("output = %#v, want ShipStepNarrationOut", out)
+	}
+	if !n.ItemHeld {
+		t.Errorf("output = %+v, want itemHeld", n)
+	}
+	if !strings.Contains(n.Summary, "No item file") || n.Next == nil || !strings.Contains(n.Next.Instruction, "run report") {
+		t.Errorf("summary = %q, next = %+v, want the held text that names the run report", n.Summary, n.Next)
+	}
+	if len(n.Warnings) != 0 {
+		t.Errorf("warnings = %v, want none", n.Warnings)
+	}
+	if err := shipStateSchemaValidator(t)(readStateData(t, path)); err != nil {
+		t.Errorf("schema rejected a run entry with itemHeld: %v", err)
+	}
+}
+
+// TestShipStateDefer_HeldFindingShowsInRunReport pins that a finding with no
+// item file shows in the run report with its title, severity and file, and
+// that the entry has no deferredId.
+func TestShipStateDefer_HeldFindingShowsInRunReport(t *testing.T) {
+	branch := "feat/defer-held-report"
+	dir, path := deferFixture(t, branch)
+	setStepStatus(t, path, "pr", "completed", nil)
+	if _, err := deferHeldCall(t, dir, branch); err != nil {
+		t.Fatalf("defer: %v", err)
+	}
+
+	res, err := shipState(dir, dir, ShipStateIn{Action: "report", Detail: map[string]any{"branch": branch}}, fixedNow(time.Now()))
+	if err != nil {
+		t.Fatalf("report: %v", err)
+	}
+	rep, ok := res.(ShipRunReportOut)
+	if !ok {
+		t.Fatalf("report output = %T, want ShipRunReportOut", res)
+	}
+	if len(rep.Deferred) != 1 {
+		t.Errorf("deferredFindings in the report = %d, want 1", len(rep.Deferred))
+	}
+	for _, want := range []string{"unchecked error", "medium", "internal/foo.go"} {
+		if !strings.Contains(rep.Display, want) {
+			t.Errorf("report display lacks %q:\n%s", want, rep.Display)
+		}
+	}
+}
+
+// TestShipStateDefer_GitFailureIsInfraErrorBeforeAnyWrite pins the fifth row:
+// when git cannot answer, defer gives an InfraError and writes no item file
+// and no run entry. The test uses a directory that is not a git repository.
+func TestShipStateDefer_GitFailureIsInfraErrorBeforeAnyWrite(t *testing.T) {
+	branch := "feat/defer-held-git"
+	dir, path := deferFixture(t, branch)
+	setStepStatus(t, path, "pr", "completed", nil)
+	before := shipErrReadFile(t, path)
+
+	notRepo := t.TempDir()
+	_, err := shipState(dir, notRepo, ShipStateIn{
+		Action: "defer",
+		Detail: map[string]any{"branch": branch, "severity": "medium", "file": "a.go", "title": "t"},
+	}, fixedNow(time.Now()))
+	text, _ := requireShipErr(t, err, shipErrInfra)
+	if !strings.Contains(text, "Run git status in the worktree, correct the named cause, then call defer again.") {
+		t.Errorf("error text = %q, want the suggestion of the table", text)
+	}
+	if files := itemFileNames(t, notRepo); len(files) != 0 {
+		t.Errorf("item files = %v, want none", files)
+	}
+	if !bytes.Equal(before, shipErrReadFile(t, path)) {
+		t.Error("state file changed although the check failed")
+	}
+}
+
+// TestShipStateDefer_HeldStateWriteFails pins the error of a held finding whose
+// ship state write fails: it says that no item file was written and why, and
+// nothing is on the disk.
+func TestShipStateDefer_HeldStateWriteFails(t *testing.T) {
+	shipErrSkipAsRoot(t)
+	branch := "feat/defer-held-write"
+	dir, path := deferFixture(t, branch)
+	setStepStatus(t, path, "pr", "completed", nil)
+	before := shipErrReadFile(t, path)
+	shipErrChmod(t, filepath.Dir(path), 0o555)
+
+	_, err := deferHeldCall(t, dir, branch)
+	requireShipErr(t, err, shipErrInfra)
+	var infra *mcpserver.InfraError
+	if !errors.As(err, &infra) {
+		t.Fatalf("error = %T, want *mcpserver.InfraError", err)
+	}
+	if want := "Check write permission on the ship state file path above and free disk space on the project root, then retry ship_state defer. " +
+		"No item file was written, because the pull request is open and no code change follows. A retry gives the same result."; infra.Suggestion != want {
+		t.Errorf("suggestion = %q, want %q", infra.Suggestion, want)
+	}
+	if files := itemFileNames(t, dir); len(files) != 0 {
+		t.Errorf("item files = %v, want none", files)
+	}
+	if !bytes.Equal(before, shipErrReadFile(t, path)) {
+		t.Error("state file changed although the write failed")
+	}
+}
+
+// TestShipStateDefer_HeldSetsFixRow pins a held finding that has an open
+// fixProgress row: the row gets the status deferred and no deferredId, and the
+// summary and next name the change.
+func TestShipStateDefer_HeldSetsFixRow(t *testing.T) {
+	for _, prior := range []string{"queued", "fixing"} {
+		t.Run(prior, func(t *testing.T) {
+			branch := "feat/defer-held-row-" + prior
+			dir, path := deferFixture(t, branch)
+			setStepStatus(t, path, "pr", "completed", nil)
+			if _, err := shipState(dir, dir, ShipStateIn{Action: "healing_record", Detail: map[string]any{
+				"branch": branch, "kind": "fix-progress", "origin": "local-review", "severity": "medium",
+				"file": "internal/foo.go", "line": float64(42), "title": "unchecked error", "status": prior,
+			}}, fixedNow(time.Date(2026, 3, 4, 5, 0, 0, 0, time.UTC))); err != nil {
+				t.Fatalf("healing_record: %v", err)
+			}
+
+			out, err := deferHeldCall(t, dir, branch)
+			if err != nil {
+				t.Fatalf("defer: %v", err)
+			}
+			n := out.(ShipStepNarrationOut)
+			note := " Fix-progress row set to deferred (was " + prior + ")."
+			if want := "Deferred finding recorded in the run state only: unchecked error. No item file: the pull request is open and no fix commit follows." + note; n.Summary != want {
+				t.Errorf("summary = %q, want %q", n.Summary, want)
+			}
+			if want := "No item file written. The run report names this finding. Continue the step." + note; n.Next == nil || n.Next.Instruction != want {
+				t.Errorf("next = %+v, want %q", n.Next, want)
+			}
+			healing, _ := readStateData(t, path)["healing"].(map[string]any)
+			rows, _ := healing["fixProgress"].([]any)
+			if len(rows) != 1 {
+				t.Fatalf("fixProgress = %v, want one row", rows)
+			}
+			row, _ := rows[0].(map[string]any)
+			if _, has := row["deferredId"]; row["status"] != "deferred" || has {
+				t.Errorf("row = %v, want the status deferred and no deferredId", row)
+			}
+			if err := shipStateSchemaValidator(t)(readStateData(t, path)); err != nil {
+				t.Errorf("schema rejected the state: %v", err)
+			}
+		})
+	}
+}
+
+// TestShipStateDefer_DamagedStateIsDataError pins two damaged values of the ship
+// state: defer names the file and the repair, and writes nothing.
+func TestShipStateDefer_DamagedStateIsDataError(t *testing.T) {
+	for name, tt := range map[string]struct {
+		damage func(data map[string]any)
+		want   string
+	}{
+		"pr status a number": {func(data map[string]any) {
+			for _, s := range data["steps"].([]any) {
+				if step := s.(map[string]any); step["name"] == "pr" {
+					step["status"] = float64(7)
+				}
+			}
+		}, "Correct the status of the pr step in the state file named above"},
+		"deferredFindings an object": {func(data map[string]any) {
+			data["deferredFindings"] = map[string]any{"a": "b"}
+		}, "Set data.deferredFindings to [] in the state file named above"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			branch := "feat/defer-damaged"
+			dir, path := deferFixture(t, branch)
+			data := readStateData(t, path)
+			tt.damage(data)
+			writeStateData(t, path, data)
+			before := shipErrReadFile(t, path)
+
+			_, err := deferHeldCall(t, dir, branch)
+			text, _ := requireShipErr(t, err, shipErrData)
+			for _, want := range []string{tt.want, "then call defer again. Nothing was written.", path} {
+				if !strings.Contains(text, want) {
+					t.Errorf("error text = %q, want it to contain %q", text, want)
+				}
+			}
+			if files := itemFileNames(t, dir); len(files) != 0 {
+				t.Errorf("item files = %v, want none", files)
+			}
+			if !bytes.Equal(before, shipErrReadFile(t, path)) {
+				t.Error("state file changed by a refused call")
+			}
+		})
 	}
 }

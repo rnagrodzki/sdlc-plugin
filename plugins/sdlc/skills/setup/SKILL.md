@@ -181,7 +181,7 @@ If the system context contains "Plan mode is active":
    This ensures `.sdlc-v2/.gitignore`, the root `.gitignore` managed block, and
    `.sdlc-v2/config.toml` / `.sdlc-v2/local.toml` all exist before any read below. A new
    `config.toml` / `local.toml` holds the full commented template (every field, heavily
-   commented), so users can also edit settings by hand. An existing file is left unchanged.
+   commented), so users can also edit settings by hand. An existing file is left unchanged. Tell the user to commit `.sdlc-v2/.gitignore`: this step shares the items of the repository.
 
    Keep two values for item 3, Step 1 and Step 4:
    - `mainWorktree` — run `git rev-parse --path-format=absolute --git-dir --git-common-dir`. True when the output is exactly 2 lines and the 2 lines are the same path, else false. If the command fails, `mainWorktree` is false.
@@ -459,14 +459,16 @@ migrate({ action: "import", dryRun: false }) → { ok, result, changed[], skippe
 ```
 
 This non-destructively imports config (`config.toml`/`local.toml`, or `config.json`/
-`local.json` when no TOML source exists), templates, jira-templates, learnings, and
+`local.json` when no TOML source exists), templates, jira-templates, and
 review-dimensions from the old data directory into `.sdlc-v2/`. `config.toml` and
 `local.toml` merge per top-level key. A legacy value is written when the new file lacks the
 key, or when the key still holds the default from the template `setup_init` wrote in Step 0.
 A key the user already changed is never overwritten. Only the replaced table's text changes,
 so the template comments elsewhere stay. Everything else (`pr-template.md`,
 `plan-template.md`, `jira-templates/`, `learnings/`, `review-dimensions/`) is skipped
-whole-file/whole-dir when the destination already exists. `result` is either
+whole-file/whole-dir when the destination already exists. The tool still copies an old
+`learnings/` folder, but no skill reads it: failure log entries are item files in
+`.sdlc-v2/items/`. `result` is either
 `"up-to-date: nothing to import"` or `"imported: [<path> <path> ...]"` (or
 `"would-import: [...]"` when `dryRun` is true). `skippedKeys` (omitted when empty) lists
 legacy top-level keys left out: `<dest path>: <key>` when the destination file does not allow
@@ -1250,6 +1252,8 @@ learnings_log({action: "append", entry: "## YYYY-MM-DD — setup: <brief summary
 
 Record entries for: projects with unusual version file locations, migration edge cases,
 legacy file conflicts, or user preferences that differ from defaults.
+
+The next commit in this worktree includes the entry.
 
 ---
 

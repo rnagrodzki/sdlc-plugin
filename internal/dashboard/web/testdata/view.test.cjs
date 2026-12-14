@@ -183,10 +183,11 @@ describe('page logic exports', () => {
   });
 
   test('view.js exports the request builders and the detail lookup', () => {
-    ['archiveRequest', 'clearRequest', 'learningUrl', 'detailKey', 'detailItem',
+    ['archiveRequest', 'clearRequest', 'itemUrl', 'itemSaveRequest', 'editNext', 'editCanSave', 'editHolds', 'editCloseAllowed', 'detailKey', 'detailItem',
       'deleteRequest', 'deleteResultText', 'deletePrompt', 'deleteKeyFromDataset',
       'preplanStatusRequest', 'historyDeleteRequest', 'historyPicksByRepo', 'pairedShipCount',
-      'historyDeleteQuestion', 'waitDismissRequest'].forEach((name) => {
+      'historyDeleteQuestion', 'waitDismissRequest', 'itemPickKey', 'prunePicked', 'setPicked', 'deleteItemsQuestion',
+      'deleteBatches', 'deleteItemsRun', 'severityChipOf', 'severityCounts', 'filterDeferred', 'activityRows'].forEach((name) => {
       assert.equal(typeof view[name], 'function', name);
     });
   });
@@ -296,7 +297,10 @@ describe('dateLabel', () => {
 
 describe('defaultUi', () => {
   test('gives the all outcome, no sort, and the all chips', () => {
-    assert.deepEqual(view.defaultUi(), { historyOutcome: 'all', historySort: null, preplanStatus: 'all', preplanSort: null, deferredPriority: 'all' });
+    assert.deepEqual(view.defaultUi(), {
+      historyOutcome: 'all', historySort: null, preplanStatus: 'all', preplanSort: null,
+      deferredPriority: 'all', deferredSeverity: 'all', itemPicked: {},
+    });
   });
 
   test('gives a new object on each call', () => {
@@ -1853,27 +1857,242 @@ describe('archiveRequest / clearRequest', () => {
   });
 });
 
-describe('learningUrl', () => {
-  test('returns null when the repo, date, or heading is empty', () => {
-    assert.equal(view.learningUrl('', '2026-10-08', 'plan: x'), null);
-    assert.equal(view.learningUrl('/abs/repo', '', 'plan: x'), null);
-    assert.equal(view.learningUrl('/abs/repo', '2026-10-08', ''), null);
+describe('itemUrl', () => {
+  test('returns null when the repo or the id is empty', () => {
+    assert.equal(view.itemUrl('', '20261213T101500Z-3f9a1c'), null);
+    assert.equal(view.itemUrl('/abs/repo', ''), null);
   });
 
   test('encodes every value', () => {
-    const url = view.learningUrl('/abs/repo', '2026-10-08', 'plan: x');
-    assert.equal(url, '/api/learning?repo=%2Fabs%2Frepo&date=2026-10-08&heading=plan%3A%20x');
-    const query = new URL(url, 'http://localhost').searchParams;
-    assert.equal(query.get('repo'), '/abs/repo');
-    assert.equal(query.get('date'), '2026-10-08');
-    assert.equal(query.get('heading'), 'plan: x');
+    const url = view.itemUrl('/abs/repo', '20261213T101500Z-3f9a1c');
+    assert.equal(url, '/api/item?repo=%2Fabs%2Frepo&id=20261213T101500Z-3f9a1c');
   });
 
   test('keeps characters that would split the query', () => {
-    const url = view.learningUrl('/a b/repo', '2026-10-08', 'a&b=c#d');
-    const query = new URL(url, 'http://localhost').searchParams;
+    const query = new URL(view.itemUrl('/a b/repo', 'a&b=c#d'), 'http://localhost').searchParams;
     assert.equal(query.get('repo'), '/a b/repo');
-    assert.equal(query.get('heading'), 'a&b=c#d');
+    assert.equal(query.get('id'), 'a&b=c#d');
+  });
+});
+
+// The body of GET /api/item for a deferred item, or for a learning with kind 'learning'.
+function itemBody(extra, fields) {
+  return Object.assign({
+    id: 'i-1', version: 'v1', body: 'old text',
+    fields: Object.assign({ kind: 'deferred', priority: 'medium' }, fields),
+  }, extra);
+}
+
+const EDIT_OPEN = { type: 'open', repo: '/r', id: 'i-1' };
+const editError = (code, message, suggestion) => ({ error: { code, message, suggestion } });
+
+// The edit state after events, from a closed viewer.
+function editAfter(...events) {
+  return events.reduce((edit, event) => view.editNext(edit, event), null);
+}
+
+const EDIT_READ = { type: 'read', status: 200, body: itemBody() };
+const editClean = () => editAfter(EDIT_OPEN, EDIT_READ);
+const editDirty = () => view.editNext(editClean(), { type: 'input', body: 'my text' });
+const editSaving = () => view.editNext(editDirty(), { type: 'save' });
+const NEW_ITEM = { status: 200, body: itemBody({ version: 'v2', body: 'text of another session' }, { priority: 'low' }) };
+const editConflict = () => view.editNext(editSaving(), {
+  type: 'saved', status: 409, body: editError('ITEM_CHANGED', 'The item changed.', ''), read: NEW_ITEM,
+});
+
+describe('editNext: the state table', () => {
+  test('closed, click on a row: loading', () => {
+    assert.deepEqual(editAfter(EDIT_OPEN), {
+      repo: '/r', id: 'i-1', version: '', body: '', priority: null, savedBody: '', savedPriority: null,
+      status: 'loading', theirs: '', message: 'Loading…',
+    });
+  });
+
+  test('loading, text read: clean', () => {
+    assert.deepEqual(editClean(), {
+      repo: '/r', id: 'i-1', version: 'v1', body: 'old text', priority: 'medium', savedBody: 'old text', savedPriority: 'medium',
+      status: 'clean', theirs: '', message: '',
+    });
+  });
+
+  test('loading, 404: gone with a message', () => {
+    const edit = editAfter(EDIT_OPEN, { type: 'read', status: 404, body: editError('ITEM_GONE', 'x', 'y') });
+    assert.equal(edit.status, 'gone');
+    assert.equal(edit.message, 'This item is no longer open.');
+  });
+
+  test('clean, the user types or changes the priority: dirty, and Save is active', () => {
+    assert.equal(view.editCanSave(editClean()), false);
+    const typed = editDirty();
+    assert.deepEqual([typed.status, typed.body, typed.savedBody, typed.priority], ['dirty', 'my text', 'old text', 'medium']);
+    assert.equal(view.editCanSave(typed), true);
+    const picked = view.editNext(editClean(), { type: 'input', priority: 'high' });
+    assert.deepEqual([picked.status, picked.body, picked.priority, picked.savedPriority], ['dirty', 'old text', 'high', 'medium']);
+    assert.equal(view.editCanSave(picked), true);
+  });
+
+  test('dirty, Save: saving, and no control changes the state', () => {
+    const edit = editSaving();
+    assert.equal(edit.status, 'saving');
+    assert.equal(view.editCanSave(edit), false);
+    for (const type of ['save', 'input', 'cancel']) assert.equal(view.editNext(edit, { type, body: 'x' }), edit, type);
+  });
+
+  test('saving, 200: clean with the stored text and the message of the server', () => {
+    const edit = view.editNext(editSaving(), {
+      type: 'saved', status: 200, body: { saved: true, version: 'v2', body: 'masked text', message: 'Saved. The mask changed the text.' },
+    });
+    assert.deepEqual([edit.status, edit.version, edit.body, edit.savedBody, edit.theirs], ['clean', 'v2', 'masked text', 'masked text', '']);
+    assert.equal(edit.message, 'Saved. The mask changed the text.');
+  });
+
+  test('saving, 409: conflict with the new text, and theirs holds the text of the user', () => {
+    const edit = editConflict();
+    assert.deepEqual(
+      [edit.status, edit.version, edit.body, edit.savedBody, edit.priority, edit.theirs],
+      ['conflict', 'v2', 'text of another session', 'text of another session', 'low', 'my text']
+    );
+    assert.match(edit.message, /The file changed/);
+    assert.equal(view.editCanSave(edit), false);
+  });
+
+  test('saving, 400 or 500: dirty with the error text and the text of the user', () => {
+    for (const status of [400, 500]) {
+      const edit = view.editNext(editSaving(), { type: 'saved', status, body: editError('X', 'It failed.', 'Try again.') });
+      assert.deepEqual([edit.status, edit.body, edit.version, edit.message], ['dirty', 'my text', 'v1', 'It failed. Try again.']);
+    }
+  });
+
+  test('saving, 404: gone, and theirs holds the text of the user', () => {
+    const edit = view.editNext(editSaving(), { type: 'saved', status: 404, body: editError('ITEM_GONE', 'x', 'y') });
+    assert.deepEqual([edit.status, edit.theirs], ['gone', 'my text']);
+  });
+
+  test('conflict, the user types: dirty with the new version, and theirs stays', () => {
+    const edit = view.editNext(editConflict(), { type: 'input', body: 'merged' });
+    assert.deepEqual([edit.status, edit.version, edit.body, edit.theirs], ['dirty', 'v2', 'merged', 'my text']);
+  });
+
+  test('dirty, Cancel: clean with the stored text', () => {
+    const edit = view.editNext(view.editNext(editDirty(), { type: 'input', priority: 'high' }), { type: 'cancel' });
+    assert.deepEqual([edit.status, edit.body, edit.priority], ['clean', 'old text', 'medium']);
+  });
+
+  test('dirty, Esc or close: one warning, then the viewer can close', () => {
+    const edit = editDirty();
+    assert.equal(view.editCloseAllowed(edit, false), false);
+    const warned = view.editNext(edit, { type: 'warn' });
+    assert.deepEqual([warned.status, warned.body], ['dirty', 'my text']);
+    assert.match(warned.message, /not saved/);
+    assert.equal(view.editCloseAllowed(warned, true), true);
+  });
+});
+
+describe('editNext: answers outside the state table', () => {
+  test('a read that fails shows the error, and a later read can succeed', () => {
+    const edit = editAfter(EDIT_OPEN, { type: 'read', status: 500, body: editError('X', 'Read failed.', 'Try again.') });
+    assert.deepEqual([edit.status, edit.message], ['failed', 'Read failed. Try again.']);
+    assert.equal(view.editNext(edit, EDIT_READ).status, 'clean');
+    assert.equal(editAfter(EDIT_OPEN, { type: 'read', status: 500, body: null }).message, 'The item cannot be loaded (HTTP 500).');
+    assert.equal(editAfter(EDIT_OPEN, { type: 'read', status: 200, body: null }).status, 'failed');
+    assert.match(editAfter(EDIT_OPEN, { type: 'read', status: 0, body: null }).message, /did not reach the dashboard/);
+  });
+
+  test('a read of the same version, or a failed one, changes nothing in clean', () => {
+    const edit = editClean();
+    assert.equal(view.editNext(edit, EDIT_READ), edit);
+    assert.equal(view.editNext(edit, { type: 'read', status: 500, body: null }), edit);
+  });
+
+  test('a read of another version keeps the text of the field: stale, and a save still sends the old version', () => {
+    const edit = view.editNext(editClean(), Object.assign({ type: 'read' }, NEW_ITEM));
+    assert.deepEqual([edit.status, edit.body, edit.version], ['stale', 'old text', 'v1']);
+    const typed = view.editNext(edit, { type: 'input', body: 'mine' });
+    assert.deepEqual([typed.status, typed.version], ['dirty', 'v1']);
+    assert.equal(view.editNext(edit, EDIT_READ).status, 'clean');
+  });
+
+  test('a late read never touches a text of the user', () => {
+    for (const edit of [editDirty(), editSaving(), editConflict()]) {
+      assert.equal(view.editNext(edit, Object.assign({ type: 'read' }, NEW_ITEM)), edit, edit.status);
+      assert.equal(view.editNext(edit, { type: 'read', status: 404, body: null }), edit, edit.status);
+    }
+  });
+
+  test('a save with no answer, a refused token, or a 200 with no text keeps the text: dirty', () => {
+    for (const [status, body] of [[0, null], [403, editError('FORBIDDEN', 'Forbidden.', '')], [200, null]]) {
+      const edit = view.editNext(editSaving(), { type: 'saved', status, body });
+      assert.deepEqual([edit.status, edit.body], ['dirty', 'my text'], String(status));
+      assert.notEqual(edit.message, '', String(status));
+    }
+  });
+
+  test('after a 409, a second read with 404 gives gone, and a failed one gives dirty', () => {
+    const body = editError('ITEM_CHANGED', 'The item changed.', '');
+    const gone = view.editNext(editSaving(), { type: 'saved', status: 409, body, read: { status: 404, body: null } });
+    assert.deepEqual([gone.status, gone.theirs], ['gone', 'my text']);
+    const failed = view.editNext(editSaving(), { type: 'saved', status: 409, body, read: { status: 500, body: null } });
+    assert.deepEqual([failed.status, failed.body, failed.message], ['dirty', 'my text', 'The item changed.']);
+  });
+
+  test('a conflict names the priority that the user set', () => {
+    const picked = view.editNext(editDirty(), { type: 'input', priority: 'high' });
+    const edit = view.editNext(view.editNext(picked, { type: 'save' }), { type: 'saved', status: 409, body: null, read: NEW_ITEM });
+    assert.match(edit.message, /priority high/);
+    assert.doesNotMatch(editConflict().message, /priority/);
+  });
+
+  test('a learning has no priority, and an input cannot give it one', () => {
+    const read = { type: 'read', status: 200, body: itemBody({}, { kind: 'learning', priority: '' }) };
+    const edit = editAfter(EDIT_OPEN, read, { type: 'input', priority: 'high' });
+    assert.equal(edit.priority, null);
+  });
+
+  test('line ends read as the text field returns them', () => {
+    const read = { type: 'read', status: 200, body: itemBody({ body: 'a\r\nb\rc' }) };
+    assert.equal(editAfter(EDIT_OPEN, read).body, 'a\nb\nc');
+  });
+
+  test('a closed viewer ignores every event except open', () => {
+    for (const type of ['read', 'input', 'save', 'saved', 'cancel', 'warn']) assert.equal(view.editNext(null, { type }), null, type);
+  });
+});
+
+describe('editCloseAllowed and editHolds', () => {
+  test('an item with no text of the user closes at once', () => {
+    for (const edit of [null, editAfter(EDIT_OPEN), editClean()]) {
+      assert.equal(view.editHolds(edit), false);
+      assert.equal(view.editCloseAllowed(edit, false), true);
+    }
+  });
+
+  test('a change, a save on its way, and the text of a refused save need one warning', () => {
+    const gone = view.editNext(editSaving(), { type: 'saved', status: 404, body: null });
+    for (const edit of [editDirty(), editSaving(), editConflict(), gone]) {
+      assert.equal(view.editHolds(edit), true, edit.status);
+      assert.equal(view.editCloseAllowed(edit, false), false, edit.status);
+      assert.equal(view.editCloseAllowed(edit, true), true, edit.status);
+    }
+  });
+});
+
+describe('itemSaveRequest', () => {
+  test('builds the POST to /api/item-save, with no priority when the user did not change it', () => {
+    const req = view.itemSaveRequest('tok', editDirty());
+    assert.deepEqual([req.method, req.url], ['POST', '/api/item-save']);
+    assert.deepEqual(req.headers, { 'X-Sdlc-Token': 'tok', 'Content-Type': 'application/json' });
+    assert.deepEqual(JSON.parse(req.body), { repo: '/r', id: 'i-1', version: 'v1', body: 'my text' });
+  });
+
+  test('sends the full text with a changed priority', () => {
+    const req = view.itemSaveRequest('tok', view.editNext(editClean(), { type: 'input', priority: 'high' }));
+    assert.deepEqual(JSON.parse(req.body), { repo: '/r', id: 'i-1', version: 'v1', body: 'old text', priority: 'high' });
+  });
+
+  test('returns null with no token, no edit, or no version', () => {
+    assert.equal(view.itemSaveRequest('', editDirty()), null);
+    assert.equal(view.itemSaveRequest('tok', null), null);
+    assert.equal(view.itemSaveRequest('tok', editAfter(EDIT_OPEN)), null);
   });
 });
 
@@ -1923,7 +2142,8 @@ describe('closeFocusSelector', () => {
     const keys = [
       view.detailKey('deferred', { id: 'd-1' }),
       view.detailKey('issue', null, { pipeline: 'ship-1', index: 0 }),
-      view.detailKey('learning', { date: '2026-10-08', heading: 'plan: x' }),
+      view.detailKey('learning', { id: 'L-1' }),
+      view.detailKey('repeat', { id: 'R-1' }),
       view.detailKey('finding', null, { pipeline: 'ship-1', dimension: 'security', index: 2 }),
     ];
     keys.forEach((key) => {
@@ -2061,8 +2281,8 @@ function detailSnapshot() {
         root: '/abs/repo-a',
         name: 'repo-a',
         learnings: [
-          { date: '2026-10-08', heading: 'plan: split the lanes', runId: 'r1', branch: 'main' },
-          { date: '2026-10-09', heading: 'harden', runId: 'r2', branch: 'main' },
+          { id: 'L-1', date: '2026-10-08', heading: 'plan: split the lanes', runId: 'r1', branch: 'main' },
+          { id: 'L-2', date: '2026-10-09', heading: 'harden', runId: 'r2', branch: 'main' },
         ],
         deferred: [
           {
@@ -2131,8 +2351,8 @@ describe('detailKey', () => {
     assert.equal(view.detailKey('deferred', { id: 'D-1' }), 'deferred:D-1');
     assert.equal(view.detailKey('issue', null, { pipeline: 'ship-x-1', index: 3 }), 'issue:ship-x-1:3');
     assert.equal(
-      view.detailKey('learning', { date: '2026-10-08', heading: 'plan: x' }),
-      'learning:2026-10-08:plan: x'
+      view.detailKey('learning', { id: 'L-1', date: '2026-10-08', heading: 'plan: x' }),
+      'learning:L-1'
     );
     assert.equal(
       view.detailKey('finding', null, { pipeline: 'ship-x-1', dimension: 'security', index: 0 }),
@@ -2161,8 +2381,8 @@ describe('detailKey', () => {
     assert.equal(view.detailKey('deferred'), '');
     assert.equal(view.detailKey('issue', null, { pipeline: 'p' }), '');
     assert.equal(view.detailKey('issue', null, { index: 0 }), '');
-    assert.equal(view.detailKey('learning', { date: '2026-10-08' }), '');
-    assert.equal(view.detailKey('learning', { heading: 'h' }), '');
+    assert.equal(view.detailKey('learning', { date: '2026-10-08', heading: 'h' }), '');
+    assert.equal(view.detailKey('repeat', {}), '');
     assert.equal(view.detailKey('finding', null, { pipeline: 'p', index: 0 }), '');
     assert.equal(view.detailKey('finding', null, { pipeline: 'p', dimension: 'd' }), '');
   });
@@ -2191,7 +2411,9 @@ describe('detailItem', () => {
     const item = view.detailItem(detailSnapshot(), 'deferred:D-1');
     assert.deepEqual(item, {
       kind: 'deferred',
+      id: 'D-1',
       repo: '/abs/repo-a',
+      links: [],
       title: 'D-1 (high)',
       text: 'Fix the race',
       meta: [
@@ -2230,10 +2452,12 @@ describe('detailItem', () => {
     assert.equal(view.detailItem(snap, 'issue:ship-x-1:2'), null);
   });
 
-  test('finds a learning whose heading holds a colon, with an empty text', () => {
-    const item = view.detailItem(detailSnapshot(), 'learning:2026-10-08:plan: split the lanes');
+  test('finds a learning by its id, with an empty text', () => {
+    const item = view.detailItem(detailSnapshot(), 'learning:L-1');
     assert.deepEqual(item, {
       kind: 'learning',
+      id: 'L-1',
+      links: [],
       repo: '/abs/repo-a',
       title: 'plan: split the lanes',
       text: '',
@@ -2307,12 +2531,46 @@ describe('detailItem', () => {
     assert.equal(view.detailItem(snap, 'deferred:D-9').repo, '/abs/repo-b');
   });
 
+  test('an item links each of its repeats, and a repeat links the root item first', () => {
+    const snap = detailSnapshot();
+    snap.repos[0].deferred[0].repeatIds = ['R-1', 'R-2'];
+    const repeat = (id, current) => ({ id, key: 'repeat:' + id, root: false, current });
+    assert.deepEqual(view.detailItem(snap, 'deferred:D-1').links, [repeat('R-1', false), repeat('R-2', false)]);
+    assert.deepEqual(view.detailItem(snap, 'repeat:R-2'), {
+      kind: 'deferred',
+      id: 'R-2',
+      repo: '/abs/repo-a',
+      title: 'Repeat R-2',
+      text: '',
+      meta: [['Repeat of', 'D-1']],
+      repeatOf: 'D-1',
+      links: [{ id: 'D-1', key: 'deferred:D-1', root: true, current: false }, repeat('R-1', false), repeat('R-2', true)],
+    });
+    snap.repos[0].learnings[0].repeatIds = ['R-3'];
+    assert.equal(view.detailItem(snap, 'repeat:R-3').kind, 'learning');
+    assert.equal(view.detailItem(snap, 'repeat:R-4'), null);
+  });
+
+  test('repeatMeta keeps the root id first and leaves out the empty fields', () => {
+    assert.deepEqual(view.repeatMeta('D-1', { created: '2026-10-01', source: '', file: 'a.go', line: 0 }), [
+      ['Repeat of', 'D-1'], ['Created', '2026-10-01'], ['File', 'a.go'],
+    ]);
+  });
+
+  test('a root limits the search: two clones hold items with the same id', () => {
+    const snap = detailSnapshot();
+    snap.repos[1].deferred = [{ id: 'D-1', priority: 'low', description: 'in b' }];
+    assert.equal(view.detailItem(snap, 'deferred:D-1').repo, '/abs/repo-a');
+    assert.equal(view.detailItem(snap, 'deferred:D-1', '/abs/repo-b').repo, '/abs/repo-b');
+    assert.equal(view.detailItem(snap, 'deferred:D-1', '/abs/repo-c'), null);
+  });
+
   test('returns null for a gone item, an empty key, or an empty snapshot', () => {
     const snap = detailSnapshot();
     assert.equal(view.detailItem(snap, 'deferred:D-404'), null);
     assert.equal(view.detailItem(snap, 'finding:ship-x-1:security:1'), null);
     assert.equal(view.detailItem(snap, 'finding:ship-x-1:other:0'), null);
-    assert.equal(view.detailItem(snap, 'learning:2026-10-08:gone'), null);
+    assert.equal(view.detailItem(snap, 'learning:gone'), null);
     assert.equal(view.detailItem(snap, 'bogus'), null);
     assert.equal(view.detailItem(snap, ''), null);
     assert.equal(view.detailItem(null, 'deferred:D-1'), null);
@@ -3438,7 +3696,7 @@ describe('render activityPanel', () => {
         { id: 'd-1', priority: 'high', description: 'fix the cursor' },
         { id: 'd-2', priority: 'low', description: 'rename a helper' },
       ],
-      learnings: [{ date: '2026-10-08', heading: 'plan: keep maps small', branch: 'main' }],
+      learnings: [{ id: 'l-1', date: '2026-10-08', heading: 'plan: keep maps small', branch: 'main' }],
     },
     { root: '/b', name: 'b', deferred: [{ id: 'd-9', priority: 'medium', description: 'other repo' }], learnings: [] },
   ];
@@ -3447,7 +3705,7 @@ describe('render activityPanel', () => {
     const grid = render.activityPanel(fakeDoc(), view, repos, new Set());
     assert.equal(grid.className, 'act-grid');
     const titles = byClass(grid, 'list-title').map(textOf);
-    assert.deepEqual(titles, ['Open deferred (3)', 'Learnings today (1)', 'Preplans (0)']);
+    assert.deepEqual(titles, ['Open deferred (3)', 'Learnings (1)', 'Preplans (0)']);
   });
 
   test('a deferred row: severity chip, text, then repo · id, and the hint', () => {
@@ -3470,18 +3728,19 @@ describe('render activityPanel', () => {
     assert.equal(oneByClass(row, 'act-meta').textContent, 'a · main');
   });
 
-  test('every row is a button with a data-detail key: deferred by id, learning by date and heading', () => {
+  test('every row is a button with the data-detail key of its item id, and the repo of the item', () => {
     const grid = render.activityPanel(fakeDoc(), view, repos, new Set());
     const rows = byClass(grid, 'act-row');
     assert.deepEqual(rows.map((r) => r.tagName), ['button', 'button', 'button', 'button']);
     assert.deepEqual(rows.map((r) => r.attrs.type), ['button', 'button', 'button', 'button']);
     assert.deepEqual(rows.map((r) => r.attrs['data-detail']), [
-      'deferred:d-1', 'deferred:d-2', 'deferred:d-9', 'learning:2026-10-08:plan: keep maps small',
+      'deferred:d-1', 'deferred:d-2', 'deferred:d-9', 'learning:l-1',
     ]);
+    assert.deepEqual(rows.map((r) => r.attrs['data-repo']), ['/a', '/a', '/b', '/a']);
     for (const row of rows) assert.ok(view.detailItem({ repos }, row.attrs['data-detail']), row.attrs['data-detail']);
   });
 
-  test('a row with no id or date has no data-detail, so a click opens nothing', () => {
+  test('a row with no id has no data-detail, so a click opens nothing', () => {
     const grid = render.activityPanel(fakeDoc(), view, [
       { root: '/c', name: 'c', deferred: [{ priority: 'low', description: 'x' }], learnings: [{ heading: 'h', branch: 'main' }] },
     ], new Set());
@@ -3505,16 +3764,16 @@ describe('render activityPanel', () => {
   test('the scope hides rows of other repos', () => {
     const grid = render.activityPanel(fakeDoc(), view, repos, new Set(['/b']));
     const titles = byClass(grid, 'list-title').map(textOf);
-    assert.deepEqual(titles, ['Open deferred (1)', 'Learnings today (0)', 'Preplans (0)']);
+    assert.deepEqual(titles, ['Open deferred (1)', 'Learnings (0)', 'Preplans (0)']);
     assert.equal(oneByClass(grid.children[0], 'act-meta').textContent, 'b · d-9');
-    assert.equal(textOf(oneByClass(grid.children[1], 'generic-line')), 'No learnings today.');
+    assert.equal(textOf(oneByClass(grid.children[1], 'generic-line')), 'No learnings.');
   });
 
   test('empty lists show their empty states and no hint', () => {
     const grid = render.activityPanel(fakeDoc(), view, [{ root: '/c', name: 'c' }], new Set());
     assert.equal(oneByClass(grid.children[0], 'generic-line').textContent, 'No open deferred items.');
     assert.equal(byClass(grid.children[0], 'hint').length, 0);
-    assert.equal(oneByClass(grid.children[1], 'generic-line').textContent, 'No learnings today.');
+    assert.equal(oneByClass(grid.children[1], 'generic-line').textContent, 'No learnings.');
   });
 });
 
@@ -3527,12 +3786,12 @@ describe('render activityPanel priority chips', () => {
     ], learnings: [] },
     { root: '/b', name: 'b', deferred: [{ id: 'd-9', priority: 'medium', description: 'other repo' }], learnings: [] },
   ];
-  const chipsOf = (grid) => oneByClass(grid.children[0], 'act-filter').children;
+  const chipsOf = (grid) => byClass(byClass(grid.children[0], 'act-filter')[0], 'chip');
   const chipText = (chip) => chip.children.filter((c) => c.className !== 'chip-n').map(textOf).join('');
 
   test('all, high, medium, low chips with counts over the repos in scope; all is chosen by default', () => {
     const grid = render.activityPanel(fakeDoc(), view, repos, new Set());
-    const bar = oneByClass(grid.children[0], 'act-filter');
+    const bar = byClass(grid.children[0], 'act-filter')[0];
     assert.equal(bar.className, 'act-filter chips');
     assert.equal(bar.attrs.role, 'group');
     const chips = chipsOf(grid);
@@ -3806,36 +4065,36 @@ describe('render bin buttons on Activity rows', () => {
   const repos = [{
     root: '/a', name: 'a',
     deferred: [{ id: 'review-deferred-a1', priority: 'high', description: 'fix the cursor' }],
-    learnings: [{ date: '2026-10-08', heading: 'plan: keep maps small', branch: 'main' }],
+    learnings: [{ id: 'l-1', date: '2026-10-08', heading: 'plan: keep maps small', branch: 'main' }],
   }];
 
-  test('a deferred row is a div.act-item with the row button and one bin: kind, repo, id, label', () => {
+  test('a deferred row is a div.act-item with a select box, the row button and one bin: kind, repo, id, label', () => {
     const grid = render.activityPanel(fakeDoc(), view, repos, new Set());
     const item = oneByClass(grid.children[0], 'act-item');
     assert.equal(item.tagName, 'div');
-    assert.deepEqual(item.children.map((c) => c.className), ['act-row', 'archive-btn act-del']);
+    assert.deepEqual(item.children.map((c) => c.className), ['act-pick', 'act-row', 'archive-btn act-del']);
     const bin = oneByClass(item, 'act-del');
     assert.equal(bin.tagName, 'button');
     assert.equal(bin.attrs.type, 'button');
     assert.equal(bin.attrs['aria-label'], 'Delete deferred item');
     assert.equal(bin.attrs['data-detail'], undefined);
     assert.deepEqual(dataKeys(bin), ['kind', 'repo', 'id', 'label']);
-    assert.deepEqual(datasetOf(bin), { kind: 'deferred', repo: '/a', id: 'review-deferred-a1', label: 'review-deferred-a1' });
+    assert.deepEqual(datasetOf(bin), { kind: 'item', repo: '/a', id: 'review-deferred-a1', label: 'review-deferred-a1' });
   });
 
-  test('a learning row has one bin: kind, repo, date, heading, label', () => {
+  test('a learning row has one bin: kind, repo, id, label (= heading)', () => {
     const grid = render.activityPanel(fakeDoc(), view, repos, new Set());
     const item = oneByClass(grid.children[1], 'act-item');
     const bin = oneByClass(item, 'act-del');
     assert.equal(bin.className, 'archive-btn act-del');
     assert.equal(bin.attrs['aria-label'], 'Delete learning');
-    assert.deepEqual(dataKeys(bin), ['kind', 'repo', 'date', 'heading', 'label']);
+    assert.deepEqual(dataKeys(bin), ['kind', 'repo', 'id', 'label']);
     assert.deepEqual(datasetOf(bin), {
-      kind: 'learning', repo: '/a', date: '2026-10-08', heading: 'plan: keep maps small', label: 'plan: keep maps small',
+      kind: 'item', repo: '/a', id: 'l-1', label: 'plan: keep maps small',
     });
   });
 
-  test('a row with an empty key keeps its act-item and renders no bin', () => {
+  test('a row with an empty key keeps its act-item and renders no bin and no select control', () => {
     const grid = render.activityPanel(fakeDoc(), view, [{
       root: '/c', name: 'c',
       deferred: [{ priority: 'low', description: 'x' }],
@@ -3844,6 +4103,8 @@ describe('render bin buttons on Activity rows', () => {
     assert.equal(byClass(grid, 'act-item').length, 3);
     assert.equal(byClass(grid, 'act-row').length, 3);
     assert.equal(byClass(grid, 'act-del').length, 0);
+    assert.equal(byClass(grid, 'act-pick').length, 0);
+    assert.equal(byClass(grid, 'act-tools').length, 0);
   });
 
   test('a repo with no root renders no bin', () => {
@@ -3898,15 +4159,13 @@ describe('render bin buttons on Preplans rows', () => {
 });
 
 describe('deleteKeyFromDataset', () => {
-  test('maps a deferred, a preplan, and a learning dataset', () => {
-    assert.deepEqual(view.deleteKeyFromDataset({ kind: 'deferred', repo: '/r', id: 'd-1', label: 'd-1' }),
-      { kind: 'deferred', repo: '/r', key: { id: 'd-1' }, label: 'd-1' });
+  test('maps a preplan dataset, and an item dataset with one id', () => {
+    assert.deepEqual(view.deleteKeyFromDataset({ kind: 'item', repo: '/r', id: 'd-1', label: 'h one' }),
+      { kind: 'item', repo: '/r', key: { ids: ['d-1'] }, label: 'h one' });
+    assert.equal(view.deleteKeyFromDataset({ kind: 'item', repo: '/r', id: 'd-1' }).label, 'd-1');
     assert.deepEqual(
       view.deleteKeyFromDataset({ kind: 'preplan', repo: '/r', slug: 'a', path: '.sdlc-v2/preplan/a.md', status: 'paused', label: 'a b' }),
       { kind: 'preplan', repo: '/r', key: { slug: 'a' }, label: 'a b', path: '.sdlc-v2/preplan/a.md', status: 'paused' });
-    assert.deepEqual(
-      view.deleteKeyFromDataset({ kind: 'learning', repo: '/r', date: '2026-10-08', heading: 'h one', label: 'h one' }),
-      { kind: 'learning', repo: '/r', key: { date: '2026-10-08', heading: 'h one' }, label: 'h one' });
   });
 
   test('returns null for each bad input', () => {
@@ -3915,12 +4174,11 @@ describe('deleteKeyFromDataset', () => {
       undefined,
       {},
       { kind: 'run', repo: '/r', id: 'd-1' },
-      { kind: 'deferred', repo: '', id: 'd-1' },
-      { kind: 'deferred', id: 'd-1' },
-      { kind: 'deferred', repo: '/r', id: '' },
+      { kind: 'deferred', repo: '/r', id: 'd-1' },
+      { kind: 'item', repo: '', id: 'd-1' },
+      { kind: 'item', id: 'd-1' },
+      { kind: 'item', repo: '/r', id: '' },
       { kind: 'preplan', repo: '/r', slug: '' },
-      { kind: 'learning', repo: '/r', date: '', heading: 'h' },
-      { kind: 'learning', repo: '/r', date: '2026-10-08', heading: '' },
     ]) {
       assert.equal(view.deleteKeyFromDataset(ds), null, JSON.stringify(ds));
     }
@@ -3931,8 +4189,7 @@ describe('deleteRequest', () => {
   test('builds the URL and body of each kind, with the token header', () => {
     const cases = [
       ['preplan', { slug: 'a' }, '/api/preplan-delete', { repo: '/r', slug: 'a' }],
-      ['deferred', { id: 'd-1' }, '/api/deferred-delete', { repo: '/r', id: 'd-1' }],
-      ['learning', { date: '2026-10-08', heading: 'h' }, '/api/learning-delete', { repo: '/r', date: '2026-10-08', heading: 'h' }],
+      ['item', { ids: ['20261213T101500Z-3f9a1c'] }, '/api/item-delete', { repo: '/r', ids: ['20261213T101500Z-3f9a1c'] }],
     ];
     for (const [kind, key, url, body] of cases) {
       const req = view.deleteRequest('tok', kind, '/r', key);
@@ -3951,12 +4208,11 @@ describe('deleteRequest', () => {
 
   test('returns null for an empty key field, an empty token or repo, or an unknown kind', () => {
     assert.equal(view.deleteRequest('tok', 'preplan', '/r', { slug: '' }), null);
-    assert.equal(view.deleteRequest('tok', 'deferred', '/r', { id: '' }), null);
-    assert.equal(view.deleteRequest('tok', 'learning', '/r', { date: '2026-10-08', heading: '' }), null);
-    assert.equal(view.deleteRequest('tok', 'learning', '/r', { date: '', heading: 'h' }), null);
-    assert.equal(view.deleteRequest('tok', 'deferred', '/r', null), null);
-    assert.equal(view.deleteRequest('', 'deferred', '/r', { id: 'd-1' }), null);
-    assert.equal(view.deleteRequest('tok', 'deferred', '', { id: 'd-1' }), null);
+    assert.equal(view.deleteRequest('tok', 'item', '/r', { ids: [] }), null);
+    assert.equal(view.deleteRequest('tok', 'item', '/r', { ids: ['d-1', ''] }), null);
+    assert.equal(view.deleteRequest('tok', 'item', '/r', null), null);
+    assert.equal(view.deleteRequest('', 'item', '/r', { ids: ['d-1'] }), null);
+    assert.equal(view.deleteRequest('tok', 'item', '', { ids: ['d-1'] }), null);
     assert.equal(view.deleteRequest('tok', 'run', '/r', { id: 'd-1' }), null);
   });
 });
@@ -3993,6 +4249,257 @@ describe('deleteResultText', () => {
       ok: false,
       text: 'The request did not reach the dashboard. Check that it runs, then retry.',
     });
+  });
+});
+
+// --- Activity tab: severity filter, selection, and delete of items ---------------
+
+describe('severityChipOf', () => {
+  test('critical counts under high; an empty or unknown severity is none', () => {
+    const cases = { critical: 'high', high: 'high', medium: 'medium', low: 'low', info: 'info', none: 'none', '': 'none', urgent: 'none', all: 'none' };
+    for (const [severity, chip] of Object.entries(cases)) assert.equal(view.severityChipOf(severity), chip, severity);
+    assert.equal(view.severityChipOf(undefined), 'none');
+  });
+});
+
+describe('filterDeferred and severityCounts', () => {
+  const rows = [
+    { id: '1', priority: 'high', severity: 'critical' },
+    { id: '2', priority: 'high', severity: 'low' },
+    { id: '3', priority: 'low', severity: 'high' },
+    { id: '4', priority: 'low', severity: '' },
+  ];
+  const ids = (priority, severity) => view.filterDeferred(rows, priority, severity).map((row) => row.id);
+
+  test('an item must match both filters', () => {
+    assert.deepEqual(ids('all', 'all'), ['1', '2', '3', '4']);
+    assert.deepEqual(ids('high', 'all'), ['1', '2']);
+    assert.deepEqual(ids('all', 'high'), ['1', '3']);
+    assert.deepEqual(ids('high', 'high'), ['1']);
+    assert.deepEqual(ids('high', 'none'), []);
+    assert.deepEqual(view.filterDeferred(undefined, 'all', 'all'), []);
+  });
+
+  test('severityCounts has one count for each chip, in chip order', () => {
+    const counts = view.severityCounts(rows);
+    assert.deepEqual(Object.keys(counts), view.SEVERITY_CHIPS);
+    assert.deepEqual(counts, { all: 4, high: 2, medium: 0, low: 1, info: 0, none: 1 });
+  });
+});
+
+describe('selection of items', () => {
+  test('itemPickKey holds the repo and the id, and is empty when one of them is empty', () => {
+    assert.equal(view.itemPickKey('/a', 'd-1'), '/a\nd-1');
+    assert.equal(view.itemPickKey('', 'd-1'), '');
+    assert.equal(view.itemPickKey('/a', undefined), '');
+  });
+
+  test('prunePicked drops each key that is not shown or not selected', () => {
+    const picked = { a: true, b: true, c: false };
+    assert.deepEqual(view.prunePicked(picked, ['a', 'c', 'd', '']), { a: true });
+    assert.deepEqual(picked, { a: true, b: true, c: false });
+    assert.deepEqual(view.prunePicked(undefined, ['a']), {});
+  });
+
+  test('setPicked changes only its keys and returns a new object', () => {
+    const picked = { a: true };
+    assert.deepEqual(view.setPicked(picked, ['b', 'c'], true), { a: true, b: true, c: true });
+    assert.deepEqual(view.setPicked(picked, ['a'], false), {});
+    assert.deepEqual(picked, { a: true });
+  });
+
+  test('activityRows gives the rows that the scope and both filters show, so an item that left is pruned', () => {
+    const repos = [
+      { root: '/a', deferred: [
+        { id: 'd-1', priority: 'high', severity: 'low' }, { id: 'd-2', priority: 'high', severity: 'high' },
+      ], learnings: [{ id: 'l-1' }] },
+      { root: '/b', deferred: [{ id: 'd-3', priority: 'high', severity: 'low' }] },
+    ];
+    const ui = Object.assign(view.defaultUi(), { deferredPriority: 'high', deferredSeverity: 'low' });
+    const keys = (rows) => rows.map((row) => row.key);
+    const all = view.activityRows(repos, new Set(), ui);
+    assert.deepEqual(keys(all.deferred), ['/a\nd-1', '/b\nd-3']);
+    assert.deepEqual(keys(all.learnings), ['/a\nl-1']);
+    assert.deepEqual(keys(view.activityRows(repos, new Set(['/b']), ui).deferred), ['/b\nd-3']);
+
+    const picked = view.setPicked({}, keys(all.deferred), true);
+    const later = view.activityRows([repos[0]], new Set(), ui);
+    assert.deepEqual(view.prunePicked(picked, keys(later.deferred)), { '/a\nd-1': true });
+  });
+});
+
+describe('deleteItemsQuestion', () => {
+  const items = (inGit, notInGit) => [
+    ...Array.from({ length: inGit }, () => ({ inGit: true })),
+    ...Array.from({ length: notInGit }, () => ({ inGit: false })),
+  ];
+  for (const [inGit, notInGit, want] of [
+    [1, 0, 'Delete 1 item?'],
+    [3, 0, 'Delete 3 items?'],
+    [59, 5, 'Delete 64 items? 5 are not in git yet, so you cannot restore them.'],
+    [2, 1, 'Delete 3 items? 1 is not in git yet, so you cannot restore it.'],
+    [0, 1, 'Delete 1 item? It is not in git yet, so you cannot restore it.'],
+  ]) {
+    test(`${inGit} in git, ${notInGit} not in git`, () => {
+      assert.equal(view.deleteItemsQuestion(items(inGit, notInGit)), want);
+    });
+  }
+
+  test('an item with no inGit counts as not in git', () => {
+    assert.match(view.deleteItemsQuestion([{}]), /It is not in git yet/);
+  });
+});
+
+describe('deleteBatches', () => {
+  test('one repo for each batch, in the order of the first item of each repo', () => {
+    assert.deepEqual(
+      view.deleteBatches([{ repo: '/b', id: '1' }, { repo: '/a', id: '2' }, { repo: '/b', id: '3' }], view.DELETE_BATCH_MAX),
+      [{ repo: '/b', ids: ['1', '3'] }, { repo: '/a', ids: ['2'] }]);
+    assert.deepEqual(view.deleteBatches([], view.DELETE_BATCH_MAX), []);
+  });
+
+  test('a batch holds at most 500 ids', () => {
+    assert.equal(view.DELETE_BATCH_MAX, 500);
+    const items = Array.from({ length: 1001 }, (_, i) => ({ repo: '/a', id: String(i) }));
+    const batches = view.deleteBatches(items, view.DELETE_BATCH_MAX);
+    assert.deepEqual(batches.map((b) => b.ids.length), [500, 500, 1]);
+    assert.deepEqual(batches.flatMap((b) => b.ids), items.map((item) => item.id));
+  });
+});
+
+describe('deleteItemsRun', () => {
+  const batches = [{ repo: '/a', ids: ['1', '2'] }, { repo: '/b', ids: ['3'] }, { repo: '/c', ids: ['4'] }];
+  // Answers the batches in order and keeps the repos that got a request.
+  function server(answers) {
+    const sent = [];
+    return { sent, post: (batch) => {
+      sent.push(batch.repo);
+      return Promise.resolve(answers[sent.length - 1]);
+    } };
+  }
+  const ok = (deleted, failed = []) => ({ status: 200, body: { deleted, alreadyGone: 0, failed, message: '' } });
+
+  test('sends each batch in order and gives null when all are done', async () => {
+    const s = server([ok(2), ok(1), ok(0)]);
+    assert.equal(await view.deleteItemsRun(batches, s.post), null);
+    assert.deepEqual(s.sent, ['/a', '/b', '/c']);
+    assert.equal(await view.deleteItemsRun([], s.post), null);
+  });
+
+  test('stops at the first failed request and shows what was deleted', async () => {
+    const s = server([ok(2), { status: 500, body: { error: { message: 'The item store failed.', suggestion: 'Retry.' } } }]);
+    assert.equal(await view.deleteItemsRun(batches, s.post),
+      'Deleted 2 items.\n/b:\nThe item store failed. Retry.\nThe delete stopped. It did not try 1 more item.');
+    assert.deepEqual(s.sent, ['/a', '/b']);
+  });
+
+  test('a 200 with failed items stops too and shows the error text of each entry', async () => {
+    const s = server([ok(0, [{ id: '1', error: 'permission denied' }, { id: '2', error: 'file is refused' }])]);
+    assert.equal(await view.deleteItemsRun(batches, s.post),
+      'Deleted 0 items.\n/a:\n1: permission denied\n2: file is refused\nThe delete stopped. It did not try 2 more items.');
+    assert.deepEqual(s.sent, ['/a']);
+  });
+
+  test('a failure of the last batch names no item that was not tried', async () => {
+    const s = server([{ status: 0, body: null }]);
+    assert.equal(await view.deleteItemsRun([batches[1]], s.post),
+      'Deleted 0 items.\n/b:\nThe request did not reach the dashboard. Check that it runs, then retry.');
+  });
+});
+
+describe('render Activity severity chips and select controls', () => {
+  const repos = [
+    { root: '/a', name: 'a', deferred: [
+      { id: 'd-1', priority: 'high', severity: 'critical', description: 'one' },
+      { id: 'd-2', priority: 'high', severity: 'low', description: 'two' },
+      { id: 'd-3', priority: 'low', severity: 'high', description: 'three' },
+    ], learnings: [{ id: 'l-1', date: '2026-10-08', heading: 'h', branch: 'main' }] },
+  ];
+  const draw = (ui) => render.activityPanel(fakeDoc(), view, repos, new Set(), Object.assign(view.defaultUi(), ui));
+  const withAttr = (node, attr) => findAll(node, (n) => attr in n.attrs);
+  const chipCounts = (grid, attr) => Object.fromEntries(
+    withAttr(grid, attr).map((c) => [c.attrs[attr], oneByClass(c, 'chip-n').textContent]));
+
+  test('the severity row has the chips of SEVERITY_CHIPS after the priority row', () => {
+    const grid = draw({});
+    assert.deepEqual(byClass(grid, 'act-filter').map((bar) => bar.attrs['aria-label']),
+      ['Filter deferred items by priority', 'Filter deferred items by severity']);
+    assert.deepEqual(withAttr(grid, 'data-act-severity').map((c) => c.attrs['data-act-severity']), view.SEVERITY_CHIPS);
+    assert.deepEqual(chipCounts(grid, 'data-act-severity'), { all: '3', high: '2', medium: '0', low: '1', info: '0', none: '0' });
+  });
+
+  test('with both filters set, the list, its count and the chip counts hold only items that match both', () => {
+    const grid = draw({ deferredPriority: 'high', deferredSeverity: 'high' });
+    assert.deepEqual(byClass(grid.children[0], 'act-row').map((row) => row.attrs['data-detail']), ['deferred:d-1']);
+    assert.equal(textOf(oneByClass(grid.children[0], 'list-title')), 'Open deferred (1)');
+    assert.deepEqual(chipCounts(grid, 'data-act-priority'), { all: '2', high: '1', medium: '0', low: '1' });
+    assert.deepEqual(chipCounts(grid, 'data-act-severity'), { all: '2', high: '1', medium: '0', low: '1', info: '0', none: '0' });
+  });
+
+  test('each box has its own controls; data-item-pick is the itemPickKey of each row shown', () => {
+    const grid = draw({ deferredSeverity: 'low' });
+    const picks = (box) => withAttr(box, 'data-item-pick').map((n) => n.attrs['data-item-pick']);
+    assert.deepEqual(picks(grid.children[0]), [view.itemPickKey('/a', 'd-2')]);
+    assert.deepEqual(picks(grid.children[1]), [view.itemPickKey('/a', 'l-1')]);
+    assert.deepEqual(withAttr(grid, 'data-item-pick-all').map((n) => n.attrs['data-item-pick-all']), ['deferred', 'learnings']);
+    assert.deepEqual(withAttr(grid, 'data-item-delete').map((n) => n.attrs['data-item-delete']), ['deferred', 'learnings']);
+    for (const box of byClass(grid, 'act-pick')) assert.equal(box.attrs.type, 'checkbox');
+  });
+
+  test('the count, the select-all state and Delete selected follow the selection of the box', () => {
+    const none = draw({}).children[0];
+    assert.equal(textOf(oneByClass(none, 'act-picked')), 'Select rows to delete them');
+    assert.equal(oneByClass(none, 'act-delete').disabled, true);
+    assert.equal(textOf(oneByClass(none, 'act-all')), 'select all shown');
+
+    const some = draw({ itemPicked: { '/a\nd-1': true } });
+    const all = withAttr(some.children[0], 'data-item-pick-all')[0];
+    assert.equal(textOf(oneByClass(some.children[0], 'act-picked')), '1 selected');
+    assert.ok(!oneByClass(some.children[0], 'act-delete').disabled);
+    assert.deepEqual([all.checked, all.indeterminate], [false, true]);
+    assert.deepEqual(withAttr(some.children[0], 'data-item-pick').map((n) => n.checked), [true, false, false]);
+    assert.equal(oneByClass(some.children[1], 'act-delete').disabled, true);
+
+    const full = draw({ itemPicked: { '/a\nd-1': true, '/a\nd-2': true, '/a\nd-3': true } }).children[0];
+    const fullAll = withAttr(full, 'data-item-pick-all')[0];
+    assert.deepEqual([fullAll.checked, fullAll.indeterminate], [true, false]);
+  });
+
+  test('a filter with no match hides the controls and keeps both chip rows', () => {
+    const box = draw({ deferredSeverity: 'info' }).children[0];
+    assert.equal(byClass(box, 'act-tools').length, 0);
+    assert.equal(byClass(box, 'act-filter').length, 2);
+    assert.equal(oneByClass(box, 'generic-line').textContent, 'No deferred items match this filter');
+  });
+});
+
+describe('app.js selection wiring', () => {
+  const app = fs.readFileSync(path.join(__dirname, '../static/app.js'), 'utf8');
+  // The source text from the first use of from up to the next use of to.
+  function between(from, to) {
+    const start = app.indexOf(from);
+    assert.ok(start >= 0, `app.js has no ${from}`);
+    return app.slice(start, app.indexOf(to, start));
+  }
+
+  test('a change of a filter or of the scope clears the selection', () => {
+    assert.ok(between('function applyScope(', '\n}\n').includes('ui.itemPicked = {};'));
+    for (const name of ['ui.deferredPriority = ', 'ui.deferredSeverity = ']) {
+      assert.ok(between(name, '}').includes('ui.itemPicked = {'), name);
+    }
+  });
+
+  test('render prunes the selection before the draw, whatever tab is open', () => {
+    const r = between('function render(', '\n}\n');
+    assert.ok(r.indexOf('view.prunePicked(') >= 0);
+    assert.ok(r.indexOf('view.prunePicked(') < r.indexOf('view.panelsToDraw('));
+  });
+
+  test('focusKeyOf and restoreFocus know each new control', () => {
+    for (const attr of ['data-act-severity', 'data-item-pick', 'data-item-pick-all', 'data-item-delete']) {
+      assert.ok(between('function focusKeyOf(', '\n}\n').includes(`hasAttribute('${attr}')`), attr);
+      assert.ok(between('function restoreFocus(', '\n}\n').includes(`[${attr}]`), attr);
+    }
   });
 });
 
@@ -4325,19 +4832,10 @@ describe('deletePrompt', () => {
     }
   });
 
-  test('deferred', () => {
-    assert.equal(view.deletePrompt({ kind: 'deferred', repo: '/r', key: { id: 'd-1' }, label: 'd-1' }),
-      'Delete deferred item d-1?\nThis removes the item for good. It is not resolved, it is gone.\nYou cannot undo this.');
-  });
-
-  test('learning', () => {
-    assert.equal(view.deletePrompt({ kind: 'learning', repo: '/r', key: { date: '2026-10-08', heading: 'h one' }, label: 'h one' }),
-      'Delete learning "h one"?\nThis removes the entry from the learnings log for good.\nYou cannot undo this.');
-  });
-
   test('a null target or an unknown kind gives an empty text', () => {
     assert.equal(view.deletePrompt(null), '');
     assert.equal(view.deletePrompt({ kind: 'run', label: 'x' }), '');
+    assert.equal(view.deletePrompt({ kind: 'item', label: 'x' }), '');
   });
 });
 
@@ -4345,7 +4843,7 @@ describe('render emptyState', () => {
   const cases = [
     ['none-in-scope', undefined, 'No pipelines for the selected repos.'],
     ['no-deferred', undefined, 'No open deferred items.'],
-    ['no-learnings', undefined, 'No learnings today.'],
+    ['no-learnings', undefined, 'No learnings.'],
     ['no-history', undefined, 'No finished runs for the selected repos.'],
     ['no-history-outcome', undefined, 'No runs match this filter'],
     ['no-pipelines', view.emptyText({ repos: [] }), view.emptyText({ repos: [] })],
@@ -6033,7 +6531,7 @@ describe('render detailBody', () => {
   });
 
   test('a learning item has an empty text element that the page fills later', () => {
-    const item = view.detailItem(FIXTURE, 'learning:2026-10-08:ship: harden reads the reasoning of the deferring agent');
+    const item = view.detailItem(FIXTURE, 'learning:l-21');
     const body = render.detailBody(fakeDoc(), item);
     const text = oneByClass(body, 'detail-text');
     assert.equal(text.textContent, '');
@@ -6064,6 +6562,110 @@ describe('render detailBody', () => {
     for (const n of findAll(body, () => true)) {
       for (const k of Object.keys(n.attrs)) assert.equal(k, 'tabindex', `attribute ${k} on ${n.tagName}`);
     }
+  });
+});
+
+describe('render itemEditor', () => {
+  const build = (edit) => render.itemEditor(fakeDoc(), view, edit);
+  // The fake document has no select: an editor starts with no value.
+  const shown = (editor) => ['field', 'save', 'cancel', 'reload'].filter((name) => !editor[name].hidden);
+
+  test('loading, failed and gone show a message and no field', () => {
+    const editor = build(editAfter(EDIT_OPEN));
+    assert.deepEqual(shown(editor), []);
+    assert.equal(oneByClass(editor.node, 'edit-message').textContent, 'Loading…');
+    editor.sync(editAfter(EDIT_OPEN, { type: 'read', status: 404, body: null }));
+    assert.deepEqual(shown(editor), []);
+    assert.equal(oneByClass(editor.node, 'edit-message').textContent, 'This item is no longer open.');
+    editor.sync(editAfter(EDIT_OPEN, { type: 'read', status: 500, body: null }));
+    assert.deepEqual(shown(editor), ['reload']);
+  });
+
+  test('Save and Cancel are active in dirty only', () => {
+    const editor = build(editClean());
+    assert.deepEqual(shown(editor), ['field', 'save', 'cancel']);
+    for (const [edit, active] of [[editClean(), false], [editDirty(), true], [editSaving(), false], [editConflict(), false]]) {
+      editor.sync(edit);
+      assert.deepEqual([editor.save.disabled, editor.cancel.disabled], [!active, !active], edit.status);
+      assert.deepEqual([editor.field.readOnly, editor.menu.disabled], [edit.status === 'saving', edit.status === 'saving']);
+    }
+  });
+
+  test('sync writes the field only when the text differs, so the cursor stays', () => {
+    const editor = build(editClean());
+    let value = editor.field.value;
+    let writes = 0;
+    Object.defineProperty(editor.field, 'value', { get: () => value, set: (v) => { writes += 1; value = v; } });
+    value = 'my text';
+    editor.sync(editDirty());
+    editor.sync(view.editNext(editDirty(), { type: 'warn' }));
+    editor.sync(editSaving());
+    assert.equal(writes, 0);
+    editor.sync(editConflict());
+    assert.deepEqual([writes, value], [1, 'text of another session']);
+  });
+
+  test('the priority menu shows for a deferred item only', () => {
+    const editor = build(editClean());
+    const label = oneByClass(editor.node, 'edit-menu');
+    assert.equal(label.hidden, false);
+    assert.equal(editor.menu.value, 'medium');
+    assert.deepEqual(editor.menu.children.map((o) => o.value), ['', 'high', 'medium', 'low']);
+    editor.sync(editAfter(EDIT_OPEN, { type: 'read', status: 200, body: itemBody({}, { kind: 'learning', priority: '' }) }));
+    assert.equal(label.hidden, true);
+  });
+
+  test('a priority outside the menu shows the empty option', () => {
+    const editor = build(editAfter(EDIT_OPEN, { type: 'read', status: 200, body: itemBody({}, { priority: 'urgent' }) }));
+    assert.equal(editor.menu.value, '');
+  });
+
+  test('a refused save shows the new text in the field and the text of the user below it', () => {
+    const editor = build(editClean());
+    assert.equal(oneByClass(editor.node, 'edit-theirs').hidden, true);
+    editor.sync(editConflict());
+    assert.equal(editor.field.value, 'text of another session');
+    assert.equal(oneByClass(editor.node, 'edit-theirs').hidden, false);
+    assert.equal(oneByClass(editor.node, 'edit-theirs-text').textContent, 'my text');
+  });
+
+  test('markup in each text stays text', () => {
+    const html = '<img src=x onerror=alert(1)>';
+    const edit = Object.assign(editConflict(), { body: html, theirs: html, message: html });
+    const editor = build(edit);
+    assert.equal(editor.field.value, html);
+    for (const cls of ['edit-theirs-text', 'edit-message']) {
+      const node = oneByClass(editor.node, cls);
+      assert.deepEqual([node.textContent, node.children.length], [html, 0], cls);
+    }
+  });
+});
+
+describe('render repeatList', () => {
+  test('an item with no repeat has no list', () => {
+    assert.equal(render.repeatList(fakeDoc(), view.detailItem(FIXTURE, 'deferred:d-13')), null);
+    assert.equal(render.repeatList(fakeDoc(), { title: 't' }), null);
+  });
+
+  test('one button for each repeat, with its key; no data-detail, which names a row of the page', () => {
+    const list = render.repeatList(fakeDoc(), view.detailItem(FIXTURE, 'deferred:d-12'));
+    const buttons = byClass(list, 'repeat-link');
+    assert.equal(list.children[0].textContent, 'Repeats (2)');
+    assert.deepEqual(buttons.map((b) => [b.tagName, b.attrs.type, b.textContent, b.attrs['data-repeat']]), [
+      ['button', 'button', 'Repeat d-9', 'repeat:d-9'],
+      ['button', 'button', 'Repeat d-10', 'repeat:d-10'],
+    ]);
+    for (const b of buttons) assert.equal(b.attrs['data-detail'], undefined);
+  });
+
+  test('the list of a repeat starts with the root item and marks the open repeat', () => {
+    const list = render.repeatList(fakeDoc(), view.detailItem(FIXTURE, 'repeat:d-10'));
+    assert.equal(list.children[0].textContent, 'Repeats (2)');
+    assert.deepEqual(byClass(list, 'repeat-link').map((b) => [b.textContent, b.attrs['data-repeat'], b.attrs['aria-current']]), [
+      ['Root item d-12', 'deferred:d-12', undefined],
+      ['Repeat d-9', 'repeat:d-9', undefined],
+      ['Repeat d-10', 'repeat:d-10', 'true'],
+    ]);
   });
 });
 
@@ -6544,10 +7146,12 @@ describe('render.js browser global fallback', () => {
       'historyTable',
       'instructionRows',
       'issuesTile',
+      'itemEditor',
       'loneWaitCard',
       'packDimensionGrid',
       'pipelineBlock',
       'preplanPanel',
+      'repeatList',
       'resultBody',
       'roundsBody',
       'scopedTitle',
@@ -7137,5 +7741,35 @@ describe('app.js detail load wiring', () => {
     assert.ok(app.includes('runDetail: new Map(),'));
     assert.ok(app.includes('sessionDetail: new Map(),'));
     assert.ok(app.includes('blocks.push({ key: key, repo: repo, pipeline: p, node: node });'));
+  });
+});
+
+describe('app.js item editor wiring', () => {
+  const app = fs.readFileSync(path.join(__dirname, '../static/app.js'), 'utf8');
+  // The text of the top-level function that starts with sig, up to its closing brace at column 0.
+  function body(sig) {
+    const start = app.indexOf(sig);
+    assert.ok(start >= 0, `app.js has no ${sig}`);
+    return app.slice(start, app.indexOf('\n}\n', start));
+  }
+
+  test('a snapshot leaves a viewer with a text of the user as it is, and never builds the editor again', () => {
+    const r = body('function refreshDetail(');
+    const hold = r.indexOf('if (!force && view.editHolds(ui.edit)) return;');
+    assert.ok(hold >= 0);
+    assert.ok(hold < r.indexOf('loadItem(') && hold < r.indexOf('updateDetail(item)'));
+    assert.ok(r.includes('if (ui.edit) updateDetail(item);'));
+    assert.ok(!body('function updateDetail(').includes('itemEditor'));
+  });
+
+  test('only a click on Save sends a save', () => {
+    assert.equal(app.split('saveEdit').length - 1, 2);
+    assert.ok(body('function wireEditor(').includes("editor.save.addEventListener('click', saveEdit);"));
+  });
+
+  test('Close, Esc and a click on a repeat each ask leaveAllowed first', () => {
+    assert.ok(app.includes('if (leaveAllowed()) detailDialog.close();'));
+    assert.ok(app.includes('if (!leaveAllowed()) event.preventDefault();'));
+    assert.ok(body('function openRepeat(').includes('if (leaveAllowed()) openDetail('));
   });
 });

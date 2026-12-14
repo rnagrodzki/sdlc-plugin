@@ -1,16 +1,17 @@
 package tools
 
 import (
+	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/rnagrodzki/sdlc-plugin/internal/items"
 	"github.com/rnagrodzki/sdlc-plugin/internal/mcpserver"
-	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
 	"github.com/rnagrodzki/sdlc-plugin/internal/worktree"
 )
 
@@ -18,50 +19,70 @@ import (
 // learnings_log tool
 // ---------------------------------------------------------------------------
 
-// learningsLogHeader is written once, when the log file does not yet exist.
-const learningsLogHeader = "# SDLC Execution Learnings\n"
-
-// learningsLogPath returns the absolute path to the learnings log file.
-func learningsLogPath(root string) string {
-	return filepath.Join(root, paths.DataDir, paths.LearningsSubdir, "log.md")
-}
+// Limits of the read action. A struct tag cannot use a constant, so the texts of
+// the input schema repeat these numbers, and a test compares them.
+const (
+	learningsReadMax     = 200
+	learningsReadDefault = 50
+	learningsOffsetMax   = items.ListMaxFiles
+)
 
 // LearningsLogIn is the input for the learnings_log tool.
 type LearningsLogIn struct {
 	// Action selects the operation: "append", "read", "remove", or "stats".
 	Action string `json:"action" jsonschema:"enum=append,enum=read,enum=remove,enum=stats" jsonschema_description:"Selects the operation: \"append\", \"read\", \"remove\", or \"stats\"."`
-	// Entry is the markdown block to append (required for "append"). It is
-	// written verbatim, separated from surrounding content by one blank
-	// line; do not include a leading or trailing blank line. Must not
-	// contain a blank line ("\n\n") — that is the entry delimiter.
-	Entry string `json:"entry,omitempty" jsonschema_description:"Markdown block to append (required for action \"append\"). Written verbatim, separated from surrounding content by one blank line; do not include a leading or trailing blank line. Must not contain a blank line (the entry delimiter)."`
-	// TailLines, for "read", limits the returned content to the last N
-	// lines. Zero (default) returns the whole file.
-	TailLines int `json:"tailLines,omitempty" jsonschema_description:"For action \"read\", limits the returned content to the last N lines. Zero (default) returns the whole file."`
-	// Indices, for "remove", selects which entries to delete.
-	Indices []int `json:"indices,omitempty" jsonschema_description:"1-indexed entry numbers to remove (required for action \"remove\"). Entries are blocks separated by blank lines, header excluded."`
-	// RunID, for "append", tags the entry for later linkage to an execution run.
-	RunID string `json:"runId,omitempty" jsonschema_description:"Execution run ID to tag this entry for later linkage."`
-	// Branch, for "append", tags the entry with the branch name for later linkage.
-	Branch string `json:"branch,omitempty" jsonschema_description:"Branch name to tag this entry for later linkage."`
+	// Entry is the text of the failure log entry (required for "append"). Its
+	// first line is the key of the item.
+	Entry string `json:"entry,omitempty" jsonschema_description:"Markdown text of the entry (required for action \"append\"). append only. The first line is the key: an entry with the same first line is added to the open item. Blank lines are allowed. Secrets, email addresses and paths of the home directory are masked before the write. A key over 500 characters and a text over 32768 bytes are cut. Example: \"## 2026-12-13 — execute: short title\\nWhat failed. Rule: what to do next time\""`
+	// IDs, for "remove", selects which entries to delete.
+	IDs []string `json:"ids,omitempty" jsonschema_description:"JSON array of 1 to 500 item ids from read. remove only. A repeated id counts one time. Example: [\"20261213T101500Z-3f9a1c\"]"`
+	// Limit, for "read", is the number of entries in the result.
+	Limit int `json:"limit,omitempty" jsonschema_description:"Integer 1 to 200. read only. Absent or 0: 50. Example: 50"`
+	// Offset, for "read", is the number of newer entries to skip.
+	Offset int `json:"offset,omitempty" jsonschema_description:"Integer 0 to 20000, entries to skip. read only. Absent: 0. Example: 50"`
+	// RunID, for "append", links the entry to an execution run.
+	RunID string `json:"runId,omitempty" jsonschema_description:"Run id that links the entry to an execution run. append only. Example: \"20260912T100024\""`
+	// Branch, for "append", links the entry to the branch of the run.
+	Branch string `json:"branch,omitempty" jsonschema_description:"Branch name of the run. append only. stats takes the category of the entry from it. Example: \"feat/x\""`
 }
 
 // LearningsLogOut is the output for the learnings_log tool.
 type LearningsLogOut struct {
-	OK      bool               `json:"ok"`
-	Action  string             `json:"action"`
-	Path    string             `json:"path"`
-	Exists  bool               `json:"exists"`
-	Changed bool               `json:"changed"`
-	Content string             `json:"content,omitempty"`
-	Next    string             `json:"next"`
-	Stats   *LearningsStatsOut `json:"stats,omitempty"`
+	OK     bool   `json:"ok" jsonschema_description:"Always true: a failed call returns an error."`
+	Action string `json:"action" jsonschema_description:"The action that ran."`
+	// Path is the item directory, from the root of the active worktree.
+	Path   string `json:"path" jsonschema_description:"The item directory, from the root of the active worktree."`
+	Exists bool   `json:"exists" jsonschema_description:"True when the item directory exists after the call."`
+	// ID is the id of the root item, for "append".
+	ID string `json:"id,omitempty" jsonschema_description:"append only: the id of the item that holds the entry. A repeat gives the id of the first item with this key."`
+	// Changed is false for an append whose text is there already.
+	Changed bool `json:"changed" jsonschema_description:"True when the call wrote or deleted a file. append gives false when the item holds the text already. read and stats always give false."`
+	// Deleted and AlreadyGone hold ids of the input of a remove.
+	Deleted     []string `json:"deleted,omitempty" jsonschema_description:"remove only: each id of the input whose entry was deleted, with its repeats. Two ids of one entry give one id here. Absent when none."`
+	AlreadyGone []string `json:"alreadyGone,omitempty" jsonschema_description:"remove only: each id of the input that had no file. Absent when none."`
+	Warnings    []string `json:"warnings" jsonschema_description:"One text for each file that a read, a remove or a stats skipped or could not delete, and one text when append cut the entry. Never null."`
+	// Entries is the page of a read. It is never null.
+	Entries []LearningEntryOut `json:"entries" jsonschema_description:"read only: one page of entries, newest first. Never null."`
+	Total   int                `json:"total" jsonschema_description:"read only: the number of entries on all pages. stats gives the number of entries in stats.totalEntries."`
+	Next    string             `json:"next" jsonschema_description:"The next action of the caller."`
+	Stats   *LearningsStatsOut `json:"stats,omitempty" jsonschema_description:"stats only: the counts of the failure log."`
+}
+
+// LearningEntryOut is one failure log entry: a root item and its repeats.
+type LearningEntryOut struct {
+	ID      string `json:"id" jsonschema_description:"The id of the entry. remove takes it."`
+	Key     string `json:"key" jsonschema_description:"The first line of the entry."`
+	Created string `json:"created" jsonschema_description:"The time of the first append. RFC 3339, UTC."`
+	Run     string `json:"run,omitempty" jsonschema_description:"The runId of the first append. Absent when it had none."`
+	Branch  string `json:"branch,omitempty" jsonschema_description:"The branch of the first append. Absent when it had none."`
+	Body    string `json:"body" jsonschema_description:"The text of the first append, then the new lines of each repeat, with a blank line between them."`
+	Repeats int    `json:"repeats" jsonschema_description:"The number of later appends with the same key that added lines."`
 }
 
 // LearningsStatsOut is the aggregated result of the "stats" action: entry
 // counts by inferred category and skill, the top recurring mined lessons,
-// and a recent-failure count. Never an error — an empty or missing log
-// simply comes back with zero counts.
+// and a recent-failure count. A missing or empty item directory gives zero
+// counts.
 type LearningsStatsOut struct {
 	TotalEntries   int              `json:"totalEntries"`
 	ByCategory     map[string]int   `json:"byCategory"`
@@ -72,7 +93,7 @@ type LearningsStatsOut struct {
 }
 
 // PatternSummary describes one recurring "Rule: ..." lesson mined from
-// entries in the learnings log.
+// entries in the failure log.
 type PatternSummary struct {
 	Pattern  string `json:"pattern"`
 	Count    int    `json:"count"`
@@ -80,229 +101,238 @@ type PatternSummary struct {
 }
 
 // learningsLog is the core logic, separated from the handler for testability.
-// root is always the MAIN worktree root (resolved by the registered handler)
-// so that entries written from a feature worktree still land in the one
-// persistent log — a feature worktree's local .sdlc-v2/learnings/ is never
-// git-tracked and is lost the moment the worktree is removed.
-func learningsLog(root string, in LearningsLogIn) (LearningsLogOut, error) {
-	rel := paths.DataDir + "/learnings/log.md"
-	path := learningsLogPath(root)
+// worktreeRoot is the root of the ACTIVE worktree: git tracks the item files,
+// so an entry belongs to the branch of the work that it describes.
+func learningsLog(worktreeRoot string, in LearningsLogIn) (LearningsLogOut, error) {
+	return learningsLogAt(worktreeRoot, in, time.Now())
+}
 
+// learningsLogAt is learningsLog with the time of the call. An item id starts
+// with this time, so a test that needs an order of entries sets it.
+func learningsLogAt(worktreeRoot string, in LearningsLogIn, now time.Time) (LearningsLogOut, error) {
 	switch in.Action {
-	case "append":
-		return learningsAppend(path, rel, in.Entry, in.RunID, in.Branch)
-	case "read":
-		return learningsRead(path, rel, in.TailLines)
-	case "remove":
-		return learningsRemove(path, rel, in.Indices)
-	case "stats":
-		return learningsStats(path, rel)
+	case "append", "read", "remove", "stats":
 	default:
 		return LearningsLogOut{}, unknownActionError("learnings_log action", in.Action,
 			"; must be one of: append, read, remove, stats",
 			"set action to one of: \"append\", \"read\", \"remove\", \"stats\"")
 	}
+	if err := learningsCheckFields(in); err != nil {
+		return LearningsLogOut{}, err
+	}
+
+	var (
+		out LearningsLogOut
+		err error
+	)
+	switch in.Action {
+	case "append":
+		out, err = learningsAppend(worktreeRoot, in, now)
+	case "read":
+		out, err = learningsRead(worktreeRoot, in.Limit, in.Offset)
+	case "remove":
+		out, err = learningsRemove(worktreeRoot, in.IDs)
+	case "stats":
+		return learningsItemStats(worktreeRoot)
+	}
+	if err != nil {
+		return LearningsLogOut{}, err
+	}
+	return learningsFinish(worktreeRoot, in.Action, out), nil
 }
 
-func learningsAppend(path, rel, entry, runID, branch string) (LearningsLogOut, error) {
-	entry = strings.TrimSpace(entry)
+// learningsFinish sets the fields of out that each action fills in the same way.
+func learningsFinish(worktreeRoot, action string, out LearningsLogOut) LearningsLogOut {
+	info, err := os.Stat(items.Dir(worktreeRoot))
+	out.OK, out.Action, out.Path = true, action, itemsRelDir
+	out.Exists = err == nil && info.IsDir()
+	if out.Warnings == nil {
+		out.Warnings = []string{}
+	}
+	if out.Entries == nil {
+		out.Entries = []LearningEntryOut{}
+	}
+	return out
+}
+
+// learningsCheckFields refuses each field with an action that does not read it,
+// and a limit or an offset out of its range. The value 0, an empty text and an
+// empty list count as absent.
+func learningsCheckFields(in LearningsLogIn) error {
+	for _, f := range []struct {
+		name, action string
+		set          bool
+	}{
+		{"entry", "append", in.Entry != ""},
+		{"runId", "append", in.RunID != ""},
+		{"branch", "append", in.Branch != ""},
+		{"limit", "read", in.Limit != 0},
+		{"offset", "read", in.Offset != 0},
+		{"ids", "remove", len(in.IDs) > 0},
+	} {
+		if f.set && in.Action != f.action {
+			return &mcpserver.DomainError{
+				Msg:        fmt.Sprintf("action %q does not read the field %s. Nothing changed", in.Action, f.name),
+				Suggestion: fmt.Sprintf("Remove %s. Only %s reads it.", f.name, f.action),
+			}
+		}
+	}
+	for _, f := range []struct {
+		name       string
+		value, max int
+	}{
+		{"limit", in.Limit, learningsReadMax},
+		{"offset", in.Offset, learningsOffsetMax},
+	} {
+		if f.value < 0 || f.value > f.max {
+			return &mcpserver.DomainError{
+				Msg: fmt.Sprintf("%s %d is out of range", f.name, f.value),
+				Suggestion: fmt.Sprintf("limit is 1 to %d, offset is 0 to %d. The call has %s %d.",
+					learningsReadMax, learningsOffsetMax, f.name, f.value),
+			}
+		}
+	}
+	return nil
+}
+
+// learningsAppend implements the "append" action: it creates a learning item, or
+// adds the new lines of entry to the open item with the same first line.
+func learningsAppend(worktreeRoot string, in LearningsLogIn, now time.Time) (LearningsLogOut, error) {
+	entry := strings.TrimSpace(in.Entry)
 	if entry == "" {
 		return LearningsLogOut{}, &mcpserver.DomainError{
 			Msg:        "entry must not be empty",
-			Suggestion: "Provide a non-empty markdown block as the entry.",
+			Suggestion: "Pass entry with the text of the lesson.",
 		}
 	}
-	if strings.Contains(entry, "\n\n") {
-		return LearningsLogOut{}, &mcpserver.DomainError{
-			Msg:        "entry must not contain a blank line (\"\\n\\n\"); blank lines delimit entries in the log",
-			Suggestion: "Use single newlines within an entry. Split multi-paragraph content into separate append calls, or join paragraphs with a single newline.",
-		}
-	}
+	key, _, _ := strings.Cut(entry, "\n")
 
-	if runID != "" {
-		entry = fmt.Sprintf("<!-- sdlc:run=%s branch=%s -->\n%s", runID, branch, entry)
-	}
-
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return LearningsLogOut{}, &mcpserver.InfraError{
-			Msg:        fmt.Sprintf("create learnings directory: %s", err.Error()),
-			Suggestion: "Check write permission on " + paths.DataDir + "/learnings and that its parent directory exists, then retry action=\"append\".",
-			Cause:      err,
-		}
-	}
-
-	existing, err := os.ReadFile(path)
-	exists := err == nil
-	if err != nil && !os.IsNotExist(err) {
-		return LearningsLogOut{}, &mcpserver.InfraError{
-			Msg:        fmt.Sprintf("read learnings log: %s", err.Error()),
-			Suggestion: "Check read permission on " + rel + " and that it is a regular file, then retry action=\"append\".",
-			Cause:      err,
-		}
-	}
-
-	var out strings.Builder
-	if exists {
-		out.Write(existing)
-		if !strings.HasSuffix(string(existing), "\n") {
-			out.WriteString("\n")
-		}
-		out.WriteString("\n")
-	} else {
-		out.WriteString(learningsLogHeader)
-		out.WriteString("\n")
-	}
-	out.WriteString(entry)
-	out.WriteString("\n")
-
-	if err := os.WriteFile(path, []byte(out.String()), 0o644); err != nil {
-		return LearningsLogOut{}, &mcpserver.InfraError{
-			Msg:        fmt.Sprintf("write learnings log: %s", err.Error()),
-			Suggestion: "Check write permission on " + rel + " and free disk space, then retry action=\"append\".",
-			Cause:      err,
-		}
-	}
-
-	return LearningsLogOut{
-		OK:      true,
-		Action:  "append",
-		Path:    rel,
-		Exists:  true,
-		Changed: true,
-		Next:    "Call action=\"read\" to see the full log.",
-	}, nil
-}
-
-func learningsRead(path, rel string, tailLines int) (LearningsLogOut, error) {
-	data, err := os.ReadFile(path)
+	created, err := items.Create(worktreeRoot, items.Item{
+		Kind:   items.KindLearning,
+		Key:    strings.TrimSpace(key),
+		Run:    in.RunID,
+		Branch: in.Branch,
+		Body:   entry,
+	}, now)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return LearningsLogOut{OK: true, Action: "read", Path: rel, Exists: false}, nil
-		}
-		return LearningsLogOut{}, &mcpserver.InfraError{
-			Msg:        fmt.Sprintf("read learnings log: %s", err.Error()),
-			Suggestion: "Check read permission on " + rel + " and that it is a regular file, then retry action=\"read\".",
-			Cause:      err,
-		}
+		return LearningsLogOut{}, itemsError("write the failure log entry", err)
 	}
 
-	content := string(data)
-	if tailLines > 0 {
-		lines := strings.Split(strings.TrimSuffix(content, "\n"), "\n")
-		if len(lines) > tailLines {
-			lines = lines[len(lines)-tailLines:]
-		}
-		content = strings.Join(lines, "\n")
+	out := LearningsLogOut{ID: created.GroupID, Changed: created.New, Warnings: created.Warnings}
+	switch {
+	case !created.New:
+		out.Next = "The entry is there already. Continue."
+	case created.GroupID != created.Item.ID:
+		out.Next = fmt.Sprintf("Entry added to item %s. The next commit_apply commits it.", created.GroupID)
+	default:
+		out.Next = "Entry written. The next commit_apply commits it."
 	}
-
-	return LearningsLogOut{
-		OK:      true,
-		Action:  "read",
-		Path:    rel,
-		Exists:  true,
-		Content: content,
-	}, nil
+	return out, nil
 }
 
-// learningsSplitEntries splits log content into its header and its entries.
-// Entries are blocks separated by a blank line ("\n\n"); the first block is
-// the header and is never an entry. A block holding only whitespace (left by
-// three or more newlines in a row) is not an entry either. remove and stats
-// both use this, so entry number N means the same entry in both.
-func learningsSplitEntries(content string) (header string, entries []string) {
-	blocks := strings.Split(content, "\n\n")
-	entries = make([]string, 0, len(blocks)-1)
-	for _, b := range blocks[1:] {
-		if strings.TrimSpace(b) != "" {
-			entries = append(entries, b)
-		}
-	}
-	return blocks[0], entries
-}
-
-// learningsJoin rebuilds a learnings log from its header and kept entries. The
-// caller passes each kept entry without trailing newlines.
-func learningsJoin(header string, kept []string) string {
-	var out strings.Builder
-	out.WriteString(strings.TrimRight(header, "\n"))
-	out.WriteString("\n")
-	if len(kept) > 0 {
-		out.WriteString("\n")
-		out.WriteString(strings.Join(kept, "\n\n"))
-		out.WriteString("\n")
-	}
-	return out.String()
-}
-
-func learningsRemove(path, rel string, indices []int) (LearningsLogOut, error) {
-	if len(indices) == 0 {
-		return LearningsLogOut{}, &mcpserver.DomainError{
-			Msg:        "indices must not be empty for action \"remove\"",
-			Suggestion: "Pass a non-empty indices array with 1-indexed entry numbers to remove.",
-		}
-	}
-
-	data, err := os.ReadFile(path)
+// learningsRead implements the "read" action: one page of the entries, newest
+// first. A limit of 0 is learningsReadDefault.
+func learningsRead(worktreeRoot string, limit, offset int) (LearningsLogOut, error) {
+	groups, warnings, err := items.List(worktreeRoot, items.KindLearning)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return LearningsLogOut{}, &mcpserver.DomainError{
-				Msg:        "learnings log does not exist; nothing to remove",
-				Suggestion: "Call action=\"read\" first to confirm the log exists before attempting removal.",
+		return LearningsLogOut{}, itemsError("read the failure log entries", err)
+	}
+	if limit == 0 {
+		limit = learningsReadDefault
+	}
+	slices.Reverse(groups)
+	start := min(offset, len(groups))
+	end := min(start+limit, len(groups))
+
+	entries := make([]LearningEntryOut, 0, end-start)
+	for _, g := range groups[start:end] {
+		row := g.Row()
+		entries = append(entries, LearningEntryOut{
+			ID:      row.ID,
+			Key:     row.Key,
+			Created: row.Created,
+			Run:     g.Root.Run,
+			Branch:  g.Root.Branch,
+			Body:    row.Description,
+			Repeats: row.Repeats,
+		})
+	}
+	next := "All entries read."
+	if end < len(groups) {
+		next = fmt.Sprintf("Call read with offset %d for the next entries.", end)
+	}
+	return LearningsLogOut{Warnings: warnings, Entries: entries, Total: len(groups), Next: next}, nil
+}
+
+// learningsRemove implements the "remove" action: it deletes the files of each
+// entry that ids names. An input error deletes nothing. A file that cannot be
+// closed stays, is named in the warnings, and does not stop the other entries.
+func learningsRemove(worktreeRoot string, ids []string) (LearningsLogOut, error) {
+	const what = "remove the failure log entries"
+
+	unique := items.UniqueIDs(ids)
+	refuse := func(msg string) (LearningsLogOut, error) {
+		return LearningsLogOut{}, &mcpserver.DomainError{
+			Msg:        msg + ". Nothing was deleted",
+			Suggestion: fmt.Sprintf("Pass 1 to %d item ids from read. The call has %d.", items.MaxIDs, len(unique)),
+		}
+	}
+	switch {
+	case len(unique) == 0:
+		return refuse("action \"remove\" needs ids")
+	case len(unique) > items.MaxIDs:
+		return refuse("ids holds too many item ids")
+	}
+	for _, id := range unique {
+		if !items.ValidID(id) {
+			return refuse(fmt.Sprintf("%q is not an item id", items.MaskLine(id)))
+		}
+	}
+
+	res, err := items.Delete(worktreeRoot, items.KindLearning, unique)
+	if err != nil {
+		if errors.Is(err, items.ErrInvalid) {
+			// The ids are valid here, so an item of the other kind is the cause.
+			for _, id := range unique {
+				if it, getErr := items.Get(worktreeRoot, id); getErr == nil && it.Item.Kind != items.KindLearning {
+					return LearningsLogOut{}, &mcpserver.DomainError{
+						Msg:        fmt.Sprintf("the item %s is not a failure log entry. Nothing was deleted", id),
+						Suggestion: "This id is a deferred item. Use ship_state deferred_resolve.",
+						Cause:      err,
+					}
+				}
 			}
 		}
-		return LearningsLogOut{}, &mcpserver.InfraError{
-			Msg:        fmt.Sprintf("read learnings log: %s", err.Error()),
-			Suggestion: "Check read permission on " + rel + " and that it is a regular file, then retry action=\"remove\".",
-			Cause:      err,
-		}
+		return LearningsLogOut{}, itemsError(what, err)
 	}
 
-	header, entries := learningsSplitEntries(string(data))
-	if len(entries) == 0 {
-		return LearningsLogOut{}, &mcpserver.DomainError{
-			Msg:        "learnings log has no entries to remove",
-			Suggestion: "Call action=\"read\" to verify the log has entries before attempting removal.",
+	out := LearningsLogOut{
+		Changed:     res.Files > 0,
+		Deleted:     res.IDs,
+		AlreadyGone: res.AlreadyGone,
+		Next: fmt.Sprintf("Deleted %d entries, %d were gone already. The next commit_apply commits the delete.",
+			res.Groups, len(res.AlreadyGone)),
+	}
+	var unreadable, noAccess bool
+	for _, f := range res.Failed {
+		out.Warnings = append(out.Warnings, f.Error)
+		if errors.Is(f.Err, items.ErrRefused) || errors.Is(f.Err, items.ErrRead) {
+			unreadable = true
+		} else {
+			noAccess = true
 		}
 	}
-
-	remove := make(map[int]bool, len(indices))
-	for _, idx := range indices {
-		if idx < 1 || idx > len(entries) {
-			return LearningsLogOut{}, &mcpserver.DomainError{
-				Msg:        fmt.Sprintf("index %d out of range; log has %d entries", idx, len(entries)),
-				Suggestion: "Call action=\"read\" to see current entries, then retry with valid 1-indexed entry numbers.",
-			}
+	if unreadable {
+		file := "each file that warnings names"
+		if len(res.Failed) == 1 {
+			file = itemRelPath(res.Failed[0].ID)
 		}
-		remove[idx] = true
+		out.Next += " Correct the header of " + file + ", or delete the file."
 	}
-
-	kept := make([]string, 0, len(entries))
-	removed := make([]string, 0, len(indices))
-	for i, entry := range entries {
-		if remove[i+1] {
-			removed = append(removed, strings.TrimRight(entry, "\n"))
-			continue
-		}
-		kept = append(kept, strings.TrimRight(entry, "\n"))
+	if noAccess {
+		out.Next += " " + itemsAccessRecovery
 	}
-
-	if err := os.WriteFile(path, []byte(learningsJoin(header, kept)), 0o644); err != nil {
-		return LearningsLogOut{}, &mcpserver.InfraError{
-			Msg:        fmt.Sprintf("write learnings log: %s", err.Error()),
-			Suggestion: "Check write permission on " + rel + " and free disk space, then retry action=\"remove\".",
-			Cause:      err,
-		}
-	}
-
-	return LearningsLogOut{
-		OK:      true,
-		Action:  "remove",
-		Path:    rel,
-		Exists:  true,
-		Changed: true,
-		Content: strings.Join(removed, "\n\n"),
-		Next:    "Call action=\"read\" to verify the updated log contents.",
-	}, nil
+	return out, nil
 }
 
 // learningsRecentWindow bounds how many of the most-recently appended
@@ -314,13 +344,6 @@ const learningsRecentWindow = 20
 const learningsTopPatternsLimit = 10
 
 var (
-	// learningsRunTagRe matches the "<!-- sdlc:run=X branch=Y -->" comment
-	// learningsAppend prepends to a tagged entry, capturing the branch name.
-	// The tag is a line of its own, so it is matched at the start of any line
-	// of the entry, not only the first (for example when a hand-edited line
-	// ends up above it in the same entry). This matches how execute_state
-	// counts linked learnings, which searches every line of the log.
-	learningsRunTagRe = regexp.MustCompile(`(?m)^<!--[ \t]*sdlc:run=\S+[ \t]+branch=(\S*)[ \t]*-->`)
 	// learningsSkillHeadingRe matches a "## <date> — <skill>: <title>" entry
 	// heading and captures the skill segment.
 	learningsSkillHeadingRe = regexp.MustCompile(`(?m)^##\s.*—\s*([A-Za-z][A-Za-z0-9_-]*)\s*:`)
@@ -341,16 +364,16 @@ type learningsPatternAgg struct {
 	lastSeen string
 }
 
-// learningsEntryCategory infers a category from an entry's run-tag branch
-// prefix (e.g. "feat/x" -> "feat", "fix/y" -> "fix"), matching this repo's
-// conventional-commit-style branch naming. Entries with no run tag, or an
-// untagged/empty branch, fall back to "uncategorized".
-func learningsEntryCategory(entry string) string {
-	m := learningsRunTagRe.FindStringSubmatch(entry)
-	if m == nil || m[1] == "" {
-		return "uncategorized"
+// learningsUncategorized is the category of an entry with no run or no branch.
+const learningsUncategorized = "uncategorized"
+
+// learningsBranchCategory returns the prefix of a branch name (e.g. "feat/x" ->
+// "feat", "fix/y" -> "fix"), matching this repo's conventional-commit-style
+// branch naming.
+func learningsBranchCategory(branch string) string {
+	if branch == "" {
+		return learningsUncategorized
 	}
-	branch := m[1]
 	if i := strings.Index(branch, "/"); i > 0 {
 		return branch[:i]
 	}
@@ -385,51 +408,41 @@ func learningsEntryPattern(entry string) (pattern, date string) {
 	return pattern, date
 }
 
-// learningsStats implements the "stats" action: aggregated entry counts by
-// inferred category/skill, top recurring mined patterns, and a
-// recent-failure count. Never errors on a missing or empty log.
-func learningsStats(path, rel string) (LearningsLogOut, error) {
+// learningsStatEntry is one entry of the failure log as the statistics see it.
+type learningsStatEntry struct {
+	category string
+	skill    string
+	// texts holds the text of each file of the entry. Each text can end with a
+	// "Rule: ..." lesson.
+	texts []string
+}
+
+// learningsCount aggregates entries, oldest first: counts by category and skill,
+// the top recurring mined patterns, and a recent-failure count. It does not set
+// LastUpdated.
+func learningsCount(entries []learningsStatEntry) LearningsStatsOut {
 	stats := LearningsStatsOut{
-		ByCategory:  map[string]int{},
-		BySkill:     map[string]int{},
-		TopPatterns: []PatternSummary{},
+		TotalEntries: len(entries),
+		ByCategory:   map[string]int{},
+		BySkill:      map[string]int{},
+		TopPatterns:  []PatternSummary{},
 	}
+	recentStart := max(0, len(entries)-learningsRecentWindow)
 
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return LearningsLogOut{OK: true, Action: "stats", Path: rel, Exists: false, Stats: &stats}, nil
-		}
-		return LearningsLogOut{}, &mcpserver.InfraError{
-			Msg:        fmt.Sprintf("read learnings log: %s", err.Error()),
-			Suggestion: "Check read permission on " + rel + " and that it is a regular file, then retry action=\"stats\".",
-			Cause:      err,
-		}
-	}
-
-	_, entries := learningsSplitEntries(string(data))
-
-	recentStart := 0
-	if len(entries) > learningsRecentWindow {
-		recentStart = len(entries) - learningsRecentWindow
-	}
-
-	patternOrder := make([]string, 0, len(entries))
+	var patternOrder []string
 	patternAggs := map[string]*learningsPatternAgg{}
-
-	for i, raw := range entries {
-		entry := strings.TrimSpace(raw)
-		stats.TotalEntries++
-
-		category := learningsEntryCategory(entry)
-		stats.ByCategory[category]++
-		stats.BySkill[learningsEntrySkill(entry)]++
-
-		if i >= recentStart && category == "fix" {
+	for i, e := range entries {
+		stats.ByCategory[e.category]++
+		stats.BySkill[e.skill]++
+		if i >= recentStart && e.category == "fix" {
 			stats.RecentFailures++
 		}
 
-		if pattern, date := learningsEntryPattern(entry); pattern != "" {
+		for _, text := range e.texts {
+			pattern, date := learningsEntryPattern(text)
+			if pattern == "" {
+				continue
+			}
 			key := strings.ToLower(pattern)
 			agg, ok := patternAggs[key]
 			if !ok {
@@ -438,9 +451,7 @@ func learningsStats(path, rel string) (LearningsLogOut, error) {
 				patternOrder = append(patternOrder, key)
 			}
 			agg.count++
-			if date > agg.lastSeen {
-				agg.lastSeen = date
-			}
+			agg.lastSeen = max(agg.lastSeen, date)
 		}
 	}
 
@@ -461,32 +472,85 @@ func learningsStats(path, rel string) (LearningsLogOut, error) {
 	if len(stats.TopPatterns) > learningsTopPatternsLimit {
 		stats.TopPatterns = stats.TopPatterns[:learningsTopPatternsLimit]
 	}
+	return stats
+}
 
-	if info, statErr := os.Stat(path); statErr == nil {
-		stats.LastUpdated = info.ModTime().UTC().Format(time.RFC3339)
+// learningsItemStats implements the "stats" action. An item and its repeats are
+// one entry, with the category and the skill of the root item. Each file of the
+// entry can add one mined pattern, because a repeat holds only new lines. A
+// missing or empty item directory gives zero counts.
+func learningsItemStats(worktreeRoot string) (LearningsLogOut, error) {
+	groups, warnings, err := items.List(worktreeRoot, items.KindLearning)
+	if err != nil {
+		return LearningsLogOut{}, itemsError("read the failure log entries", err)
 	}
 
-	return LearningsLogOut{OK: true, Action: "stats", Path: rel, Exists: true, Stats: &stats}, nil
+	var newest time.Time
+	entries := make([]learningsStatEntry, 0, len(groups))
+	for _, g := range groups {
+		e := learningsStatEntry{
+			category: learningsUncategorized,
+			skill:    learningsEntrySkill(g.Root.Body),
+			texts:    []string{g.Root.Body},
+		}
+		// Only the branch of a run gives a category.
+		if g.Root.Run != "" {
+			e.category = learningsBranchCategory(g.Root.Branch)
+		}
+		for _, r := range g.Repeats {
+			// A repeat holds only new lines, so its heading is missing. The key
+			// is the heading, and it gives the date of the lesson.
+			e.texts = append(e.texts, r.Key+"\n"+r.Body)
+		}
+		for _, it := range append([]items.Item{g.Root}, g.Repeats...) {
+			if created, err := time.Parse(time.RFC3339, it.Created); err == nil && created.After(newest) {
+				newest = created
+			}
+		}
+		entries = append(entries, e)
+	}
+
+	stats := learningsCount(entries)
+	if !newest.IsZero() {
+		stats.LastUpdated = newest.UTC().Format(time.RFC3339)
+	}
+	return learningsFinish(worktreeRoot, "stats", LearningsLogOut{
+		Warnings: warnings,
+		Next:     "Statistics only. Continue.",
+		Stats:    &stats,
+	}), nil
 }
 
 // ---------------------------------------------------------------------------
 // Registration
 // ---------------------------------------------------------------------------
 
+// learningsLogDescription is the description of the learnings_log tool.
+var learningsLogDescription = fmt.Sprintf(`Adds, reads, removes or summarizes failure log entries. Each entry is one item file of kind learning in %[1]s/ of the active worktree. Git tracks the files, and the next commit_apply commits them.
+- append — Requires: entry. Optional: runId, branch. The first line is the key. The text is masked, and a text over %[6]d bytes is cut with a warning. Returns id and changed.
+- read — Optional: limit (1 to %[2]d, default %[3]d), offset (0 to %[4]d, default 0). Newest first. Returns entries {id, key, created, run, branch, body, repeats} and total.
+- remove — Requires: ids (1 to %[5]d item ids from read). Deletes the files of each entry. A file that cannot be read, a symlink or a directory stays and is named in warnings. Returns changed, deleted and alreadyGone.
+- stats — no input. Returns stats: counts by skill and category, the most frequent "Rule:" lessons, recentFailures and lastUpdated.
+Each action also returns path, exists, warnings and next. A field with an action that does not read it is refused.
+Errors: DomainError for bad input, DataError when the directory is full, InfraError for a file failure.`,
+	itemsRelDir, learningsReadMax, learningsReadDefault, learningsOffsetMax, items.MaxIDs, items.BodyMaxBytes)
+
 // RegisterLearningsTools registers the learnings_log tool on the server.
 func RegisterLearningsTools(s *mcpserver.Server) {
 	mcpserver.Register(s, "learnings_log",
-		"Appends to, reads, removes, or summarizes entries in "+paths.DataDir+"/learnings/log.md. Always resolves the MAIN git worktree root first (worktree.MainRoot, falling back to cwd) — a feature worktree's own copy of this file is never git-tracked and is lost when that worktree is removed, so every skill must go through this tool instead of Read/Edit-ing the file directly at the current worktree's path. action=\"append\" (entry: markdown block, no leading/trailing blank line, must not contain a blank line — that is the entry delimiter; optional runId and branch tag the entry for later linkage to an execution run — execute_state's end-of-run report (linkedLearnings) counts entries tagged with its runId; this tool does not) adds it as a new entry separated by one blank line, creating the file with its standard header on first use. action=\"read\" (optional tailLines) returns the current content, or exists=false when nothing has been logged yet. action=\"remove\" (indices: 1-indexed list of entry numbers, header excluded) deletes the specified entries, echoes the removed content in the response, and rewrites the file. action=\"stats\" (no additional input) returns aggregated counts in the response's \"stats\" field: totalEntries; byCategory, inferred from each entry's optional run-tag branch prefix (e.g. \"feat/x\"/\"fix/y\" -> \"feat\"/\"fix\", matching this repo's branch convention — entries with no run tag count as \"uncategorized\"); bySkill, parsed from a \"## <date> — <skill>: <title>\" entry heading when present (else \"unspecified\"); topPatterns, the most-repeated trailing \"Rule: ...\" lessons mined from entry text (deduplicated case-insensitively, sorted by count then recency, capped at 10); and recentFailures, how many of the most recent 20 entries were tagged with a \"fix\" category. Never errors on a missing or empty log — every count simply comes back zero.",
+		learningsLogDescription,
 		mcpserver.Annotations{
-			Title:    "Manage learnings log",
-			ReadOnly: true,
-			// append adds a new entry on every call and remove works by
-			// entry position, so repeating a call changes the log again.
+			Title: "Manage learnings log",
+			// git tracks the item files, and remove deletes them.
+			ReadOnly:    false,
+			Destructive: true,
+			// A second append of the same text writes nothing only while the
+			// entry is open. After a remove, it writes the entry again.
 			Idempotent: false,
 			OpenWorld:  false,
 		},
 		func(ctx mcpserver.Ctx, in LearningsLogIn) (LearningsLogOut, error) {
-			root, err := worktree.MainRoot()
+			root, err := worktree.ActiveRoot()
 			if err != nil {
 				root, err = os.Getwd()
 				if err != nil {

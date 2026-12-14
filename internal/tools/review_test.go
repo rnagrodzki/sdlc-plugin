@@ -1525,7 +1525,9 @@ func TestReviewPrepareBadTargetRef(t *testing.T) {
 	if !strings.Contains(msg, `"no-such-ref"`) {
 		t.Errorf("error does not name the bad ref: %s", msg)
 	}
-	if !strings.Contains(msg, "unknown revision") {
+	// The diff command ends with a "--" pathspec list, so git says "bad
+	// revision" and not "unknown revision or path".
+	if !strings.Contains(msg, "bad revision") {
 		t.Errorf("error does not carry git's message: %s", msg)
 	}
 }
@@ -2456,4 +2458,55 @@ func TestReviewPrepare_ScratchCreateFailure(t *testing.T) {
 		assertScratchInfraError(t, err, "create temp dir: "+sentinel.Error(),
 			"Check disk space and write permission on .sdlc-v2/scratch/ of the main worktree, then retry review_prepare.", sentinel)
 	})
+}
+
+// TestReviewSkipsItemFiles pins that a review of one code change and one item
+// file lists the code file only, and that the diffs hold no item text.
+func TestReviewSkipsItemFiles(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	root := newReviewFixture(t, map[string]string{"src/a.go": "package main\n"}, reviewRunPlanDims())
+	const secret = "ITEM-TEXT-MUST-NOT-REACH-REVIEW"
+	itemRel := filepath.Join(paths.DataDir, paths.ItemsSubdir, "20260101-aaaa.md")
+	writeFile(t, filepath.Join(root, itemRel), secret+"\n")
+	mustRun(t, root, "git", "add", "-f", itemRel)
+	mustRun(t, root, "git", "commit", "-m", "item")
+
+	for _, scope := range []string{"committed", "all", "worktree"} {
+		files, err := getChangedFilesList("main", root, scope)
+		if err != nil {
+			t.Fatalf("%s: getChangedFilesList: %v", scope, err)
+		}
+		if len(files) != 1 || files[0] != "src/a.go" {
+			t.Errorf("%s: changed files = %v, want [src/a.go]", scope, files)
+		}
+		diff := fetchDiff("main", root, scope)
+		if !strings.Contains(diff, "src/a.go") {
+			t.Errorf("%s: diff lacks the code file: %q", scope, diff)
+		}
+		if strings.Contains(diff, secret) || strings.Contains(diff, paths.ItemsSubdir) {
+			t.Errorf("%s: diff holds item text: %q", scope, diff)
+		}
+	}
+
+	_, m := readReviewManifest(t, root)
+	if m.Summary.TotalChangedFiles != 1 {
+		t.Errorf("total_changed_files = %d, want 1", m.Summary.TotalChangedFiles)
+	}
+}
+
+// TestReviewPrepareItemChangesOnly pins that a branch with item changes only
+// has no changed files for the review.
+func TestReviewPrepareItemChangesOnly(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	root := newReviewFixture(t, map[string]string{"src/a.go": "package main\n"}, reviewRunPlanDims())
+	mustRun(t, root, "git", "checkout", "-b", "items-only", "main")
+	itemRel := filepath.Join(paths.DataDir, paths.ItemsSubdir, "20260101-aaaa.md")
+	writeFile(t, filepath.Join(root, itemRel), "item text\n")
+	mustRun(t, root, "git", "add", "-f", itemRel)
+	mustRun(t, root, "git", "commit", "-m", "item")
+
+	_, err := reviewPrepare(root, root, ReviewPrepareIn{SkipConfigCheck: true, Target: "main"})
+	if err == nil || !strings.Contains(err.Error(), "No changed files found") {
+		t.Fatalf("err = %v, want No changed files found", err)
+	}
 }

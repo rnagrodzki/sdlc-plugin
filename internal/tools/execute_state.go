@@ -23,6 +23,7 @@ import (
 	"github.com/rnagrodzki/sdlc-plugin/internal/fsx"
 	"github.com/rnagrodzki/sdlc-plugin/internal/gitx"
 	"github.com/rnagrodzki/sdlc-plugin/internal/history"
+	"github.com/rnagrodzki/sdlc-plugin/internal/items"
 	"github.com/rnagrodzki/sdlc-plugin/internal/mcpserver"
 	"github.com/rnagrodzki/sdlc-plugin/internal/openspec"
 	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
@@ -157,21 +158,19 @@ type DriftLogOut struct {
 	Next       string         `json:"next,omitempty"`
 }
 
-// IssueDraftOut is the output for the issue-draft action. DeferredID echoes
-// the durable deferred.json id this call recorded, and is empty when that
-// write failed. Warnings is populated only in that failure case: the draft is
-// still on the state file and the call still succeeded, but the loss must be
-// visible to the caller rather than swallowed. The field is a []string named
-// "warnings" (matching ExecWaveNarrationOut and ExecTaskNarrationOut) so the
-// Markdown renderer hoists it into its own "## Warnings" section instead of
-// burying it as a field bullet. Next always names the caller's follow-up:
-// nothing on success, the exact deferred_add recovery call on failure.
+// IssueDraftOut is the output for the issue-draft action. The draft is on the
+// state file in every case. An item write that fails does not fail the call:
+// DeferredID, DeferredKey and ItemFile are then empty, and Warnings and Next
+// carry the texts of itemNotWritten. Warnings is a []string named "warnings",
+// so the Markdown renderer gives it a section of its own.
 type IssueDraftOut struct {
-	Added       bool     `json:"added"`
-	TotalDrafts int      `json:"totalDrafts"`
-	DeferredID  string   `json:"deferredId,omitempty"`
-	Warnings    []string `json:"warnings,omitempty"`
-	Next        string   `json:"next,omitempty"`
+	Added       bool     `json:"added" jsonschema_description:"true: the draft is on the execute state file."`
+	TotalDrafts int      `json:"totalDrafts" jsonschema_description:"Number of drafts on the state file after the call."`
+	DeferredID  string   `json:"deferredId,omitempty" jsonschema_description:"Item id of the deferred item that holds the title: the root item, also when the call added a repeat or found the text in an open item. Absent when the item write failed."`
+	DeferredKey string   `json:"deferredKey,omitempty" jsonschema_description:"Key of the item file in itemFile, for example execute-drift-2026-12-13T10:15:00Z-1. Absent when the item write failed."`
+	ItemFile    string   `json:"itemFile,omitempty" jsonschema_description:"Path, from the root of the active worktree, of the item file that holds the title. Absent when the item write failed."`
+	Warnings    []string `json:"warnings,omitempty" jsonschema_description:"Item files that the store skipped, a truncated title, and the cause of a failed item write (Item file not written: ...). Absent when there is no warning."`
+	Next        string   `json:"next,omitempty" jsonschema_description:"What to do now: continue the wave, or, after a failed item write, the exact deferred_add call."`
 }
 
 // ExecDecideOut is the output for the decide action.
@@ -242,10 +241,11 @@ type ExecutionReportOut struct {
 
 	// GuardrailHits lists guardrail IDs decided during this run (KD-2),
 	// extracted from this state file's own data["guardrailDecisions"];
-	// normalized to empty (never nil). LinkedLearnings counts learnings log
-	// lines tagged with this run's ID (KD-3).
+	// normalized to empty (never nil). LinkedLearnings counts the failure log
+	// items of the active worktree with this run's ID; an item and its
+	// repeats count one time.
 	GuardrailHits   []string `json:"guardrailHits"`
-	LinkedLearnings int      `json:"linkedLearnings"`
+	LinkedLearnings int      `json:"linkedLearnings" jsonschema_description:"Count of failure log items in .sdlc-v2/items/ of the active worktree with the run id of this run. An item and its repeats count one time. 0 also when the run id is empty, the directory is missing or it cannot be read. warnings names a directory that cannot be read, and each file that the count skipped."`
 
 	// Next step guidance (empty string is valid "no next step", never
 	// omitted — callers must be able to tell that apart from field absent).
@@ -574,9 +574,9 @@ Pass "action" to select an operation. Each action uses a subset of the input fie
 - wave-done: Complete a wave. Returns narration (summary, display with outcomes, timing, next wave preview + ETA). Records wave duration to TimingsStore. Requires wave. Optional: branch, decisions, status ("completed" default, or "partial"), timedOut (stamps timedOut:true on the wave), detail ("concise"|"full").
 - wave-fail: Fail a wave. Returns narration (summary, display with failure cause). Requires wave. Optional: branch, timedOut, error (failure cause, recorded as an issue and in failedWave), detail ("concise"|"full").
 - wave-committed: Record a commit SHA for a completed wave. Requires wave. Optional: branch, sha.
-- wave-commit: Stage and commit a completed wave's changes (git add -A + git commit -m message) and record the resulting sha on the wave, mirroring wave-committed's SHA-recording. Requires wave, message. Optional: branch, detail ("concise"|"full"). The wave must already be "completed" (call wave-done first). Empty diff: succeeds without committing ({committed:false, reason:"nothing to commit"}). When config execute.commitWaves is false, does not commit and instead returns an instruction to commit manually and call wave-committed. Idempotent on resume: an already-recorded committedSha that is still an ancestor of HEAD is reported ({idempotent:true}) rather than committed again.
+- wave-commit: Stage and commit a completed wave's changes (stages each changed path by name, item files left out, then git commit -m message. Errors: InfraError when git status, git add or git commit fails; the wave then has no commit.) and record the resulting sha on the wave, mirroring wave-committed's SHA-recording. Requires wave, message. Optional: branch, detail ("concise"|"full"). The wave must already be "completed" (call wave-done first). Empty diff: succeeds without committing ({committed:false, reason:"nothing to commit"}). When config execute.commitWaves is false, does not commit and instead returns an instruction to commit manually and call wave-committed. Idempotent on resume: an already-recorded committedSha that is still an ancestor of HEAD is reported ({idempotent:true}) rather than committed again.
 - base-sync: Fetch origin/<base> and merge it into the current branch between waves (base = [git] baseBranch, else the default branch). Requires wave. Optional: branch. Returns status (disabled|skipped|up-to-date|merged|conflict), base, behind, sha, conflictedFiles, warnings, and appends one baseSyncs[] entry. A dirty tree or a failed fetch returns skipped without merging; a merge already in progress returns DomainError. On conflict the merge stays in progress; call base-sync-resolve next.
-- base-sync-resolve: Finish or abort the merge left by a base-sync conflict. Requires wave. Optional: branch, abort. Without abort: fails with DomainError when no merge is in progress, or while unmerged files or conflict markers remain in the recorded conflictedFiles, else runs git add + git commit --no-edit and returns status resolved with sha. With abort:true: runs git merge --abort and returns status aborted; a no-op with a warning when no merge is in progress. Updates the wave's last baseSyncs[] entry.
+- base-sync-resolve: Finish or abort the merge left by a base-sync conflict. Requires wave. Optional: branch, abort. Without abort: fails with DomainError when no merge is in progress, or while unmerged files or conflict markers remain in the recorded conflictedFiles, else stages each changed path by name, then runs git commit --no-edit, and returns status resolved with sha. A new local item file under .sdlc-v2/items/ is not in that commit. An item file of the base branch is. InfraError when git status, git add or git commit fails: the merge stays in progress. With abort:true: runs git merge --abort and returns status aborted; a no-op with a warning when no merge is in progress. Updates the wave's last baseSyncs[] entry.
 - task-done: Record task completion. Returns narration (summary with running tally, warnings[] when phantom-success heuristics fire). Requires wave, taskId. Optional: branch, taskName, complexity, risk, filesChanged, filesAdded, verifyToken, status ("DONE_WITH_CONCERNS" records a warning issue), error (concern detail for DONE_WITH_CONCERNS). A taskId that is not in a non-empty plannedTaskIds is still recorded, with a warning that names it.
 - task-fail: Record task failure. Returns narration (summary with running tally). Requires wave, taskId. Optional: branch, runId (locates the worker's progress file to harvest a resumeFrom claim; falls back the same way wave-start does), taskName, complexity, risk, error, skippedDependency (records an issue; only a non-skipped failure updates failedTask). Idempotent: a repeat call for a task already recorded as failed/skipped at the same attempt is a no-op — it does not duplicate the issue log or move completedAt forward.
 - task-redispatch: Reopen a failed task for another attempt. Requires taskId. Optional: branch, runId, wave (searches every wave for the task's closed row when omitted). Re-opens the task's wave-manifest row to "in_progress", then deletes and re-seeds the task's server state with a fresh dispatchedAt and attempt+1 — contextFetchedAt, reclaimRequestedAt, and batchId all come back empty, since a redispatch is always solo even if the failed attempt was batched. Refuses with a DomainError (Suggestion names user escalation) at the 2-retry ceiling (attempt already at 3) instead of seeding a 4th attempt.
@@ -598,7 +598,7 @@ Pass "action" to select an operation. Each action uses a subset of the input fie
 - ledger_skip: Record why a review worker stopped. Requires runId, workerId, reason (stalled|missing|unstopped). runId is the run_id of the review_prepare manifest of this review run. Sets stopReason of that worker's dimension in runs/ledger/<runId>/run.meta with an atomic write (every dimension with that workerId gets it). A later call for the same worker replaces the earlier stopReason. It reads the worker file but never writes one, so ledger_status output does not change. Returns {ok, workerId, stopReason (the reason just recorded), priorStopReason (the reason it replaced; omitted when there was none), warnings (only when the worker file shows the worker already checked out: the dashboard then shows it as done and ignores the stop reason), next}. Fails with a DomainError when runId or workerId is empty or holds characters other than letters, digits, "_" and "-", when reason is not one of the 3 values, when run.meta is missing (a dry run or a run with zero waves has no run.meta; the Suggestion says to pass the run_id from the review_prepare manifest), or when workerId is not a planned dimension of the run (the Suggestion lists the planned worker ids; when run.meta holds no planned dimensions, which is the run.meta that a ledger_checkin writes without review_prepare, the Suggestion says to pass the run_id from the review_prepare manifest). Fails with a DataError when run.meta is not valid JSON, and with an InfraError when run.meta cannot be read or written. A failed call leaves run.meta as it was.
 - log-cli: Append a CLI-captured output block to the run's evidence log. Requires cliCommand. Optional: cliExitCode, cliOutput, branch, wave.
 - drift-log: Append a drift issue and evaluate the server-side stop condition. When accumulated error-severity drift issues exceed the threshold (max(minErrorFloor, ceil(maxErrorRate * totalTasks))), returns {halt:true}. Requires driftSeverity (error|warning|info), driftSummary. Optional: driftDetail, wave, taskId, branch.
-- issue-draft: Append a pending GH issue draft to the state file's pendingIssueDrafts list (append-only — never goes through the context action, never overwrites). The draft title is also recorded durably in .sdlc-v2/history/deferred.json (source "execute-drift", id "execute-drift-<timestamp>-<N>") so it survives state-file GC — no follow-up deferred_add is needed unless warnings is returned. Requires issueDraftTitle, issueDraftBody. Optional: issueDraftLabels, taskId, branch. Returns {added:true, totalDrafts:N, deferredId (the id just written to deferred.json), next}, plus warnings[] when the deferred.json write failed: the call still succeeds, deferredId is omitted, and next names the exact ship_state action=deferred_add recovery call. Do not retry issue-draft to recover — it appends a second draft under a new id.
+- issue-draft: Append a pending GH issue draft to the state file's pendingIssueDrafts list (append-only — never goes through the context action, never overwrites). The draft title is also written as one item file to .sdlc-v2/items/ of the active worktree (source "execute-drift"), so it survives the removal of the state file. Requires issueDraftTitle, issueDraftBody. Optional: issueDraftLabels, taskId, branch. Returns {added:true, totalDrafts:N, deferredId (the item id), deferredKey, itemFile, next}. warnings[] names each item file that the store skipped, a cut title, and a failed item write. A failed item write is no error: the call still succeeds, deferredId, deferredKey and itemFile are absent, and next names the ship_state action=deferred_add call that writes the item. Do not call issue-draft again: it adds a second draft. Errors: DomainError for an empty issueDraftTitle or issueDraftBody and for a branch that is not the branch of the run, DataError when the branch has no state file, InfraError for a state file that cannot be read, parsed or written.
 - decide: Record a guardrail decision (append-only — never goes through the context action, never overwrites; distinct from ship state's own "decide" action, which writes a differently-shaped {step, decision} entry under a different key). Appends {decideType, id, decision, reason} to the state file's guardrailDecisions list. Requires decideType (must be "guardrail"; any other value fails with a DomainError), decideId. Optional: decideDecision (override|harden|cancel|fix; any other value fails with a DomainError), decideReason, branch. Returns {ok:true, action:"decide", next:"..."}.
 - report: Assemble the end-of-run execution report (KD-11). With write omitted or false, this is read-only (never writes state or any file). Gated by config automation.report: {enabled:false} returns {skipped:true, written:false} immediately and nothing else — regardless of write. Otherwise returns {branch, runId, planPath, startedAt, duration, format, waves[{number, status, startedAt, completedAt, duration, tasks[{id, name, status, complexity, risk, filesChanged}], committedSha}], totalTasks, completedTasks, failedTasks, skippedTasks, drifts, errors, warnings, concerns, pendingIssueDrafts, deferredFindings, decisions, path, written, next}. deferredFindings comes from the branch's ship state and leaves out each entry with fixedInRun:true (a finding that the ship fix pass fixed); it is absent when no entry is left. format is "json" or "md" (default) from config, or overridden by the format input field. write:true persists the report under <main worktree>/.sdlc-v2/reports/<runId>-report.<ext> and sets path/written on the response instead of leaving the caller to construct that path itself. For format=json, write:true alone is enough — the tool recomputes and writes the full struct. For format=md, write:true additionally requires body (the caller's own rendered markdown) — the tool persists that exact text rather than rendering it again. Optional: branch, write, format, body.
 - instructions-next — Requires: none. Reads the execute state of this run. On the first call, seeds the execute list from the [instructions] config, then starts the next pending record. Also optional: branch. A record left running is marked failed first ("result not recorded, not run again"). Returns summary, instruction (the record {key, number, source, text, normalQuestions, criticalQuestions, onQuestionNotAllowed, status, outcome, startedAt, endedAt}, or (none) when no record is pending), remaining, failedRunning (the numbers of the records that were still running and that this call marked failed; (none) when none) and next: "Do instruction execute #<n>, then call instruction-record." for a record, "No open instruction for execute. Call cleanup." for (none), "No instructions for execute. Call cleanup." when the execute list is empty. Only a standalone execute run calls it; ship passes --no-instructions on its dispatch.
@@ -1271,18 +1271,17 @@ func execActionDriftLog(root, workDir string, in ExecuteStateIn, now func() time
 // ---------------------------------------------------------------------------
 
 // execActionIssueDraft appends a pending GH issue draft to the state file's
-// data["pendingIssueDrafts"] list. Decision KD-6: this is append-only and
+// data["pendingIssueDrafts"] list. The list is append-only and
 // deliberately bypasses the "context" action's allowed-key merge semantics —
 // every call accumulates a new entry, never overwrites a prior one. Ship
-// step 10b later reads the accumulated list for one batch
-// approval question under --auto.
+// step 10b offers the item file of the draft, and reads the list only for the
+// full issue text.
 //
-// The draft is also written to .sdlc-v2/history/deferred.json here, at
-// creation (KD-1). data["pendingIssueDrafts"] lives on the run-scoped state
-// file that GC sweeps, so a draft that only ever existed there was lost
-// whenever the ship skill did not reach step 10b — the reported bug. The
-// durable write is best-effort: it never fails the call, but a failure is
-// named in the returned Warning.
+// The draft title is also written as one item file to .sdlc-v2/items/ of the
+// active worktree (workDir) here, at creation. GC sweeps the run-scoped state
+// file, so a draft that only the state holds is lost when the ship skill does
+// not reach step 10b. The item write is best-effort: it never fails the call,
+// but a failure is named in the returned Warnings.
 func execActionIssueDraft(root, workDir string, in ExecuteStateIn, now func() time.Time) (any, error) {
 	if strings.TrimSpace(in.IssueDraftTitle) == "" {
 		return nil, &mcpserver.DomainError{Msg: "issueDraftTitle is required", Suggestion: "Provide an issueDraftTitle for the GitHub issue."}
@@ -1303,7 +1302,7 @@ func execActionIssueDraft(root, workDir string, in ExecuteStateIn, now func() ti
 		return nil, err
 	}
 
-	// One timestamp for both stores, so the deferred.json id and the draft's
+	// One timestamp for both stores, so the key of the item and the draft's
 	// own timestamp field always agree.
 	draftTimestamp := now().UTC().Format(time.RFC3339)
 
@@ -1334,39 +1333,33 @@ func execActionIssueDraft(root, workDir string, in ExecuteStateIn, now func() ti
 		total = len(raw)
 	}
 
-	// total is this draft's 1-based position in pendingIssueDrafts. The
-	// timestamp keeps the id collision-free across separate execute runs on
-	// the same branch, where the position restarts at 1; the position
-	// disambiguates two drafts recorded within the same second.
-	issue := history.DeferredIssue{
-		ID:          history.SourceExecuteDrift + "-" + draftTimestamp + "-" + strconv.Itoa(total),
+	out := IssueDraftOut{Added: true, TotalDrafts: total}
+	row := history.DeferredIssue{
+		Key:         history.SourceExecuteDrift + "-" + draftTimestamp,
 		Created:     draftTimestamp,
 		Source:      history.SourceExecuteDrift,
 		Priority:    history.PriorityMedium,
-		Description: in.IssueDraftTitle, // title only — DeferredIssue has no body field
-		Status:      history.StatusOpen,
+		Description: in.IssueDraftTitle, // title only: the item has no body of the draft
 	}
-	out := IssueDraftOut{
-		Added:       true,
-		TotalDrafts: total,
-		Next:        "The draft is recorded durably in " + paths.DataDir + "/history/deferred.json. Nothing more is needed for this draft.",
+	// The number at the end of the key keeps two drafts of one second two items.
+	created, key, itemErr := items.CreateNumbered(workDir, deferredItem(row), now())
+	out.Warnings = append(out.Warnings, created.Skipped...)
+	if itemErr != nil {
+		// The draft is on the run state only, so the caller gets the call that
+		// writes the item.
+		row.Key = key
+		warning, next := itemNotWritten(itemErr, row, true)
+		out.Warnings = append(out.Warnings, warning)
+		out.Next = next
+		return out, nil
 	}
-	stored, _, persistErr := persistDeferred(root, issue, false)
-	if persistErr == nil {
-		out.DeferredID = stored.ID
-	} else {
-		// The durable copy was lost, so the echoed id points at nothing.
-		out.DeferredID = ""
-		out.Warnings = append(out.Warnings, deferredPersistWarning(persistErr, issue.ID, issue.Description))
-		recordStep := "Record it durably with ship_state action=deferred_add"
-		if fix := deferredHandFixStep(persistErr); fix != "" {
-			// deferred_add fails with the same error until the file is fixed.
-			recordStep = fix + " After that, record it durably with ship_state action=deferred_add"
-		}
-		out.Next = fmt.Sprintf(
-			"The draft is on the run state file only. %s (detail.id=%s, detail.description=%s)."+
-				" Do NOT retry issue-draft: it appends a duplicate draft with a new id.",
-			recordStep, issue.ID, issue.Description)
+	out.Warnings = append(out.Warnings, created.Warnings...)
+	out.DeferredID = created.GroupID
+	out.DeferredKey = created.Item.Key
+	out.ItemFile = itemRelPath(created.Item.ID)
+	out.Next = "Item file written. Continue the wave."
+	if !created.New {
+		out.Next = deferredNoNewTextNext
 	}
 	return out, nil
 }
@@ -1645,7 +1638,7 @@ func execActionReport(root, workDir string, in ExecuteStateIn, now func() time.T
 		}, nil
 	}
 
-	out := buildExecutionReport(root, branch, st, format, runID, now)
+	out := buildExecutionReport(root, workDir, branch, st, format, runID, now)
 
 	// Write mode with format=json: the tool has just recomputed the full
 	// report struct above, so persist that same struct verbatim rather than
@@ -1667,8 +1660,9 @@ func execActionReport(root, workDir string, in ExecuteStateIn, now func() time.T
 // buildExecutionReport is the read-only report build shared by
 // execute_state report and ship_state report (see shipStateReport). It
 // reads the execute run's own state st plus best-effort cross-reads of ship
-// state, CLI evidence and the learnings log; it never writes anything.
-func buildExecutionReport(root, branch string, st *state.State, format, runID string, now func() time.Time) ExecutionReportOut {
+// state, CLI evidence and the failure log items of the worktree workDir; it
+// never writes anything.
+func buildExecutionReport(root, workDir, branch string, st *state.State, format, runID string, now func() time.Time) ExecutionReportOut {
 	out := ExecutionReportOut{
 		Branch: branch,
 		Format: format,
@@ -1779,14 +1773,21 @@ func buildExecutionReport(root, branch string, st *state.State, format, runID st
 
 	// GuardrailHits and LinkedLearnings live on this run's own state file
 	// (data["guardrailDecisions"], appended by the decide action) and the
-	// shared learnings log respectively — neither depends on shipSt.
+	// failure log items of the active worktree — neither depends on shipSt.
 	out.GuardrailHits = extractGuardrailHits(st.Data)
-	linkedCount, linkedErr := countLinkedLearnings(root, out.RunID)
+	linkedCount, linkedSkips, linkedErr := countLinkedLearnings(workDir, out.RunID)
 	if linkedErr != nil {
 		out.Warnings = append(out.Warnings, StateIssue{
 			Severity: "warning",
 			Category: "cross-read",
-			Summary:  "Learnings count failed: " + linkedErr.Error(),
+			Summary:  "Learnings count failed: " + items.MaskLine(linkedErr.Error()),
+		})
+	}
+	for _, w := range linkedSkips {
+		out.Warnings = append(out.Warnings, StateIssue{
+			Severity: "warning",
+			Category: "cross-read",
+			Summary:  linkedLearningsSkipped + w,
 		})
 	}
 	out.LinkedLearnings = linkedCount
@@ -1933,32 +1934,44 @@ func extractGuardrailHits(data map[string]any) []string {
 	return hits
 }
 
-// countLinkedLearnings counts learnings log lines tagged with this run's ID
-// (KD-3: learningsAppend prepends "<!-- sdlc:run=<runId> branch=<branch>
-// -->"). Matches by substring on "sdlc:run=<runId> " (trailing space
-// prevents prefix collisions), not the full tag, since the tag also
-// carries "branch=<branch>". Returns (0, nil) when runID is empty or the
-// log file does not exist. Returns a non-nil error only for unexpected
-// read failures (e.g. permission denied).
-func countLinkedLearnings(root, runID string) (int, error) {
+// linkedLearningsSkipped starts the warning of a report for a file that
+// countLinkedLearnings skips.
+const linkedLearningsSkipped = "Learnings count can be too low: "
+
+// countLinkedLearnings counts the failure log items of the active worktree
+// that carry this run's ID. An item and its repeats are one group, and the
+// group counts one time when any of its files has the run ID in its header.
+// skipped holds one masked text for each file that the store does not accept.
+// Returns 0 when runID is empty or the item directory does not exist.
+// Returns a non-nil error only when the directory cannot be read. The error
+// text can hold a path of the user, so the caller masks it with items.MaskLine.
+func countLinkedLearnings(worktreeRoot, runID string) (count int, skipped []string, err error) {
 	if runID == "" {
-		return 0, nil
+		return 0, nil, nil
 	}
-	data, err := os.ReadFile(learningsLogPath(root))
+	groups, skipped, err := items.List(worktreeRoot, items.KindLearning)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return 0, nil
-		}
-		return 0, err
+		return 0, nil, err
 	}
-	needle := "sdlc:run=" + runID + " "
-	count := 0
-	for _, line := range strings.Split(string(data), "\n") {
-		if strings.Contains(line, needle) {
+	for _, g := range groups {
+		if groupHasRun(g, runID) {
 			count++
 		}
 	}
-	return count, nil
+	return count, skipped, nil
+}
+
+// groupHasRun reports whether the root item or one repeat of g carries runID.
+func groupHasRun(g items.Group, runID string) bool {
+	if g.Root.Run == runID {
+		return true
+	}
+	for _, r := range g.Repeats {
+		if r.Run == runID {
+			return true
+		}
+	}
+	return false
 }
 
 // execReportBucketIssues partitions data["issues"] into the four buckets
@@ -3436,8 +3449,26 @@ func shortSHA(sha string) string {
 	return sha
 }
 
+// execStageChanges stages each changed path by name, item files left out (see
+// changedPaths). An empty list runs no git command. retry names the action for
+// the recovery text. The index does not change when git status fails.
+func execStageChanges(workDir, retry string) error {
+	list, err := changedPaths(workDir)
+	if err == nil {
+		err = stagePaths(workDir, list)
+	}
+	if err != nil {
+		suggestion := "Inspect the repository with git status — the working tree or index may be locked or corrupt. Resolve it, then retry " + retry + "."
+		if errors.Is(err, execx.ErrOutputCap) {
+			suggestion = gitCapCause + "Remove the generated files from the worktree or add them to .gitignore, then retry " + retry + "."
+		}
+		return &mcpserver.InfraError{Msg: items.MaskLine(err.Error()), Cause: err, Suggestion: suggestion}
+	}
+	return nil
+}
+
 // execActionWaveCommit stages and commits a completed wave's changes
-// (git add -A + git commit) and records the resulting sha on the wave,
+// (each changed path by name, then git commit) and records the resulting sha on the wave,
 // reusing wave-committed's completed-status and SHA-recording checks
 // rather than diverging from them.
 func execActionWaveCommit(root, workDir string, in ExecuteStateIn) (any, error) {
@@ -3534,13 +3565,13 @@ func execActionWaveCommit(root, workDir string, in ExecuteStateIn) (any, error) 
 		}
 		result.Next = &pipeline.NextAction{
 			ID:          fmt.Sprintf("wave-%d-manual-commit", *in.Wave),
-			Instruction: fmt.Sprintf("execute.commitWaves is false: commit wave %d manually (git add -A && git commit -m \"...\"), then call wave-committed with the resulting sha before wave-start for wave %d.", *in.Wave, nextWave),
+			Instruction: fmt.Sprintf("execute.commitWaves is false: commit wave %d manually (run git status, then git add -- <each changed path outside .sdlc-v2/items/>, then git commit -m \"...\"), then call wave-committed with the resulting sha before wave-start for wave %d.", *in.Wave, nextWave),
 		}
 		return result, nil
 	}
 
-	if _, err := execx.Run("git", []string{"add", "-A"}, execx.Options{Dir: workDir}); err != nil {
-		return nil, &mcpserver.InfraError{Msg: fmt.Sprintf("git add: %s", err.Error()), Cause: err, Suggestion: "Inspect the repository with git status — the working tree or index may be locked or corrupt. Resolve it, then retry wave-commit."}
+	if err := execStageChanges(workDir, "wave-commit"); err != nil {
+		return nil, err
 	}
 
 	staged, err := execx.Run("git", []string{"diff", "--cached", "--name-only"}, execx.Options{Dir: workDir})
@@ -3923,8 +3954,8 @@ func execActionBaseSyncResolve(root, workDir string, in ExecuteStateIn) (any, er
 		}
 	}
 
-	if _, err := execx.Run("git", []string{"add", "-A"}, execx.Options{Dir: workDir}); err != nil {
-		return nil, &mcpserver.InfraError{Msg: fmt.Sprintf("git add: %s", err.Error()), Cause: err, Suggestion: "Inspect the repository with git status — the working tree or index may be locked or corrupt. Resolve it, then retry base-sync-resolve."}
+	if err := execStageChanges(workDir, "base-sync-resolve"); err != nil {
+		return nil, err
 	}
 	if _, err := execx.Run("git", []string{"commit", "--no-edit"}, execx.Options{Dir: workDir}); err != nil {
 		return nil, &mcpserver.InfraError{Msg: fmt.Sprintf("git commit --no-edit: %s", err.Error()), Cause: err, Suggestion: "Read the git output above: a failing commit hook or a missing user.name/user.email is the usual cause. Fix it, then retry base-sync-resolve."}

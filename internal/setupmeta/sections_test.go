@@ -76,14 +76,6 @@ func TestVersionFields_PreReleasePolicyMatchesSchema(t *testing.T) {
 // particular, "version" must stay absent — it was deliberately removed
 // (folded into other steps) and must not resurface as a selectable step.
 func TestCanonicalSteps_Contents(t *testing.T) {
-	want := []string{
-		"execute", "commit", "review", "verify-openspec", "archive-openspec",
-		"harden", "pr", "verify-pipeline", "await-remote-review",
-		"learnings-commit",
-	}
-	if !reflect.DeepEqual(CanonicalSteps, want) {
-		t.Errorf("CanonicalSteps:\n  got:  %v\n  want: %v", CanonicalSteps, want)
-	}
 	if !reflect.DeepEqual(CanonicalSteps, shipmeta.CanonicalSteps) {
 		t.Errorf("CanonicalSteps differs from shipmeta.CanonicalSteps:\n  got:  %v\n  want: %v", CanonicalSteps, shipmeta.CanonicalSteps)
 	}
@@ -109,11 +101,7 @@ func TestShipFields_StepsOptionsMatchCanonicalSteps(t *testing.T) {
 	for i := range ShipFields {
 		byName[ShipFields[i].Name] = &ShipFields[i]
 	}
-	wantOrder := []string{
-		"execute", "commit", "review", "verify-openspec", "archive-openspec",
-		"harden", "pr", "verify-pipeline", "await-remote-review",
-		"learnings-commit",
-	}
+	wantOrder := shipmeta.CanonicalSteps
 	for _, name := range []string{"steps", "quick"} {
 		f := byName[name]
 		if f == nil {
@@ -213,6 +201,34 @@ func TestPRReleaseSection(t *testing.T) {
 		if fieldEffects["pr-release/releaseIntent"][opt] == "" {
 			t.Errorf("no effect text for option %q", opt)
 		}
+	}
+}
+
+// TestStepEffectsCoverCanonicalSteps checks that each canonical step has an
+// effect text.
+func TestStepEffectsCoverCanonicalSteps(t *testing.T) {
+	for _, step := range CanonicalSteps {
+		if stepEffects[step] == "" {
+			t.Errorf("no effect text for canonical step %q", step)
+		}
+	}
+}
+
+// TestLogStepEffectDoesNotDenyCommit pins the effect text of the log step.
+// The step commits the item files, so no text may say that it makes no commit.
+func TestLogStepEffectDoesNotDenyCommit(t *testing.T) {
+	text := stepEffects["learnings-commit"]
+	if text == "" {
+		t.Fatal("no effect text for step learnings-commit")
+	}
+	lower := strings.ToLower(text)
+	for _, denial := range []string{"no git commit", "no commit", "not commit", "does not commit", "without a commit"} {
+		if strings.Contains(lower, denial) {
+			t.Errorf("effect text %q denies a git commit (matches %q)", text, denial)
+		}
+	}
+	if !strings.Contains(lower, "commit") {
+		t.Errorf("effect text %q does not say that the step commits", text)
 	}
 }
 

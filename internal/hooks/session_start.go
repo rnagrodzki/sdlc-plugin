@@ -18,7 +18,7 @@ import (
 	"github.com/rnagrodzki/sdlc-plugin/internal/execx"
 	"github.com/rnagrodzki/sdlc-plugin/internal/frontmatter"
 	"github.com/rnagrodzki/sdlc-plugin/internal/gitx"
-	"github.com/rnagrodzki/sdlc-plugin/internal/history"
+	"github.com/rnagrodzki/sdlc-plugin/internal/items"
 	"github.com/rnagrodzki/sdlc-plugin/internal/openspec"
 	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
 	"github.com/rnagrodzki/sdlc-plugin/internal/shipmeta"
@@ -419,37 +419,91 @@ func binarySkewPhase() []string {
 // Phase: deferred backlog
 // ---------------------------------------------------------------------------
 
-// deferredBacklogPhase points at the triage skill when the durable deferred
-// store holds open items. Items are written at creation time by the ship and
-// execute handlers (KD-1), so the store — not any pipeline state file — is the
-// source of truth for what is still open. The line names the skill, not a
-// tool (KD-3): /sdlc:deferred is what a person runs next.
+// itemsIgnoredFunc asks git whether it ignores the item directory of a
+// worktree. Tests replace it so no git process runs.
+var itemsIgnoredFunc = gitx.ItemsIgnored
+
+// itemsDirRel is the item directory as the lines of the session start name it.
+const itemsDirRel = paths.ItemsRelDir
+
+// deferredBacklogPhase points at the triage skill when the item directory holds
+// open deferred items. Each item is one file under .sdlc-v2/items/, written at
+// creation time, so the directory — not any pipeline state file — is the source
+// of truth for what is still open. The line names the skill, not a tool:
+// /sdlc:deferred is what a person runs next.
 //
-// It anchors to the MAIN worktree, unlike binarySkewPhase: ship_state.go and
-// execute_state.go write deferred.json under worktree.MainRoot(), so a session
-// started inside a linked worktree must read the same file.
+// It reads the ACTIVE worktree. The item files are committed, so a linked
+// worktree holds the files of its own branch and shows the count of that branch.
 //
-// An unresolvable root, a missing or empty file, and a store with no open
-// items return nil (no line). There is deliberately no "0 deferred" line —
-// silence means nothing to triage. A store that cannot be read (a corrupt
-// file, or one over history.DeferredFileMax) returns one warning line, never
-// an error: silence there would hide every open item. The cost is one local
-// git process (shared with the other phases' own root lookups) and one file
-// read; no network, no gh.
+// Lines, in order:
+//   - the count of open deferred items; nothing when the count is 0 (there is
+//     no "0 deferred" line)
+//   - one line when item files cannot be read, with the name of the file
+//   - one line when git cannot answer the ignore check, or one line when git
+//     ignores the directory; both only when at least one item file exists
+//
+// A directory that cannot be read gives one warning line and no other line.
+// The phase never returns an error: a failed read or check gives a line, so it
+// is never silent. The cost is one local git process (only when an item file
+// exists) and one directory read; no network, no gh.
 func deferredBacklogPhase() []string {
-	root, err := mainRootFunc()
-	if err != nil || root == "" {
+	root := resolveActiveWorktreeSafe()
+	if root == "" {
 		return nil
 	}
-	issues, err := history.NewFileWriter(paths.HistoryDir(root)).ListDeferred()
+	list, err := items.Scan(root, "")
 	if err != nil {
-		return []string{fmt.Sprintf("sdlc: deferred items cannot be read (%s) — open items are not shown", err.Error())}
+		return []string{fmt.Sprintf("sdlc: deferred items cannot be read (%s) — check the access rights of %s", items.MaskLine(err.Error()), itemsDirRel)}
 	}
-	n := len(history.OpenDeferred(issues))
-	if n == 0 {
-		return nil
+
+	var lines []string
+	n := 0
+	for _, g := range list.Groups {
+		if g.Root.Kind == items.KindDeferred {
+			n++
+		}
 	}
-	return []string{fmt.Sprintf("sdlc: %d deferred item%s open — run /sdlc:deferred to triage", n, pluralS(n))}
+	if n > 0 {
+		lines = append(lines, fmt.Sprintf("sdlc: %d deferred item%s open — run /sdlc:deferred to triage", n, pluralS(n)))
+	}
+
+	if line := unreadableItemsLine(list.Skipped); line != "" {
+		lines = append(lines, line)
+	}
+
+	if len(list.Groups) > 0 {
+		if line := itemsIgnoredLine(root); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+// unreadableItemsLine returns the line for the files that items.Scan skipped, or
+// "" when it skipped none.
+func unreadableItemsLine(skipped []items.Skipped) string {
+	switch len(skipped) {
+	case 0:
+		return ""
+	case 1:
+		return fmt.Sprintf("sdlc: 1 item file cannot be read — open %s/%s", itemsDirRel, items.MaskLine(skipped[0].Name))
+	default:
+		return fmt.Sprintf("sdlc: %d item files cannot be read — the first is %s/%s", len(skipped), itemsDirRel, items.MaskLine(skipped[0].Name))
+	}
+}
+
+// itemsIgnoredLine returns the line about the ignore rule of the item
+// directory, or "" when git does not ignore it. A failed check gives a line,
+// so a failed check is never silent.
+func itemsIgnoredLine(root string) string {
+	ignored, err := itemsIgnoredFunc(root)
+	if err != nil {
+		return fmt.Sprintf("sdlc: git cannot check the ignore rule of %s (%s) — run git status", itemsDirRel, items.MaskLine(err.Error()))
+	}
+	if ignored {
+		return fmt.Sprintf("sdlc: git ignores %s/, so other contributors do not see your items — run /sdlc:setup and commit .sdlc-v2/.gitignore", itemsDirRel)
+	}
+	return ""
 }
 
 // ---------------------------------------------------------------------------
@@ -469,8 +523,8 @@ var dashboardDepsFunc = dashboard.DefaultDeps
 // and — only when the user's [dashboard] autoStart is true — starts the
 // shared dashboard server and prints its address.
 //
-// RegisterRoot anchors to the MAIN worktree, same as deferredBacklogPhase
-// above: a session started inside a linked worktree must still register the
+// RegisterRoot anchors to the MAIN worktree, unlike deferredBacklogPhase
+// above, which reads the active worktree: a session started inside a linked worktree must still register the
 // one repo root the dashboard page shows, not the linked path. A
 // RegisterRoot failure (unwritable cache dir, ...) is silent, matching this
 // file's fail-open convention — it has no banner of its own to report on.

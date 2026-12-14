@@ -19,7 +19,7 @@
     'none-in-scope': 'No pipelines for the selected repos.',
     'no-thread-run': 'No run of this thread yet.',
     'no-deferred': 'No open deferred items.',
-    'no-learnings': 'No learnings today.',
+    'no-learnings': 'No learnings.',
     'no-history': 'No finished runs for the selected repos.',
     'no-history-outcome': 'No runs match this filter',
     'no-deferred-priority': 'No deferred items match this filter',
@@ -1971,12 +1971,15 @@
   }
 
   // One activity row, a button: the list keeps the first 200 characters, and
-  // the detail viewer shows the full text.
-  function activityRow(doc, view, chip, text, meta, key) {
+  // the detail viewer shows the full text. data-repo names the repo of the item:
+  // two clones of one repo hold items with the same id.
+  function activityRow(doc, view, chip, text, meta, key, root) {
     var main = el(doc, 'div', 'act-main');
     var body = el(doc, 'div', 'act-text', view.cutText(text, 200));
     append(main, [body, el(doc, 'div', 'act-meta', meta)]);
-    return append(detailButton(doc, 'act-row', key), [chip, main]);
+    var button = detailButton(doc, 'act-row', key);
+    button.setAttribute('data-repo', root || '');
+    return append(button, [chip, main]);
   }
 
   /**
@@ -2004,22 +2007,55 @@
     return button;
   }
 
-  // An Activity row with its bin button. The row is a button that opens the
-  // detail viewer, and a button cannot hold a button, so the bin sits next to
-  // the row in div.act-item. A row with an empty key has no bin.
-  function activityItem(doc, view, row, repo, kind, item) {
-    var ds = kind === 'deferred'
-      ? { kind: 'deferred', repo: repo.root || '', id: item.id || '', label: item.id || '' }
-      : { kind: 'learning', repo: repo.root || '', date: item.date || '', heading: item.heading || '', label: item.heading || '' };
+  // An Activity row between its select box and its bin button. The row is a
+  // button that opens the detail viewer, and a button cannot hold a control, so
+  // both sit next to the row in div.act-item. A row with an empty key has
+  // neither of them.
+  //   row: an entry of view.activityRows; name: 'deferred item' | 'learning'
+  function activityItem(doc, view, button, row, name, label, picked) {
+    var box = null;
+    if (row.key) {
+      box = el(doc, 'input', 'act-pick');
+      box.setAttribute('type', 'checkbox');
+      box.setAttribute('data-item-pick', row.key);
+      box.setAttribute('aria-label', 'Select ' + name + ' ' + label);
+      box.checked = picked[row.key] === true;
+    }
     var del = deleteButton(
       doc,
       view,
       'act-del',
-      kind === 'deferred' ? 'Delete deferred item' : 'Delete learning',
-      kind === 'deferred' ? 'Delete this deferred item for good' : 'Delete this learning for good',
-      ds
+      'Delete ' + name,
+      'Delete this ' + name + ' for good',
+      { kind: 'item', repo: row.repo.root || '', id: row.item.id || '', label: label }
     );
-    return append(el(doc, 'div', 'act-item'), [row, del]);
+    return append(el(doc, 'div', 'act-item' + (box && box.checked ? ' picked' : '')), [box, button, del]);
+  }
+
+  // The selection controls of one item box: `select all shown`, the count of
+  // the selected rows and `Delete selected`. keys are the itemPickKey values of
+  // the rows shown. box is 'deferred' | 'learnings'.
+  function itemTools(doc, box, keys, picked) {
+    var pickedCount = keys.filter(function (key) {
+      return picked[key] === true;
+    }).length;
+    var all = el(doc, 'input', 'act-pick');
+    all.setAttribute('type', 'checkbox');
+    all.setAttribute('data-item-pick-all', box);
+    all.checked = pickedCount > 0 && pickedCount === keys.length;
+    all.indeterminate = pickedCount > 0 && pickedCount < keys.length;
+    var label = append(el(doc, 'label', 'act-all'), [all, el(doc, 'span', '', 'select all shown')]);
+
+    var countText = pickedCount === 0 ? 'Select rows to delete them' : pickedCount + ' selected';
+    var count = el(doc, 'span', 'act-picked' + (pickedCount ? ' on' : ''), countText);
+    count.setAttribute('aria-live', 'polite');
+
+    var del = el(doc, 'button', 'stop-btn act-delete', 'Delete selected');
+    del.setAttribute('type', 'button');
+    del.setAttribute('data-item-delete', box);
+    del.setAttribute('title', 'Delete the selected items for good');
+    if (pickedCount === 0) del.disabled = true;
+    return append(el(doc, 'div', 'act-tools'), [label, count, del]);
   }
 
   function metaLine(parts) {
@@ -2040,13 +2076,15 @@
    * @param {Object<string, number>} counts chip name -> count, in chip order
    * @param {string} chosen the chosen chip name
    * @param {function(string): (Element|null)} mark the mark before the name of a chip
+   * @param {string} [title] a visible name in front of the chips, for a panel with two rows
    * @returns {Element} div.chips
    */
-  function chipRow(doc, cls, label, attr, counts, chosen, mark) {
+  function chipRow(doc, cls, label, attr, counts, chosen, mark, title) {
     if (!Object.prototype.hasOwnProperty.call(counts, chosen)) counts[chosen] = 0;
     var bar = el(doc, 'div', cls + ' chips');
     bar.setAttribute('role', 'group');
     bar.setAttribute('aria-label', label);
+    if (title) bar.appendChild(el(doc, 'span', 'chips-name', title));
     Object.keys(counts).forEach(function (name) {
       var chip = el(doc, 'button', 'chip');
       chip.setAttribute('type', 'button');
@@ -2112,66 +2150,72 @@
   }
 
   /**
-   * The Activity tab: `Open deferred (n)` first, then `Learnings today (n)`,
-   * both over the repos in scope, then the Preplans box (preplanSummaryPanel),
-   * which spans the whole grid row. A row of priority chips (all, high,
-   * medium, low) filters the deferred list; the row is hidden when no
-   * deferred item is in scope. Each deferred and learning row is a button
-   * with a data-detail key (view.detailKey) that opens the item in the detail
-   * viewer, in a div.act-item next to its bin button (deleteButton). The rows
-   * of the Preplans box are read only.
+   * The Activity tab: `Open deferred (n)` first, then `Learnings (n)`, both
+   * over the repos in scope, then the Preplans box (preplanSummaryPanel),
+   * which spans the whole grid row. A row of priority chips and a row of
+   * severity chips filter the deferred list; an item must match both. The
+   * count of a chip is the count of rows that the list shows after a click on
+   * that chip. Both chip rows are hidden when no deferred item is in scope.
+   * Each item box has selection controls (itemTools) when it shows a row that
+   * can be selected. Each deferred and learning row is a button with a
+   * data-detail key (view.detailKey) that opens the item in the detail viewer,
+   * in a div.act-item between its select box and its bin button
+   * (activityItem). The rows of the Preplans box are read only.
    * @param {Document} doc
    * @param {object} view
    * @param {Array} repos
    * @param {Set<string>} scope
-   * @param {{deferredPriority: string}} [ui] the page state; view.defaultUi() when absent
-   * @returns {Element} div.act-grid with three boxes: Open deferred, Learnings today, Preplans
+   * @param {{deferredPriority: string, deferredSeverity: string, itemPicked: Object<string, boolean>}} [ui]
+   *   the page state; view.defaultUi() when absent
+   * @returns {Element} div.act-grid with three boxes: Open deferred, Learnings, Preplans
    */
   function activityPanel(doc, view, repos, scope, ui) {
     ui = ui || view.defaultUi();
     var priority = ui.deferredPriority || 'all';
-    var allDeferred = [];
-    var deferred = [];
-    var learnings = [];
-    (repos || []).forEach(function (repo) {
-      if (!view.inScope(scope, repo.root)) return;
-      (repo.deferred || []).forEach(function (item) {
-        allDeferred.push(item);
-        if (priority !== 'all' && item.priority !== priority) return;
-        var deferredRow = activityRow(
+    var severity = ui.deferredSeverity || 'all';
+    var picked = ui.itemPicked || {};
+    var shown = view.activityRows(repos, scope, ui);
+    var allDeferred = view.activityRows(repos, scope, view.defaultUi()).deferred.map(function (row) {
+      return row.item;
+    });
+
+    // The selection controls and the list of one item box.
+    function fillBox(panel, box, rows, draw) {
+      var keys = rows
+        .map(function (row) {
+          return row.key;
+        })
+        .filter(Boolean);
+      if (keys.length > 0) panel.appendChild(itemTools(doc, box, keys, picked));
+      panel.appendChild(append(el(doc, 'div', 'list'), rows.map(draw)));
+    }
+
+    var deferredPanel = listPanel(doc, 'Open deferred', shown.deferred.length);
+    if (allDeferred.length > 0) {
+      var dot = function (name) {
+        return el(doc, 'span', 'chip-dot sev-' + name);
+      };
+      append(deferredPanel, [
+        chipRow(doc, 'act-filter', 'Filter deferred items by priority', 'data-act-priority',
+          view.priorityCounts(view.filterDeferred(allDeferred, 'all', severity)), priority, dot, 'priority'),
+        chipRow(doc, 'act-filter', 'Filter deferred items by severity', 'data-act-severity',
+          view.severityCounts(view.filterDeferred(allDeferred, priority, 'all')), severity, dot, 'severity'),
+      ]);
+    }
+    if (shown.deferred.length > 0) {
+      fillBox(deferredPanel, 'deferred', shown.deferred, function (row) {
+        var item = row.item;
+        var button = activityRow(
           doc,
           view,
           el(doc, 'span', 'sev sev-' + item.priority, item.priority),
           item.description,
-          metaLine([repo.name, item.id]),
-          view.detailKey('deferred', item)
+          metaLine([row.repo.name, item.id]),
+          view.detailKey('deferred', item),
+          row.repo.root
         );
-        deferred.push(activityItem(doc, view, deferredRow, repo, 'deferred', item));
+        return activityItem(doc, view, button, row, 'deferred item', item.id || '', picked);
       });
-      (repo.learnings || []).forEach(function (item) {
-        var learningRow = activityRow(
-          doc,
-          view,
-          el(doc, 'span', 'sev', 'learning'),
-          item.heading,
-          metaLine([repo.name, item.branch]),
-          view.detailKey('learning', item)
-        );
-        learnings.push(activityItem(doc, view, learningRow, repo, 'learning', item));
-      });
-    });
-
-    var deferredPanel = listPanel(doc, 'Open deferred', deferred.length);
-    if (allDeferred.length > 0) {
-      deferredPanel.appendChild(
-        chipRow(doc, 'act-filter', 'Filter deferred items by priority', 'data-act-priority',
-          view.priorityCounts(allDeferred), priority, function (name) {
-            return el(doc, 'span', 'chip-dot sev-' + name);
-          })
-      );
-    }
-    if (deferred.length > 0) {
-      deferredPanel.appendChild(append(el(doc, 'div', 'list'), deferred));
       var hint = el(doc, 'p', 'hint', 'Triage these with ');
       hint.appendChild(el(doc, 'code', '', '/sdlc:deferred'));
       deferredPanel.appendChild(hint);
@@ -2179,10 +2223,24 @@
       deferredPanel.appendChild(emptyState(doc, allDeferred.length > 0 ? 'no-deferred-priority' : 'no-deferred'));
     }
 
-    var learningsPanel = listPanel(doc, 'Learnings today', learnings.length);
-    learningsPanel.appendChild(
-      learnings.length > 0 ? append(el(doc, 'div', 'list'), learnings) : emptyState(doc, 'no-learnings')
-    );
+    var learningsPanel = listPanel(doc, 'Learnings', shown.learnings.length);
+    if (shown.learnings.length > 0) {
+      fillBox(learningsPanel, 'learnings', shown.learnings, function (row) {
+        var item = row.item;
+        var button = activityRow(
+          doc,
+          view,
+          el(doc, 'span', 'sev', 'learning'),
+          item.heading,
+          metaLine([row.repo.name, item.branch]),
+          view.detailKey('learning', item),
+          row.repo.root
+        );
+        return activityItem(doc, view, button, row, 'learning', item.heading || '', picked);
+      });
+    } else {
+      learningsPanel.appendChild(emptyState(doc, 'no-learnings'));
+    }
 
     var preplanBox = preplanSummaryPanel(doc, view, repos, scope);
     return append(el(doc, 'div', 'act-grid'), [deferredPanel, learningsPanel, preplanBox]);
@@ -2359,6 +2417,109 @@
     return append(el(doc, 'div', 'detail-body'), [heading, meta, el(doc, 'div', 'detail-text', it.text)]);
   }
 
+  function editButton(doc, cls, text) {
+    var button = el(doc, 'button', cls, text);
+    button.setAttribute('type', 'button');
+    return button;
+  }
+
+  /**
+   * The editor of one item in the detail viewer: the text field, the priority
+   * menu of a deferred item, the message, the text of a refused save, and the
+   * buttons. The page builds it once for each open item. sync changes it in
+   * place, so the cursor of the field stays. Every text goes in as a field
+   * value or through textContent.
+   * @param {Document} doc
+   * @param {object} view
+   * @param {object} edit the state of view.editNext
+   * @returns {{node: Element, field: Element, menu: Element, save: Element, cancel: Element,
+   *   reload: Element, sync: function(object): void}} node is div.edit
+   */
+  function itemEditor(doc, view, edit) {
+    var field = el(doc, 'textarea', 'edit-field');
+    field.setAttribute('aria-label', 'Text of the item');
+    field.setAttribute('rows', '12');
+
+    var menu = el(doc, 'select', 'edit-priority');
+    // A file can hold another priority or none. The empty option shows it, and the user cannot pick it.
+    [''].concat(view.DEFERRED_PRIORITIES).forEach(function (value) {
+      var option = el(doc, 'option', '', value || 'not set');
+      option.value = value;
+      if (!value) option.disabled = true;
+      menu.appendChild(option);
+    });
+    var priority = append(el(doc, 'label', 'edit-menu'), [el(doc, 'span', '', 'Priority'), menu]);
+
+    var message = el(doc, 'p', 'edit-message');
+    message.setAttribute('role', 'status');
+
+    var theirsText = el(doc, 'div', 'detail-text edit-theirs-text');
+    var theirs = append(el(doc, 'section', 'edit-theirs'), [el(doc, 'h3', '', 'Your text (not saved)'), theirsText]);
+
+    var reload = editButton(doc, 'edit-reload', 'Load the text again');
+    var cancel = editButton(doc, 'edit-cancel', 'Cancel');
+    var save = editButton(doc, 'edit-save', 'Save');
+    var actions = append(el(doc, 'div', 'dialog-actions edit-actions'), [reload, cancel, save]);
+
+    function sync(state) {
+      var shown = ['loading', 'failed', 'gone'].indexOf(state.status) === -1;
+      var known = view.DEFERRED_PRIORITIES.indexOf(state.priority) !== -1;
+      field.hidden = !shown;
+      // A write of an equal value can move the cursor.
+      if (field.value !== state.body) field.value = state.body;
+      // A read-only field keeps the focus and the cursor. A disabled field loses both.
+      field.readOnly = state.status === 'saving';
+      priority.hidden = !shown || state.priority === null;
+      if (menu.value !== (known ? state.priority : '')) menu.value = known ? state.priority : '';
+      menu.disabled = state.status === 'saving';
+      if (message.textContent !== state.message) message.textContent = state.message;
+      theirs.hidden = state.theirs === '';
+      if (theirsText.textContent !== state.theirs) theirsText.textContent = state.theirs;
+      save.hidden = !shown;
+      cancel.hidden = !shown;
+      save.disabled = !view.editCanSave(state);
+      cancel.disabled = save.disabled;
+      reload.hidden = state.status !== 'failed' && state.status !== 'stale';
+    }
+
+    sync(edit);
+    return {
+      node: append(el(doc, 'div', 'edit'), [field, priority, message, actions, theirs]),
+      field: field,
+      menu: menu,
+      save: save,
+      cancel: cancel,
+      reload: reload,
+      sync: sync,
+    };
+  }
+
+  /**
+   * The repeats of the group of the open item. Each entry is a button with the
+   * detail key in data-repeat; a click opens that item in the same viewer. The
+   * list of a repeat starts with the root item.
+   * @param {Document} doc
+   * @param {{links?: Array<{id: string, key: string, root: boolean, current: boolean}>}} item a view.detailItem result
+   * @returns {Element|null} section.repeats, null when the item has no repeat
+   */
+  function repeatList(doc, item) {
+    var links = item.links || [];
+    if (links.length === 0) return null;
+    var count = links.filter(function (link) {
+      return !link.root;
+    }).length;
+    var list = append(
+      el(doc, 'ul', ''),
+      links.map(function (link) {
+        var button = editButton(doc, 'repeat-link', (link.root ? 'Root item ' : 'Repeat ') + link.id);
+        button.setAttribute('data-repeat', link.key);
+        if (link.current) button.setAttribute('aria-current', 'true');
+        return append(el(doc, 'li', ''), [button]);
+      })
+    );
+    return append(el(doc, 'section', 'repeats'), [el(doc, 'h3', '', 'Repeats (' + count + ')'), list]);
+  }
+
   /**
    * One empty-state line.
    * @param {Document} doc
@@ -2409,6 +2570,8 @@
     findingRow: findingRow,
     commandGroupTable: commandGroupTable,
     detailBody: detailBody,
+    itemEditor: itemEditor,
+    repeatList: repeatList,
     guardrailsBody: guardrailsBody,
     hardenBody: hardenBody,
     resultBody: resultBody,

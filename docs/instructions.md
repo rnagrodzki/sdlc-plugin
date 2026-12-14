@@ -87,10 +87,10 @@ The section has 13 keys: the 10 pipeline steps of ship, `received-review` and `c
 | `verify-openspec` | the verify-openspec step | never |
 | `archive-openspec` | the archive-openspec step | never |
 | `harden` | the harden step | `/sdlc:harden`, after a successful run. `--from-learnings` and the plugin-defect route (Step 6) run no list. |
+| `learnings-commit` | the learnings-commit step | never |
 | `pr` | the pr step | `/sdlc:pr`, when the PR was created or updated |
 | `verify-pipeline` | the verify-pipeline step | `/sdlc:verify-pipeline`, after a `fix-applied` or `proposal` verdict |
 | `await-remote-review` | the await-remote-review step | never |
-| `learnings-commit` | the learnings-commit step | never |
 | `ship` | the last step of the ship run | never |
 
 - In a ship run, ship does each list in its main session. Ship passes `--no-instructions` to each skill that it starts, so that skill skips its own list.
@@ -263,7 +263,7 @@ ship: config error, no step started.
 File: .sdlc-v2/local.toml
 Field: instructions.deploy
 Problem: "deploy" is not a ship step name and not "ship".
-Fix: use one of: execute, commit, review, received-review, commit-fixes, verify-openspec, archive-openspec, harden, pr, verify-pipeline, await-remote-review, learnings-commit, ship.
+Fix: use one of: execute, commit, review, received-review, commit-fixes, verify-openspec, archive-openspec, harden, learnings-commit, pr, verify-pipeline, await-remote-review, ship.
 ```
 
 A standalone skill starts the first line with its key, for example `pr: config error, no instruction ran.`

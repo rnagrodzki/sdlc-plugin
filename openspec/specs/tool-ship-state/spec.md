@@ -17,8 +17,8 @@ The tool SHALL select one operation from the `action` input and SHALL return a `
 | `start` | step lifecycle (legacy alias of `begin-step`) | ship state file |
 | `complete` | step lifecycle (legacy alias of `complete-step`) | ship state file, `.sdlc-v2/timings.json` |
 | `decide` | run records | ship state file |
-| `defer` | run records | ship state file, `.sdlc-v2/history/deferred.json` |
-| `healing_record` | run records | ship state file |
+| `defer` | run records | ship state file, item files |
+| `healing_record` | run records | ship state file, item files |
 | `harden_clusters` | query | nothing |
 | `read` | query | nothing |
 | `next` | query | nothing |
@@ -30,16 +30,21 @@ The tool SHALL select one operation from the `action` input and SHALL return a `
 | `init` | housekeeping (legacy) | new ship state file |
 | `migrate` | housekeeping | renames state files |
 | `history_record` | history store | `.sdlc-v2/history/runs.jsonl` |
-| `deferred_add` | history store | `.sdlc-v2/history/deferred.json` |
-| `deferred_list` | history store | nothing |
-| `deferred_propose_followups` | history store | nothing |
-| `deferred_resolve` | history store | `.sdlc-v2/history/deferred.json` |
+| `deferred_add` | item store | item files |
+| `deferred_list` | item store | nothing |
+| `deferred_propose_followups` | item store | nothing |
+| `deferred_resolve` | item store | deletes item files |
 | `log-cli` | evidence | `.sdlc-v2/evidence/cli-executions.jsonl` |
 
 #### Scenario: Unknown action
 - **WHEN** the call passes `action:"bogus"`
 - **THEN** the tool returns a `DomainError`
 - **AND** the suggestion names every action in the table
+
+#### Scenario: Item file actions
+- **WHEN** an action of the group `item store` runs, or `defer`, or `healing_record` with kind `fixed`
+- **THEN** it uses the item files in `.sdlc-v2/items/` of the active worktree
+- **AND** `healing_record` with kind `fixed` deletes the item files of `deferredId`
 
 ### Requirement: Common inputs and state lookup
 The tool SHALL resolve the ship state file for `detail.branch`, or for the current git branch when `detail.branch` is absent, as the newest `.sdlc-v2/runs/ship-<branch-slug>-<timestamp>.json` under the main worktree root.
@@ -118,7 +123,7 @@ The tool SHALL handle a branch with no ship state file per action as follows.
 | Action | Result with no state file |
 |---|---|
 | `begin-step`, `complete-step`, `start`, `complete`, `skip`, `fail`, `decide`, `read`, `next`, `todos`, `report` | `DataError` naming the branch |
-| `defer` | Succeeds; records the finding only in `.sdlc-v2/history/deferred.json` |
+| `defer` | Succeeds; writes only the item file in `.sdlc-v2/items/` |
 | `healing_record` | Succeeds with `written:false`; writes nothing |
 | `harden_clusters` | Succeeds; every cluster has `alreadyHardened:false` |
 | `cleanup` | Succeeds with an empty result |
@@ -285,7 +290,7 @@ The `decide` action SHALL append `{step, decision, at}` to `decisions[]`, with `
 - **THEN** the call returns a DomainError that names the limit 2000
 
 ### Requirement: defer
-The `defer` action SHALL record one deferred finding in the run's `deferredFindings[]` and in `.sdlc-v2/history/deferred.json`, and SHALL name the generated id in `summary`.
+The `defer` action SHALL record one deferred finding in the run's `deferredFindings[]` and as one item file in `.sdlc-v2/items/` of the active worktree, and SHALL name the item file in `summary`.
 
 | Field | Type | Required | Encoding | Meaning |
 |---|---|---|---|---|
@@ -298,12 +303,11 @@ The `defer` action SHALL record one deferred finding in the run's `deferredFindi
 | `detail.source` | string | no | plain text, e.g. `"received-review"` | Defaults to `review-below-threshold`. |
 
 - Run entry: `{severity, file, line, title, reason, description}`.
-- History entry: `{id, created, source, priority, description, status:"open", severity, file, line, reason}`.
-- `id` is `review-deferred-<RFC3339 timestamp>-<N>`; `N` is the run's deferred count after this entry, or the history entry count plus 1 with no state file.
+- Item file: kind `deferred` with `key`, `created`, `source`, `priority`, `severity`, `file`, `line`, `reason` and the description as text.
+- `key` is `review-deferred-<RFC3339 timestamp>-<N>`; `N` is the smallest number that no open item uses.
 - `priority`: `critical`/`high` → `high`; `medium` → `medium`; `low`/`info` → `low`.
-- A history entry with the same `id` already present is not written again.
-- Success appends ` Written to <path>.` to `summary`.
-- A failed history write does not fail the call; `summary` appends a `WARNING: could not persist this item to .sdlc-v2/history/deferred.json (...)` sentence that names the `deferred_add` recovery call with `detail.id` and `detail.description`, and says not to repeat the original call.
+- After the `pr` step, see "Held finding after the pull request".
+- A failed item write does not fail the call. `warnings` gets `Item file not written: <cause>.` plus where the finding is stored, and `next` names the `deferred_add` call with `detail.id` and `detail.description` and says not to repeat the first call.
 - A JSON `null` value counts as omitted.
 
 | Condition | Class | Message (short) |
@@ -313,21 +317,27 @@ The `defer` action SHALL record one deferred finding in the run's `deferredFindi
 | Unknown reason | `DomainError` | `defer: detail.reason "<r>" is not a recognised deferral reason — accepted values are below-threshold \| needs-direction \| disagree \| wont-fix` |
 | `reason`, `description`, or `source` not a string | `DomainError` | `defer: detail.<key> must be a string, got <type>` |
 | `line` not an integer | `DomainError` | `defer: detail.line must be an integer, got <type>` |
-| History list fails with no state file | `InfraError` | `list deferred issues: ...` |
+| Git cannot answer the check of a held finding | `InfraError` | run `git status` in the worktree, then call `defer` again; nothing is written |
 
 #### Scenario: Deferred with defaults
 - **WHEN** the call passes `detail:{severity:"LOW", file:"a.go", title:"t"}` on a branch with state
 - **THEN** the run entry has `severity:"low"`, `reason:"below-threshold"`, `description:"t"`
-- **AND** `.sdlc-v2/history/deferred.json` gains an open entry with `source:"review-below-threshold"` and `priority:"low"`
+- **AND** one new item file has `source: review-below-threshold` and `priority: low`
 
 #### Scenario: Source override
 - **WHEN** the call passes `detail.source:"received-review"`
-- **THEN** the history entry's `source` is `"received-review"`
+- **THEN** the `source` of the item file is `received-review`
 
 #### Scenario: Persist failure named
-- **WHEN** the history write fails
+- **WHEN** the item write fails
 - **THEN** the call succeeds
-- **AND** `summary` contains `WARNING: could not persist this item` and `deferred_add`
+- **AND** `warnings` contains `Item file not written:` and `next` contains `deferred_add`
+- **AND** `next` names `detail.id`, `detail.source`, `detail.priority` and `detail.description` with their values
+
+#### Scenario: Damaged run state
+- **WHEN** `deferredFindings` in the state is not a list
+- **THEN** the tool returns a `DataError` that names the key and the state file
+- **AND** nothing is written
 
 ### Requirement: healing_record
 The `healing_record` action SHALL validate one record of `detail.kind` `review-total`, `fixed`, `hardened`, or `fix-progress`, and SHALL write it to the live run's `healing` object.
@@ -436,7 +446,7 @@ The `healing_record` action SHALL validate one record of `detail.kind` `review-t
 - **THEN** the call succeeds and writes the `fixed` record
 - **AND** `healing.fixProgress` is unchanged
 - **AND** `summary`, `next` and `warnings` hold `Fix-progress row not updated: data.healing.fixProgress in <path> is not a list — the ship state is damaged. Tell the user to repair the ship state file <path> (set the damaged key to {} or [], or remove it).`
-- **AND** with `deferredId` the `deferred.json` row is resolved
+- **AND** with `deferredId` the item files of that id are deleted
 
 #### Scenario: Next for each kind
 - **WHEN** a `review-total` record is stored
@@ -882,29 +892,51 @@ The `history_record` action SHALL append one run record to `.sdlc-v2/history/run
 - **AND** `runs.jsonl` is not written
 
 ### Requirement: Deferred store actions
-The `deferred_add`, `deferred_list`, `deferred_propose_followups`, and `deferred_resolve` actions SHALL read and write `.sdlc-v2/history/deferred.json` without needing ship state.
+The `deferred_add`, `deferred_list`, `deferred_propose_followups`, and `deferred_resolve` actions SHALL read and write the item files of kind `deferred` in `.sdlc-v2/items/` of the active worktree without needing ship state.
 
 | Action | Input | Output |
 |---|---|---|
-| `deferred_add` | `detail.id`, `detail.description` required; `detail.created` (default now), `detail.source`, `detail.priority` (default `medium`) | `{ok:true, id}`; appends an `open` entry with no id check |
-| `deferred_list` | none | `{issues, openCount}`; `issues` is `[]` when empty |
-| `deferred_propose_followups` | none | `{openCount, groups, display}`; `groups` holds open issues keyed by priority |
-| `deferred_resolve` | `detail.id` required | `{ok:true, id}`; sets that entry's `status` to `resolved` |
+| `deferred_add` | `detail.id` (stored as the key), `detail.description` required; `detail.created` (default now), `detail.source`, `detail.priority` (default `medium`) | `{ok, id, key, changed, repeats, file, created, source, priority, description, warnings, next}`; `id` is the item id, and `file` to `description` are the stored values after the mask and the cut |
+| `deferred_list` | optional `detail.ids` (item ids or keys) | `{issues, openCount}`; open groups only, each with `key` and `repeats`; `issues` is `[]` when empty |
+| `deferred_propose_followups` | none | `{openCount, groups, display}`; `groups` holds open items keyed by priority |
+| `deferred_resolve` | `detail.id` required, an item id or a key | `{ok:true, id, key, deletedFiles, alreadyClosed, warnings, next}`; deletes the files of the group. `alreadyClosed: true` for an item id with no file |
+
+#### Scenario: Resolve unknown id
+- **WHEN** the call passes `action:"deferred_resolve"` with a key that no open item has
+- **THEN** the tool returns a `DomainError`
+
+#### Scenario: Resolve a closed item id
+- **WHEN** the call passes `action:"deferred_resolve"` with an item id that has no file
+- **THEN** the call succeeds with `alreadyClosed: true`
+
+#### Scenario: Key of two groups
+- **WHEN** two root items have the key `lint-fail` and `deferred_resolve` gets that key
+- **THEN** the tool returns a `DomainError` with both item ids
+- **AND** no file is deleted
+
+#### Scenario: Empty store
+- **WHEN** no item file exists and the call passes `action:"deferred_propose_followups"`
+- **THEN** `openCount` is `0`
+
+#### Scenario: Errors of the deferred actions
+- **WHEN** a call matches a condition of this table
+- **THEN** the tool returns the error of the row
 
 | Condition | Class | Message (short) |
 |---|---|---|
 | Missing `detail`, `id`, or `description` | `DomainError` | `deferred_add: detail.id is required` / `detail.description is required` |
+| `detail.merge` in `deferred_add` | `DomainError` | `Remove detail.merge. A repeat with new text always adds a file.` |
 | Missing `detail.id` on resolve | `DomainError` | `deferred_resolve: detail.id is required` |
-| Id not found on resolve | `DomainError` | `deferred_resolve: ... not found` / call `deferred_list` for valid ids |
-| Store read or write fails | `InfraError` | names the `deferred.json` path |
+| Unknown key on resolve | `DomainError` | call `deferred_list` for valid ids |
+| Key that names two groups on resolve | `DomainError` | names both item ids; nothing is deleted |
+| Id of a failure log entry on resolve | `DomainError` | use `learnings_log` with action `remove` |
+| File with a bad header or over 64 KiB, symlink or directory on resolve | `DataError` | names the file; it stays |
+| Item directory is full on add | `DataError` | names the limit of 5000 files and how to close items |
+| Item directory cannot be read or written | `InfraError` | check the access rights of `.sdlc-v2/items` |
 
-#### Scenario: Resolve unknown id
-- **WHEN** the call passes `action:"deferred_resolve"` with an id not in the store
-- **THEN** the tool returns a `DomainError`
-
-#### Scenario: Empty store
-- **WHEN** no `deferred.json` exists and the call passes `action:"deferred_propose_followups"`
-- **THEN** `openCount` is `0`
+#### Scenario: File that a list skips
+- **WHEN** `deferred_list` skips a file that no reader accepts
+- **THEN** `warnings` names the file
 
 ### Requirement: log-cli
 The `log-cli` action SHALL append one CLI execution entry to `.sdlc-v2/evidence/cli-executions.jsonl` and return `{ok:true, action:"log-cli"}`.
@@ -1189,71 +1221,28 @@ sequenceDiagram
 - **THEN** the row has `plan_started_at` and no `plan_duration_ms`
 
 ### Requirement: defer stores the deferred id
-The `defer` action SHALL write or merge the deferred item first and SHALL store the returned item id as `deferredId` on the run entry. When the item write fails, the run entry SHALL have no `deferredId` and the summary SHALL carry the persist warning.
+The `defer` action SHALL write the item file first and SHALL store the id of the root item as `deferredId` on the run entry. When the item write fails, the run entry SHALL have no `deferredId` and `warnings` SHALL name the cause.
 
 #### Scenario: Item written
 - **WHEN** `defer` runs with reason `below-threshold` on file `a.go`
-- **THEN** the run entry has a `deferredId` that names an open row of `.sdlc-v2/history/deferred.json`
+- **THEN** the run entry has a `deferredId` that names an item file in `.sdlc-v2/items/`
 
 #### Scenario: Same file, needs direction
 - **WHEN** two `defer` calls with reason `needs-direction` name file `a.go`
-- **THEN** `deferred.json` has one open row for `a.go` with two description lines
+- **THEN** the second call adds a repeat file of the first item
+- **AND** both run entries have the same `deferredId`
 
 ### Requirement: healing_record resolves a deferred id
-The `healing_record` action with kind `fixed` and `detail.deferredId` SHALL resolve that row in `.sdlc-v2/history/deferred.json` and SHALL set `fixedInRun:true` on the run entry with that id. A row that is already resolved SHALL be a no-op for the store.
+The `healing_record` action with kind `fixed` and `detail.deferredId` SHALL delete the item files of that id and SHALL set `fixedInRun:true` on the run entry with that id. An id with no file SHALL count as resolved.
 
 #### Scenario: Fix pass fix
-- **WHEN** `healing_record` gets kind `fixed` with `deferredId` `review-deferred-x-2`
-- **THEN** the row `review-deferred-x-2` has status `resolved`
+- **WHEN** `healing_record` gets kind `fixed` with the `deferredId` of a run entry
+- **THEN** the item files of that id are deleted
 - **AND** the run entry has `fixedInRun:true`
 
 #### Scenario: Unknown deferred id
 - **WHEN** `detail.deferredId` names no run entry
 - **THEN** the tool returns a DomainError and writes nothing
-
-### Requirement: Deferred store merge and bounds
-`deferred_add` with `merge:true` SHALL append only new lines to an open row with the same id. A store file over 8 MiB or one that does not parse SHALL return a DataError, and every write SHALL be atomic.
-
-#### Scenario: Repeat merge
-- **WHEN** `deferred_add` with `merge:true` runs twice with the same id and text
-- **THEN** the open row holds the text once
-
-#### Scenario: Resolved row only
-- **WHEN** the only row with id `harden-pending-plan` is resolved
-- **AND** `deferred_add` runs with that id and `merge:true`
-- **THEN** a new row `harden-pending-plan-2` is added
-
-#### Scenario: File too large
-- **WHEN** `deferred.json` is larger than 8 MiB
-- **THEN** `deferred_add` returns a DataError
-- **AND** the file is unchanged
-
-### Requirement: defer sets the fix-progress record
-After a good `deferred.json` write, the `defer` action SHALL set the matching `healing.fixProgress` record of the live run to `deferred` and SHALL copy the `deferredId` of the run entry onto it. When the `deferred.json` write fails, it SHALL NOT change the record. Match: the only record with the same file, line and title, else the only `queued` or `fixing` record with the same file and line. A stored `failed` record keeps status `failed`.
-
-#### Scenario: Defer sets the record
-- **WHEN** a `queued` `fix-progress` record exists on `internal/foo.go` line 12 with title `unchecked error`
-- **AND** `defer` is called for the same file, line and title
-- **THEN** that record has status `deferred` and `updatedAt` set to the call time
-- **AND** that record has the `deferredId` of the new run entry
-
-#### Scenario: Defer keeps failed
-- **WHEN** a `failed` `fix-progress` record matches the deferred finding
-- **THEN** that record keeps status `failed` and its `updatedAt`
-- **AND** that record gets the `deferredId`
-
-#### Scenario: Defer after a fixed record
-- **WHEN** a `fixed` `fix-progress` record matches the deferred finding
-- **THEN** that record has status `deferred` and the `deferredId`
-
-#### Scenario: No matching record
-- **WHEN** no `fix-progress` record matches the deferred finding
-- **THEN** the `defer` result is the same as with no `healing` key
-
-#### Scenario: Failed deferred.json write
-- **WHEN** the `deferred.json` write fails
-- **THEN** the matching record is unchanged
-- **AND** `summary` and `next` hold no `Fix-progress row` note
 
 ### Requirement: defer reports the fix-progress change
 The `defer` action SHALL add one note to the end of `summary` and of `next` when the call changes a `fix-progress` record.
@@ -1498,7 +1487,7 @@ With `detail.write:true`, `report` SHALL write the full report file and return o
 - **AND** the written file is byte-equal to the full Markdown
 
 ### Requirement: Compact deferred follow-ups
-`deferred_propose_followups` SHALL return each group item as `{id, priority, source, created, title}`, with `title` the first non-blank line of the description cut to at most 80 runes; an item with an empty description SHALL get the title `Deferred follow-up <id>`, which is not cut. `deferred_list` with `detail.ids` (1 to 50 ids, each a non-empty string) SHALL return only those items, in full.
+`deferred_propose_followups` SHALL return each group item as `{id, priority, source, created, title}`, with `title` the first non-blank line of the description cut to at most 80 runes; an item with an empty description SHALL get the title `Deferred follow-up <id>`, which is not cut. `deferred_list` with `detail.ids` (1 to 50 item ids or keys, each a non-empty string) SHALL return only those items, in full.
 
 #### Scenario: Long description
 - **WHEN** an open item has a 400-character first line
@@ -1509,7 +1498,7 @@ With `detail.write:true`, `report` SHALL write the full report file and return o
 - **THEN** the call returns a DomainError with the message `deferred_list: detail.ids has 51 ids, the limit is 50`
 
 #### Scenario: Unknown id
-- **WHEN** `deferred_list` gets an id that is not in `.sdlc-v2/history/deferred.json`
+- **WHEN** `deferred_list` gets an id or a key that no open item has
 - **THEN** the call returns a DomainError that names the id
 
 ### Requirement: Ship state records the thread id
@@ -1529,3 +1518,75 @@ The `ship_state` `read` action SHALL return `runId`, the state file name without
 #### Scenario: Read after a compaction
 - **WHEN** `ship_state` `read` runs for the branch
 - **THEN** the output has `runId` and every state key, `t3ThreadId` included
+
+### Requirement: Held finding after the pull request
+When the `pr` step of the live run is completed and the worktree has no change outside `.sdlc-v2/`, the `defer` action SHALL write no item file. It SHALL write the run entry with `itemHeld: true` and no `deferredId`, and the run report SHALL name the finding.
+
+- A held finding counts as deferred in the run report.
+
+#### Scenario: No fix commit follows
+- **WHEN** the `pr` step is completed, no code file is changed, and `defer` is called for `a.go`
+- **THEN** no item file is written
+- **AND** the run entry and the result of `defer` have `itemHeld: true`
+- **AND** the run report shows the title, the severity and the file of the finding
+
+#### Scenario: Fix is in progress
+- **WHEN** the `pr` step is completed, `a.go` has an uncommitted change, and `defer` is called
+- **THEN** one item file is written and the run entry has a `deferredId`
+
+#### Scenario: Result of defer for each state
+- **WHEN** `defer` runs in a state of this table
+- **THEN** the result is the one of the third column
+
+| Step `pr` of the live run | Change outside `.sdlc-v2/` | Result of `defer` |
+|---|---|---|
+| Not completed | any | Item file and run entry |
+| No live run | any | Item file only |
+| Completed | yes | Item file and run entry. The fix commit includes the file |
+| Completed | no | Run entry with `itemHeld: true` |
+| Completed | git cannot answer | `InfraError`, nothing is written |
+| Status is not a string | any | `DataError` that names the state file, nothing is written |
+
+### Requirement: deferred_add adds a repeat file
+For a key that an open item has, `deferred_add` SHALL add one repeat file with the new lines only. With no new line it SHALL write nothing and return `changed: false` with the id of the root item.
+
+#### Scenario: Same text two times
+- **WHEN** `deferred_add` runs twice with the same id and text
+- **THEN** one file exists
+- **AND** the second result has `changed: false`
+
+#### Scenario: New text for the same key
+- **WHEN** an item with key `harden-pending-plan` is open and `deferred_add` sends that key with one new line
+- **THEN** a second file holds only the new line
+- **AND** the result has `changed: true` and `repeats` 1
+
+#### Scenario: Merge input
+- **WHEN** `deferred_add` gets `detail.merge` `true`
+- **THEN** the tool returns a `DomainError` and writes nothing
+
+### Requirement: defer updates the fix-progress record
+After a good item write, the `defer` action SHALL set the matching `healing.fixProgress` record of the live run to `deferred` and SHALL copy the `deferredId` of the run entry onto it. When the item write fails, it SHALL NOT change the record. Match: the only record with the same file, line and title, else the only `queued` or `fixing` record with the same file and line. A stored `failed` record keeps status `failed`.
+
+#### Scenario: Defer sets the record
+- **WHEN** a `queued` `fix-progress` record exists on `internal/foo.go` line 12 with title `unchecked error`
+- **AND** `defer` is called for the same file, line and title
+- **THEN** that record has status `deferred` and `updatedAt` set to the call time
+- **AND** that record has the `deferredId` of the new run entry
+
+#### Scenario: Defer keeps failed
+- **WHEN** a `failed` `fix-progress` record matches the deferred finding
+- **THEN** that record keeps status `failed` and its `updatedAt`
+- **AND** that record gets the `deferredId`
+
+#### Scenario: Defer after a fixed record
+- **WHEN** a `fixed` `fix-progress` record matches the deferred finding
+- **THEN** that record has status `deferred` and the `deferredId`
+
+#### Scenario: No matching record
+- **WHEN** no `fix-progress` record matches the deferred finding
+- **THEN** the `defer` result is the same as with no `healing` key
+
+#### Scenario: Failed item write
+- **WHEN** the item write fails
+- **THEN** the matching record is unchanged
+- **AND** `summary` and `next` hold no `Fix-progress row` note

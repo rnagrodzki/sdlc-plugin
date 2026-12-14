@@ -30,6 +30,23 @@ const RunsSubdir = "runs"
 // join it through HistoryDir rather than repeating the literal.
 const HistorySubdir = "history"
 
+// ItemsSubdir is the subdirectory (under DataDir) that holds the open items,
+// one Markdown file for each deferred item and each failure log entry. Git
+// tracks it, and each worktree holds the items of its own branch, so it is
+// never linked. Several packages read it; they must join it through ItemsDir.
+const ItemsSubdir = "items"
+
+// ItemsRelDir is the item directory as a path from the root of a worktree, with
+// forward slashes. Texts and git pathspecs use it. ItemsDir gives the path on disk.
+const ItemsRelDir = DataDir + "/" + ItemsSubdir
+
+// ItemsExcludePathspec leaves item files out of a git diff or a git status.
+const ItemsExcludePathspec = ":(exclude,top)" + ItemsRelDir
+
+// DataDirExcludePathspec leaves the whole data directory out of a git diff or a
+// git status.
+const DataDirExcludePathspec = ":(exclude,top)" + DataDir
+
 // Remaining DataDir entries. Each constant names one file or subdirectory
 // directly under DataDir. Every entry the MCP server or hooks write to
 // DataDir must appear in exactly one of LinkedStateEntries or
@@ -77,11 +94,13 @@ var LinkedStateEntries = []string{
 }
 
 // UnlinkedStateEntries are the DataDir entries that are never linked: tracked
-// config, user-written templates, legacy locations, and branch-local state.
+// config, tracked items, user-written templates, legacy locations, and
+// branch-local state.
 var UnlinkedStateEntries = []string{
 	ConfigFile, GitignoreFile, ReviewDimensionsSubdir, LocalConfigFile,
 	LegacyLocalJSONFile, LegacyConfigJSONFile, JiraTemplatesSubdir, LegacyExecutionSubdir,
 	PlanTemplateFile, PRTemplateFile, ScratchSubdir, BackupsSubdir,
+	ItemsSubdir,
 }
 
 // ProjectDir returns the absolute path to the SDLC data directory for a
@@ -92,10 +111,18 @@ func ProjectDir(root string) string {
 
 // HistoryDir returns the absolute path to the durable history directory for a
 // given project root. It is what internal/history.NewFileWriter expects; the
-// individual file names inside it (runs.jsonl, deferred.json) belong to that
-// package and are reached through FileWriter.RunsPath / FileWriter.DeferredPath.
+// file name inside it (runs.jsonl) belongs to that package and is reached
+// through FileWriter.RunsPath. Deferred items are not stored here: they are
+// item files (see ItemsDir).
 func HistoryDir(root string) string {
 	return filepath.Join(root, DataDir, HistorySubdir)
+}
+
+// ItemsDir returns the path of the item directory for a given worktree root.
+// root is the worktree of the current branch, not the main worktree: a branch
+// commits its own items.
+func ItemsDir(root string) string {
+	return filepath.Join(root, DataDir, ItemsSubdir)
 }
 
 // ScratchDir is the folder for scratch files that a tool hands to the

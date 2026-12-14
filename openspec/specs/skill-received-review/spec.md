@@ -33,7 +33,7 @@ The skill SHALL stop at start when plan mode is active.
 ### Requirement: Main flow order
 The skill SHALL run in this order: gather feedback, handle unclear items, verify, evaluate, present and get consent, implement, record findings, harden, verify links, reply, verify replies, log learnings.
 
-- Last step: `learnings_log({action: "append", entry: "## YYYY-MM-DD — received-review: <brief summary>\n<details>"})`.
+- Last step, when the run changed files: `learnings_log({action: "append", entry: "## YYYY-MM-DD — received-review: <brief summary>\n<details>"})`. The commit of the fixes includes the entry.
 
 Main flow with a PR number in manual mode.
 
@@ -81,8 +81,13 @@ sequenceDiagram
 - **AND** the skill starts the Step 11 fix pass
 
 #### Scenario: Run finishes
-- **WHEN** the replies are posted and verified
+- **WHEN** the run changed files and the replies are posted and verified
 - **THEN** the skill appends one entry with `learnings_log` action `append`
+
+#### Scenario: Run with no changed file
+- **WHEN** the run changed no file and found a lesson
+- **THEN** the summary has a line that starts with `Lesson: `
+- **AND** the skill does not call `learnings_log`
 
 ### Requirement: Feedback gathering
 The skill SHALL collect feedback items into a list with columns `# | File | Line | Reviewer | Comment | Type | Severity | Comment ID`, where Type is one of `bug`, `style`, `architecture`, `feature-request`, `question`, `unclear`.
@@ -316,7 +321,7 @@ ship_state({action:"defer", step:"received-review", detail:{
 - **THEN** the skill makes no `defer` call for it
 
 ### Requirement: Defer fallback and unaccounted findings
-When a `defer` narration contains `WARNING: could not persist this item`, the skill SHALL NOT retry `defer` and SHALL call `ship_state({action: "deferred_add", ...})` once.
+When the `warnings` of a `defer` call contain `Item file not written:`, the skill SHALL NOT retry `defer` and SHALL call `ship_state({action: "deferred_add", ...})` once.
 
 | `deferred_add` field | Value |
 |---|---|
@@ -328,7 +333,7 @@ When a `defer` narration contains `WARNING: could not persist this item`, the sk
 - When both calls fail, the finding is named as UNACCOUNTED in the Step 12 ledger; the run does not abort.
 
 #### Scenario: Durable write fails twice
-- **WHEN** `defer` warns `could not persist this item` and `deferred_add` also fails
+- **WHEN** `defer` warns `Item file not written:` and `deferred_add` also fails
 - **THEN** the Step 12 ledger names that finding as UNACCOUNTED
 
 ### Requirement: Harden meta-analysis
@@ -376,7 +381,7 @@ Review findings: 14 total = 9 fixed + 5 deferred
 Run /sdlc:deferred to act on the 5 deferred findings.
 ```
 
-- A finding counts as deferred only when its record reached `.sdlc-v2/history/deferred.json` (`defer` without a persist warning, or `deferred_add` returning `{ok, id}`).
+- A finding counts as deferred only when it has an item file (`defer` with no write warning, or `deferred_add` returning `{ok, id}`) or `itemHeld: true`.
 - The ledger adds the term `+ <S> skipped at Step 10` when S findings were skipped at the Step 10 prompt; the term shows only when S is not 0.
 - When fixed + deferred + skipped at Step 10 is not the total: `... — <n> UNACCOUNTED. Names: <file:line>, ...`. The total is never adjusted.
 - The `/sdlc:deferred` line appears only when the deferred count is not zero.
@@ -386,6 +391,11 @@ Run /sdlc:deferred to act on the 5 deferred findings.
 #### Scenario: Nothing deferred
 - **WHEN** all findings were fixed
 - **THEN** there is no `Run /sdlc:deferred` line
+
+#### Scenario: Held finding
+- **WHEN** `defer` stores one finding with `itemHeld: true`
+- **THEN** the ledger counts it as deferred
+- **AND** the reply to the reviewer names the report of this run
 
 #### Scenario: Partial skip
 - **WHEN** 14 findings exist, 3 pre-approved findings are fixed, and 11 findings are skipped at the Step 10 prompt

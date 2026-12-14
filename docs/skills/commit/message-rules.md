@@ -111,5 +111,21 @@ message when all of these conditions are true:
 
 ## Learnings
 
-After a commit in a project with a commit style that is not conventional or
-is unusual, the skill adds a note about the style to the learnings log.
+The skill adds one entry to the failure log when the run showed a lesson. A
+lesson is an unusual commit style of the project, or an edge case of the run.
+
+- The skill writes the entry before it shows the commit plan. The plan lists
+  the file of the entry as `(new)`, and the item commit includes it.
+- When an open entry already has the same text, the skill adds no second file.
+- When only item files changed, the skill writes no entry.
+- A lesson that shows after the commit gets no entry. The skill prints one
+  line, `Lesson: <text>`.
+
+## Item message
+
+The item commit has its own message. The skill drafts it from the item files,
+and it follows the commit rules of your project. When the item message is blank, the
+tool uses `chore(sdlc): update items`. The message has at most 2000
+characters, not bytes. The tool refuses a longer message with an error and
+makes no commit. It does not cut the message. `--type` and `--scope` change the code message only. With
+`--auto`, the skill drafts the item message with no question.

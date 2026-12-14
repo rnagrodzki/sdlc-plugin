@@ -61,9 +61,9 @@ func TestMaxWaveTimeoutSecondsMatchesSchema(t *testing.T) {
 // renders the same todo lists as scripts/lib/ship-todos.js SUBSTEP_MAP, for
 // every pipeline step fixture. Values below are copied verbatim from the
 // source SUBSTEP_MAP (F-shared-lib-cross-cutting-behavior-77/78), except:
-//   - "learnings-commit": the source's "commit log" substep was dropped when
-//     the step was redefined as append-only (learnings/log.md is gitignored
-//     and never committed — see internal/tools/learnings.go).
+//   - "learnings-commit": the source's "append log" and "commit log" substeps
+//     became "append log entry": the step writes one failure log entry as an
+//     item file under .sdlc-v2/items/ and makes no commit.
 //   - "version": dropped entirely. The standalone ship version step was
 //     merged into "pr": the pr_prepare tool (internal/tools/pr.go) now runs
 //     the version diagnostics that used to run as their own step. The pr
@@ -86,7 +86,7 @@ func TestSubstepMapMatchesSource(t *testing.T) {
 		{"pr", []string{"push branch", "draft body", "gh pr create", "apply labels"}},
 		{"verify-pipeline", []string{"poll checks", "fetch logs on failure", "analyze", "commit fix if any"}},
 		{"await-remote-review", []string{"poll reviews", "dispatch received-review if actionable", "commit fix if any"}},
-		{"learnings-commit", []string{"append log"}},
+		{"learnings-commit", []string{"append log entry"}},
 		{"cleanup", []string{"cleanup pipeline state"}},
 	}
 
@@ -150,5 +150,20 @@ func TestTodosForStepMatchesSource(t *testing.T) {
 	got := TodosForStep("commit-fixes", st)
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("TodosForStep(\"commit-fixes\", st) =\n%#v\nwant\n%#v", got, want)
+	}
+}
+
+// TestSubstepMapCoversCanonicalSteps checks that every canonical step has a
+// non-empty todo list, and that the list of the log step names the append only:
+// the item commit of a run does not depend on that step.
+func TestSubstepMapCoversCanonicalSteps(t *testing.T) {
+	for _, step := range CanonicalSteps {
+		if len(SubstepMap[step]) == 0 {
+			t.Errorf("SubstepMap has no todo list for canonical step %q", step)
+		}
+	}
+	want := []string{"append log entry"}
+	if got := SubstepMap["learnings-commit"]; !reflect.DeepEqual(got, want) {
+		t.Errorf("SubstepMap[learnings-commit] = %#v, want %#v", got, want)
 	}
 }

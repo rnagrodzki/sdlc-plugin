@@ -323,6 +323,7 @@ func TestOptionalInputFieldsNotRequired(t *testing.T) {
 	RegisterOpenspecTools(s)
 	RegisterMigrateTools(s)
 	RegisterScaffoldTools(s)
+	RegisterCommitTools(s)
 
 	ctx := context.Background()
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
@@ -372,6 +373,12 @@ func TestOptionalInputFieldsNotRequired(t *testing.T) {
 		{"migrate", "dryRun"},
 		{"scaffold_ci", "force"},
 		{"scaffold_ci", "updateOutdated"},
+		{"commit_apply", "message"},
+		{"commit_apply", "itemsMessage"},
+		{"commit_apply", "itemsOnly"},
+		{"commit_apply", "push"},
+		{"commit_apply", "skipConfigCheck"},
+		{"commit_apply", "sessionID"},
 	}
 	for _, tc := range cases {
 		fields, ok := required[tc.tool]

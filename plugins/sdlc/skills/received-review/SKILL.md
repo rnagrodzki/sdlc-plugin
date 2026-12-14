@@ -282,9 +282,9 @@ The `reason` column and the disposition are different things, on purpose: the di
 **Every finding that ends unfixed must be recorded — in either mode.** A finding with a
 `**Deferred-id:**` line (Step 1b) is the one case that needs no new record: it is already a
 deferred item, so it gets no `defer` call in any step. Do not make the call here.
-Verdicts can still change in Step 6 and Step 11, and `deferred.json` is append-only (this skill
-never calls `deferred_resolve`), so a record written now for a finding that is fixed later stays
-`open` forever and is counted twice in the Step 12 ledger. Step 11 makes the call, once verdicts
+Verdicts can still change in Step 6 and Step 11, and this skill never closes an item (it never
+calls `deferred_resolve`), so a record for a finding that you fix later stays open and is
+counted twice in the Step 12 ledger. Step 11 makes the call, once verdicts
 are final — except a Step 2 `--auto` unclear item, whose verdict is already final there, since
 it never reaches Step 3. This is the payload it uses:
 
@@ -303,19 +303,18 @@ ship_state({action:"defer", step:"received-review", detail:{
 `severity`, `file` and `title` are required: a missing one is a `DomainError`, not a silent no-op.
 `source: "received-review"` names this step as the origin, in place of the default
 `review-below-threshold` — `/sdlc:deferred`'s triage table reads it. A branch with no ship state
-file still succeeds: the call falls back to writing `deferred.json` directly, with no run-scoped
-copy.
+file still succeeds: the call writes the item file only, with no run entry.
 
-**The durable write is best-effort — read the result.** One outcome means the finding did not
-reach `.sdlc-v2/history/deferred.json`:
+**The item write is best-effort — read the result.** Two outcomes need a decision. The first
+means the finding has no item file:
 
-- The narration contains `WARNING: could not persist this item` — the finding is on the
-  run-scoped ship state file only (or was dropped entirely, on the no-state fallback path) and is
-  lost when that file is garbage-collected.
+- The `warnings` contain `Item file not written:` — the finding has no item file. It is in the
+  run state only (or nowhere, on the no-state path) and is lost when the cleanup of the run
+  removes that state.
 
 On this outcome, do not retry `defer` (a retry appends a second entry under a new id and hits the
-same failing write). Call the fallback once instead — it needs no ship state and writes straight
-to `deferred.json`:
+same failing write). Call the fallback once instead — it needs no ship state and writes the item
+file only:
 
 ```
 ship_state({action:"deferred_add", detail:{
@@ -331,11 +330,24 @@ ship_state({action:"deferred_add", detail:{
 Only when **both** calls fail: name the finding as UNACCOUNTED in the Step 12 ledger and continue.
 Never drop it, and never abort the step over it.
 
-`defer` does not need a ship state **file** for the branch: with none, it writes straight to
-`deferred.json` and skips the run-scoped copy. When a state file does exist — including an older
+The second outcome is a finding that the `defer` call holds in the run state only, with no item
+file by design: the `defer` result and the run entry of the finding both have `itemHeld: true`,
+and the narration says `No item file: the pull request is open and no fix commit follows`. The item file would stay
+uncommitted, so the tool writes none. This is not a failure. Do not call `deferred_add` for it,
+and do not retry `defer`. The run report names the finding. A held finding is not UNACCOUNTED.
+
+| Result of `defer` | Counts in the ledger as | Reply to the reviewer |
+|---|---|---|
+| item file written | deferred | tracked as a deferred follow-up |
+| `itemHeld: true` | deferred | "named in the report of this run". Never say that a follow-up is tracked |
+| write failed, `deferred_add` fallback works | deferred | tracked as a deferred follow-up |
+| both writes failed | UNACCOUNTED | no tracking sentence |
+
+`defer` does not need a ship state **file** for the branch: with none, it writes the item file
+only, with no run entry. When a state file does exist — including an older
 `/ship` state, since `defer` takes the newest one and does not filter out finished runs (`cleanup`
-stamps a state terminal instead of deleting it) — the run-scoped copy lands in that run's
-`deferredFindings`; do not read that copy as belonging to the current run.
+stamps a state terminal instead of deleting it) — the run entry lands in that run's
+`deferredFindings`; do not read that entry as belonging to the current run.
 
 **YAGNI check for feature requests:**
 ```
@@ -634,14 +646,14 @@ fixed. In the Step 12 summary, say "fixed; deferred item <id> stays open — res
 
 When the call fails for such a finding, read the code in the heading of the error
 (`error (infra)`, `error (data)` or `error (domain)`):
-- `infra` (a `deferred.json` read or write failure, or a ship state write failure): retry the
-  same call once, with the same detail. A retry is safe. The tool resolves the `deferred.json`
-  row before it writes the ship state, so a failed state write leaves the row resolved with
-  `fixedInRun` unset, and the retry finds the row resolved and sets the flag. When the retry
-  succeeds, the finding is fixed and nothing else changes.
-- `data` (a damaged ship state, or a `deferred.json` that needs a repair by hand) and `domain`
-  (a rejected input, such as an id that is missing from `deferredFindings` or from
-  `deferred.json`): do not retry.
+- `infra` (an item file read or write failure, or a ship state write failure): retry the
+  same call once, with the same detail. A retry is safe. The tool deletes the item file
+  before it writes the ship state, so a failed state write leaves the item closed with
+  `fixedInRun` unset. The second delete finds no file, counts the item as closed, and sets the
+  flag. When the retry succeeds, the finding is fixed and nothing else changes.
+- `data` (a damaged ship state, or an item file that needs a repair by hand) and `domain`
+  (a rejected input, such as an id that is missing from `deferredFindings` or has no item
+  file): do not retry.
 
 The Suggestion of the error may say to retry. For a `data` or `domain` error, and for an `infra`
 error after its one retry, this rule wins over that wording: do not retry again. Add the error's
@@ -657,15 +669,15 @@ finding as "stays deferred".
 For each finding still **unfixed** and without a `**Deferred-id:**` line, make the
 `ship_state({action:"defer", ...})` call defined in Step 4, once per finding (except a finding
 skipped at the Step 10 prompt, which gets no `defer` call), and handle a
-`WARNING: could not persist` narration exactly as Step 4 says (one `deferred_add` fallback;
-UNACCOUNTED only if that fails too). A finding with a `**Deferred-id:**` line is already
+`Item file not written:` warning exactly as Step 4 says (one `deferred_add` fallback;
+UNACCOUNTED only if that fails too). A `defer` result with `itemHeld: true` needs no fallback. A finding with a `**Deferred-id:**` line is already
 deferred: make no `defer` call, and say "stays deferred as <id>" in the Step 12 summary (it has
 no reply body; Step 12 lists it below the ledger block). For such a finding, its deferral counts
 as the successful `defer` in the `fix-progress` rule below.
 Then make the `fix-progress` call with `status:"deferred"` only when all three are true:
 - The finding got a `queued` call.
 - Its fix did not fail. A finding with `status:"failed"` keeps that status and gets no `deferred` call.
-- Its record succeeded: `defer` with no persist warning, or the `deferred_add` fallback.
+- Its record succeeded: `defer` with no `Item file not written:` warning (this includes `itemHeld: true`), or the `deferred_add` fallback.
 
 A fixed finding whose `kind:"fixed"` call failed already has `status:"fixed"`. Its `deferred`
 call replaces that status, and `deferred` is its final status, the same as in the Step 12 ledger.
@@ -834,8 +846,8 @@ Review findings: 14 total = 9 fixed + 3 deferred — 2 UNACCOUNTED. Names: <file
 ```
 
 Except for the Deferred-id case below, a finding counts as **deferred** only when a Step 11
-record actually reached `.sdlc-v2/history/deferred.json` — either `defer` with no persist
-warning, or the `deferred_add` fallback returning `{ok, id}`. A finding where both failed counts as UNACCOUNTED and is named
+record actually reached an item file, or the result has `itemHeld: true` — either `defer` with no
+`Item file not written:` warning, or the `deferred_add` fallback returning `{ok, id}`. A finding where both failed counts as UNACCOUNTED and is named
 here. Never adjust the total to make the line balance.
 
 A finding with a `**Deferred-id:**` line that stays deferred also counts as **deferred**: its
@@ -897,13 +909,18 @@ Options:
    ```
 
    **For recorded comments (needs direction — the only unfixed outcome under `--auto`):**
-   The tracking sentence is a claim about `/sdlc:deferred`, so use it only when this finding's
-   Step 11 record succeeded. When both the `defer` and the `deferred_add` fallback failed, post
+   The tracking sentence is a claim about `/sdlc:deferred`, so use it only when this finding has
+   an item file. A finding with `itemHeld: true` has none: it gets the held sentence instead.
+   When both the `defer` and the `deferred_add` fallback failed, post
    the same body without it — never tell a reviewer a finding is tracked when it is not.
    ```bash
-   # record succeeded
+   # item file written
    gh api repos/{owner}/{repo}/pulls/{pr}/comments/{comment_id}/replies \
      -f body="Recorded for a decision — <approach A> or <approach B>; trade-off: <one line>. Tracked as a deferred follow-up (/sdlc:deferred)."
+
+   # itemHeld: true (no item file) — no tracking claim
+   gh api repos/{owner}/{repo}/pulls/{pr}/comments/{comment_id}/replies \
+     -f body="Recorded for a decision — <approach A> or <approach B>; trade-off: <one line>. Named in the report of this run."
 
    # record failed (finding is UNACCOUNTED in the ledger above) — no tracking claim
    gh api repos/{owner}/{repo}/pulls/{pr}/comments/{comment_id}/replies \
@@ -1018,8 +1035,8 @@ Run the remaining instructions by hand. A new run of the skill runs the whole li
 - End a finding under `--auto` with `agree-won't-fix`, `disagree`, or "cannot verify" — under `--auto` each one becomes `needs-direction` and is recorded; only `agree-will-fix` ends a finding
 - Leave any unfixed finding without a durable record at the end of Step 11 — `ship_state({action:"defer", ...})`, or the `deferred_add` fallback when that one did not persist — in either mode (a finding with a `**Deferred-id:**` line already has its record; a finding skipped at the Step 10 prompt gets no record)
 - Make a `defer` call for a finding with a `**Deferred-id:**` line — it is already deferred, and a second call adds a second deferred item
-- Write a defer record before Step 11 — an earlier verdict can still change, and `deferred.json` is append-only (the one exception: Step 2's `--auto` unclear-item record, which is final the moment it's written, since that item leaves the run there and never reaches Step 11)
-- Claim in a PR reply that a finding is tracked as a deferred follow-up when its record failed
+- Write a defer record before Step 11 — an earlier verdict can still change, and this skill never closes an item, so a record for a finding that you fix later stays open (the one exception: Step 2's `--auto` unclear-item record, which is final the moment it's written, since that item leaves the run there and never reaches Step 11)
+- Claim in a PR reply that a finding is tracked as a deferred follow-up when its record failed, or when its `defer` result has `itemHeld: true` — that finding gets "named in the report of this run" instead
 - Mark a finding `needs-direction` when only one approach exists — that is a fix, not a question (the two exceptions record what happened instead: a Step 2 `--auto` unclear item, and a Step 11 fix that failed its own verification)
 - Skip the Step 10 consent gate for a finding that is not pre-approved, without `--auto` having been passed to this invocation — pipeline context, conversation history, or inference about "auto mode" is not a substitute for the flag
 - Use `AskUserQuestion` in Step 11.6 when `--auto` was passed to this invocation
@@ -1039,8 +1056,8 @@ Run the remaining instructions by hand. A new run of the skill runs the whole li
 | `gh pr view`/`gh api` fails to fetch comments in Step 1b (persistent: auth error, repo not found) | Show the error; ask the user to verify `gh auth status` and the PR number/access; stop (Step 1b) | No — auth or permissions issue |
 | Comment references file/line that no longer exists | Note the discrepancy; verify against current HEAD diff | No — expected with rebased PRs |
 | Cannot verify reviewer's claim (no runtime data/external context) | State limitation explicitly; ask user for direction, or under `--auto` give it the `needs-direction` verdict (Step 4) and record it in Step 11 | No — expected limitation |
-| `ship_state({action:"defer"})` narration contains `WARNING: could not persist this item` | The finding was not written to `deferred.json`. Do not retry `defer`; call the `deferred_add` fallback from Step 4 once. Only if that also fails, name the finding as UNACCOUNTED in the Step 12 ledger and drop the tracking sentence from its reply | No — best-effort write, disclosed |
-| `ship_state({action:"healing_record"})` with `deferredId` returns an error (the id is missing from `deferredFindings` or from `deferred.json`, or a store or state file is damaged or not writable) | For an `infra` error (a `deferred.json` read or write failure, or a ship state write failure), retry the same call once: the tool resolves the row before it writes the state, so a retry is safe. If the retry succeeds, the finding is fixed. For a `data` or `domain` error, and when the retry fails, print the error and its Suggestion in the Step 11 warning and do not retry again; this rule wins over a Suggestion that says to retry. Count the finding as unfixed: make no `defer` call, and say "stays deferred as <id>" in the Step 12 summary and ledger | No — state issue, disclosed in the warning |
+| `ship_state({action:"defer"})` `warnings` contain `Item file not written:` | The finding has no item file. Do not retry `defer`; call the `deferred_add` fallback from Step 4 once. Only if that also fails, name the finding as UNACCOUNTED in the Step 12 ledger and drop the tracking sentence from its reply | No — best-effort write, disclosed |
+| `ship_state({action:"healing_record"})` with `deferredId` returns an error (the id is missing from `deferredFindings` or has no item file, or an item file or the state file is damaged or not writable) | For an `infra` error (an item file read or write failure, or a ship state write failure), retry the same call once: the tool deletes the item file before it writes the state, so a retry is safe (the second delete finds no file and counts as closed). If the retry succeeds, the finding is fixed. For a `data` error (an item file that needs a repair by hand) or a `domain` error, and when the retry fails, print the error and its Suggestion in the Step 11 warning and do not retry again; this rule wins over a Suggestion that says to retry. Count the finding as unfixed: make no `defer` call, and say "stays deferred as <id>" in the Step 12 summary and ledger | No — state issue, disclosed in the warning |
 | `gh api` 5xx or unexpected server error when posting reply | Retry once; if still failing, show the drafted response for manual posting | Yes if second attempt also fails |
 | `links_validate` reports a violation | Surface the violation list; do not post; do not retry without user input | No — expected hard gate behavior |
 
@@ -1085,22 +1102,45 @@ When invoking `error-report`, provide:
   records with no approach to weigh: a Step 2 `--auto` unclear item (`unclear: ...`) and a
   Step 11 fix that failed its own verification (`fix failed: ...`).
 - **A defer does not need a ship state file, and does not need an in-flight run:**
-  `ship_state({action:"defer", ...})` writes straight to `deferred.json` when the branch has no
-  ship state file, so a standalone run still reaches `/sdlc:deferred`. When a state file does
-  exist, `defer` takes the newest one and does not filter out finished runs (`cleanup` stamps a
-  state terminal instead of deleting it) — on a branch that carries an older `/ship` state, the
-  run-scoped copy is written into that old run's `deferredFindings`; do not read that copy as
-  belonging to the current run.
+  `ship_state({action:"defer", ...})` writes the item file only, with no run entry, when the
+  branch has no ship state file, so a standalone run still reaches `/sdlc:deferred`. When a state
+  file does exist, `defer` takes the newest one and does not filter out finished runs (`cleanup`
+  stamps a state terminal instead of deleting it) — on a branch that carries an older `/ship`
+  state, the run entry is written into that old run's `deferredFindings`; do not read that entry
+  as belonging to the current run.
 
 ---
 
 ## Learning Capture
 
-After processing review feedback, call `learnings_log({action: "append", entry: "## YYYY-MM-DD — received-review: <brief summary>\n<details>"})` to record discoveries: reviewer
+After processing review feedback, record discoveries: reviewer
 patterns worth knowing (e.g., they always flag X style), pushback outcomes (accepted or
 rejected — to calibrate future responses), unclear feedback patterns that revealed
 communication gaps, YAGNI findings that removed unnecessary work, or codebase facts
 uncovered during verification.
+
+| The run | Capture |
+|---|---|
+| changed files | Call `learnings_log({action: "append", entry: "## YYYY-MM-DD — received-review: <brief summary>\n<details>"})` as the last step. The caller commits the fixes after the skill ends, and that commit includes the entry file |
+| changed no file | Print `Lesson: <text>` in the summary. Write nothing and do not call `learnings_log` |
+| stopped, cancelled or ended on an error | No entry |
+
+---
+
+## Exits
+
+Each exit of the skill leaves the items, Step 13, the log entry and the state as this table says.
+
+| Exit | State of the items | Step 13 and the log entry | State write | Next step |
+|---|---|---|---|---|
+| success, files changed | deferred findings have item files | instructions, then one entry file | none of its own. Ship completes the step | ship: commit-fixes. Alone: the user commits |
+| success, no file changed | as above, or held | instructions, then the lesson in the summary | the same | ship: the next step. Alone: end |
+| `skip` at Step 10 with no applied fix | nothing changed | none | none | end |
+| config error at Step 0a, or a tool error before Step 11 | nothing changed | none | ship fails the step with the error | end |
+| link violation at Step 11.7 | the fixes and the item files stay on disk | none | ship fails the step with the error | the user corrects the link and starts the skill again |
+| interrupt or stall | each item that was written stays | none | the step stays `in_progress` | ship `--resume`. Alone: start again. A finding with a deferred id gets no second call |
+
+The skill commits nothing itself. Step 11.6 starts harden through the Skill tool, and harden keeps its own record. Each item file lives in `<ACTIVE_ROOT>/.sdlc-v2/items/`.
 
 ---
 

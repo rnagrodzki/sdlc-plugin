@@ -103,6 +103,8 @@ The pr skill (its Step 1c) skips its own drafting for a valid block and sends th
 - Add `--steps`/`steps` composition not present in the user's original invocation or `.sdlc-v2/local.toml`. Pipeline composition derives from `ship_prepare`'s `steps`/`sources` output — CLI `--steps` or `--quick` (never both: `ship_prepare` rejects the pair) > config `ship.steps` > built-in defaults. Legacy `--preset` and `--skip` are hard-removed; `ship_prepare` has no fields for them.
 - Pass `--bump` on the CLI when `pr` is not in the resolved step list. `ship_prepare` itself rejects that combination as an error (`errors` non-empty, no state created) — a bump level has nothing to attach to without a `pr` step to forward it to. Do not work around the rejection by silently dropping `--bump` or adding `pr` back into `steps` on the user's behalf; surface the error verbatim per SKILL.md's step 4.
 - Pass `--bump` on the CLI when `[pr] releaseIntent` is `"off"`. With `pr` in the step list, `ship_prepare` refuses that combination (`errors` non-empty, no state created). Without `pr`, the rule above applies and gives its own error. A `[pr]` read problem is one `errors` entry too: TOML that does not parse, a legacy config layout, a file that cannot be read, or a `releaseIntent` value other than `"ask"` or `"off"` (case-sensitive). An absent file, section or key counts as `"ask"`.
+- Call a tool of a dispatched skill from ship's own context. The one named exception is the **Item commit** rule of SKILL.md's Decisions & gates: it calls `commit_apply` with `itemsOnly: true` at four points. Never call `commit_apply` here without `itemsOnly: true`.
+- Write a log entry after the `pr` step. The pull request is open then, and no later commit of the run is sure to hold the file. Record the lesson with `ship_state({action:"decide", step, detail:{text:"Lesson: <text>"}})`: the run report names it. The entry that received-review writes together with a fix is in the fix commit.
 - Dispatch a pipeline-step Agent without `model:` fixed in that step's Steps-section entry. Omitting it defaults the Agent to opus.
 - Pass `isolation: "worktree"` (or any other `isolation` value) to any Agent dispatch from this skill (R-agent-isolation-script-driven). ship never creates an Agent SDK worktree — workspace isolation for the `execute` step is a plain `git checkout -b` run by this skill's own prose before dispatch (see SKILL.md's Step loop, item 3). Adding `isolation: "worktree"` creates a `.claude/worktrees/agent-<id>` path that conflicts with `.sdlc-v2/` anchoring and breaks state-file resolution. (Mirrors the same constraint already documented in `execute/SKILL.md`.)
 - Ignore a cleanup contract violation. If `ship_state{action:"cleanup-pipeline"}` returns a `DataError` (`pipeline contract violation: <N> step(s) not in terminal state (...)`), the pipeline contract was violated (a `steps[]` entry — tracked or inline, any configured step — is `in_progress`, or `pending` without a `condition`). Surface the violation and leave the state file un-stamped — `failed` never trips this check, only `in_progress` and condition-less `pending` do (see `state-format.md`'s Lifecycle: Cleanup).
@@ -113,7 +115,7 @@ The pr skill (its Step 1c) skips its own drafting for a valid block and sends th
 - Interpret a tool-call result as a natural stopping point. Processing a `ship_state`/Bash/TodoWrite result is not the end of the pipeline — it is one action in a multi-action step. Continue to the next action immediately.
 - Treat the `PostToolUse` hook's `additionalContext` reminder as optional or advisory. When a step is `in_progress`, `pipeline-continue` emits a mandatory continuation signal — this is a directive you MUST act on, not an FYI. Complete the stated next action (dispatch the step's Agent / record its result) before ending your response turn. The `stop-pipeline-continue` Stop hook enforces this for `in_progress` steps regardless of `--auto`.
 - Call `ship_state{action:"begin-step"|"complete-step"|"start"|"complete"|"skip"|"fail"}` with `step:"commit-fixes"`. That name is never a member of `flags.steps` (it is a review-verdict-triggered conditional — see `config-format.md`), so under a `ship_prepare`-driven run the scaffold never creates a `steps[]` entry for it, and the tool returns `step %q not found in state`. Record its progress with `ship_state{action:"decide", step, detail:{text}}` instead — this is the **only** exception to the rule below.
-- Skip a configured inline step's `begin-step`/`complete-step` pair (`verify-openspec`, `archive-openspec`, `harden`, `verify-pipeline`, `await-remote-review`, `learnings-commit`, when present in `flags.steps`). Despite the `kind:"inline"` label (meaning "no sub-skill Agent — do the work in this skill's own prose"), these names get a real `pending` `steps[]` entry exactly like tracked steps, and `decide` never changes that entry's status. Skipping the lifecycle calls leaves the entry `pending` forever, which blocks a later tracked step's `begin-step` (R-b1) and the terminal cleanup contract check. Treat `kind` as a dispatch-style signal only, never as a lifecycle exemption.
+- Skip a configured inline step's `begin-step`/`complete-step` pair (`verify-openspec`, `archive-openspec`, `harden`, `learnings-commit`, `verify-pipeline`, `await-remote-review`, when present in `flags.steps`). Despite the `kind:"inline"` label (meaning "no sub-skill Agent — do the work in this skill's own prose"), these names get a real `pending` `steps[]` entry exactly like tracked steps, and `decide` never changes that entry's status. Skipping the lifecycle calls leaves the entry `pending` forever, which blocks a later tracked step's `begin-step` (R-b1) and the terminal cleanup contract check. Treat `kind` as a dispatch-style signal only, never as a lifecycle exemption.
 
 ## Gotchas (R-progressive-disclosure)
 
@@ -147,7 +149,7 @@ The pr skill (its Step 1c) skips its own drafting for a valid block and sends th
 
 **Step-set validation matters.** An unrecognized value in `--steps`/`ship.steps` (e.g. `reviw`) is rejected by `ship_prepare`. The single source of truth for step composition is `ship_prepare`'s `steps`/`sources` output. Legacy `--preset`/`--skip` are hard-removed — `ship_prepare` has no input fields for them.
 
-**`.sdlc-v2/` must be gitignored.** The `.sdlc-v2/` directory holds developer-local config (`local.toml`) and ephemeral pipeline state (`runs/`). This port's `--init-config` entry mode redirects to `/setup` rather than writing `.gitignore` itself (see `entry-modes.md`). If `.sdlc-v2/` is not gitignored, the staging command (`git add -A -- ':!.sdlc-v2/'`) provides a fallback exclusion, but the gitignore remains the primary defense.
+**The ignore file of `/sdlc:setup` decides what git tracks in `.sdlc-v2/`.** `.sdlc-v2/.gitignore` lets git track the item files (`items/`), the config (`config.toml`) and the review dimensions (`review-dimensions/`). It ignores the rest: developer-local config (`local.toml`) and ephemeral pipeline state (`runs/`). This port's `--init-config` entry mode redirects to `/setup`, which owns that file (see `entry-modes.md`). The staging command (`git add -A -- ':!.sdlc-v2/'`) leaves out the whole directory. `commit_apply` finds the item files on its own and commits them in a separate commit. When git ignores `items/`, `commit_apply` returns a warning that names `/sdlc:setup`.
 
 **Pipeline plan is binding.** The pipeline table displayed and confirmed at Step loop item 6 is a contract. Step statuses (`will_run`, `skipped`, `conditional`) come from `ship_prepare`'s resolved flags — the LLM follows them, it does not override them. A step marked `will_run` must be dispatched. This mirrors the source incident where a review step was skipped because the LLM judged the changes "just docs/config" — the pipeline's value is precisely in catching cases where the developer thinks changes are low-risk but review disagrees.
 
@@ -155,7 +157,7 @@ The pr skill (its Step 1c) skips its own drafting for a valid block and sends th
 
 **No Agent SDK worktrees.** ship isolates the `execute` step with a plain `git checkout -b <branch>` run by this skill itself, then dispatches `execute` without `--branch` so its own Step 1 sees a non-default current branch and yields `continue`. There is no `EnterWorktree`/`ExitWorktree` tool use anywhere in this pipeline, and no `isolation: "worktree"` on any Agent dispatch.
 
-**Rebase happens after the feature and review-fix commits, before the next configured main-loop step** (`verify-openspec` / `archive-openspec` / `harden` / `pr`). Every later commit, including the archive commit, the `harden` commit and the fix-pass commit, comes after rebase. These commits land on the rebased branch and need no second rebase. This ensures the branch (and, once merged and tagged post-merge by CI, the eventual release) is built on a commit that can merge cleanly. If rebase conflicts, the pipeline pauses — the user resolves in place and resumes.
+**Rebase happens after the feature and review-fix commits, before the next configured main-loop step** (`verify-openspec` / `archive-openspec` / `harden` / `learnings-commit` / `pr`). Every later commit, including the archive commit, the `harden` commit and the fix-pass commit, comes after rebase. These commits land on the rebased branch and need no second rebase. This ensures the branch (and, once merged and tagged post-merge by CI, the eventual release) is built on a commit that can merge cleanly. If rebase conflicts, the pipeline pauses — the user resolves in place and resumes.
 
 **Rebase targets the base branch** (`[git] baseBranch`, else the repository default branch) and **is skipped when `origin/<base>` is already an ancestor.** `git merge-base --is-ancestor` is a fast check; no fetch/rebase overhead when the branch is already up to date.
 
@@ -171,13 +173,16 @@ The pr skill (its Step 1c) skips its own drafting for a valid block and sends th
 
 ## Learning Capture (R-progressive-disclosure)
 
-After completing the pipeline, call `learnings_log({action: "append", entry: "## YYYY-MM-DD — ship: <brief summary>\n<what was learned>"})`, covering:
+In the `learnings-commit` step, before `pr`, call `learnings_log({action: "append", entry: "## YYYY-MM-DD — ship: <brief summary>\n<what was learned>", runId: "<stamp>", branch: "<branch>"})`, covering:
 
 - Review verdicts that surprised (threshold too aggressive or too lenient)
 - Sub-skills that failed in unexpected ways during chaining
 - Config combinations that produced unintended pipeline shapes
-- Cases where the resolved release `level`/drafted `releaseNotes` forwarded to the pr step were wrong, or where `pr_apply` rejected them unexpectedly
 
-The tool resolves the MAIN git worktree's log regardless of which worktree this pipeline is
-isolating `execute` in, and `.sdlc-v2/learnings/` is gitignored — this entry is never
-committed (see the `learnings-commit` step in [`SKILL.md`](SKILL.md)).
+The tool adds the entry as one item file in the item directory of the active worktree. The item
+commit that follows includes it, so the pull request holds the entry (see "Item commit" in
+[`SKILL.md`](SKILL.md)'s Decisions & gates).
+
+A lesson that the run finds in or after the `pr` step gets no log entry. Example: `pr_apply`
+rejected the release `level` or the drafted `releaseNotes`. Record it with
+`ship_state({action:"decide", step:"pr", detail:{text:"Lesson: <text>"}})`.

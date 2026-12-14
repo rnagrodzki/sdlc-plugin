@@ -870,7 +870,7 @@ For each `lanes[i]` entry:
   | `static-structural` | `{PLAN_FILE_PATH}`, `{GUARDRAILS_FILE}`, `{REQUIREMENTS_SUMMARY}` |
   | `content-coverage` | `{PLAN_FILE_PATH}`, `{GUARDRAILS_FILE}`, `{REQUIREMENTS_SUMMARY}`, `{OPENSPEC_TASKS}`, `{FORMAT_REFERENCE_PATH}`, `{PLAN_TEMPLATE_PATH}` |
   | `guardrail-compliance` | `{PLAN_FILE_PATH}`, `{GUARDRAILS_FILE}` |
-  | `dimension-coverage` | `{PLAN_FILE_PATH}`, `{DIMENSIONS_DIR}`, `{COPILOT_DIR}`, `{GITHUB_HOSTING_DETECTED}`, `{LEARNINGS_LOG_PATH}`, `{PR_COMMIT_WINDOW}` |
+  | `dimension-coverage` | `{PLAN_FILE_PATH}`, `{DIMENSIONS_DIR}`, `{COPILOT_DIR}`, `{GITHUB_HOSTING_DETECTED}`, `{PR_COMMIT_WINDOW}` |
   | `style-compliance` | `{PLAN_FILE_PATH}`, `{STYLE_GUIDE_FILE}`, `{PLAN_TEMPLATE_PATH}` |
 
   Values:
@@ -879,7 +879,7 @@ For each `lanes[i]` entry:
   - `{FORMAT_REFERENCE_PATH}` — absolute path to plan-format-reference.md (sibling of lane-content-coverage-prompt.md in the same skill directory; resolve as `dirname` of the content-coverage lane `promptTemplatePath`, then `/plan-format-reference.md`).
   - `{PLAN_TEMPLATE_PATH}` — `activeTemplatePath` resolved in Step 0 (the absolute path to the active plan template — project override or shipped default). The style-compliance lane on a lightweight plan gets `none`: the lane then calls `plan_style` without `template`, the same as Step 6.6.
   - `{STYLE_GUIDE_FILE}` — `styleGuideFile` from `plan_prepare` (the rendered writing guide; G22 reads it to judge narrative sections and the Goal).
-  - dimension-coverage lane only: `{DIMENSIONS_DIR}` (`.sdlc-v2/review-dimensions/`), `{COPILOT_DIR}` (`.github/instructions/`), `{GITHUB_HOSTING_DETECTED}` (`githubHosting.detected` from P14), `{LEARNINGS_LOG_PATH}` (`.sdlc-v2/learnings/log.md`), `{PR_COMMIT_WINDOW}` (best-effort "last 14 days" if unknown)
+  - dimension-coverage lane only: `{DIMENSIONS_DIR}` (`.sdlc-v2/review-dimensions/`), `{COPILOT_DIR}` (`.github/instructions/`), `{GITHUB_HOSTING_DETECTED}` (`githubHosting.detected` from P14), `{PR_COMMIT_WINDOW}` (best-effort "last 14 days" if unknown)
 
 **Null `promptTemplatePath` handling:** When `lanes[i].promptTemplatePath` is null (prepare script reported it could not find the template), skip that lane's dispatch and immediately add its synthetic fail entry (see "Map lane results" below) with the reason `skipped — promptTemplatePath null (template not found at prepare time)`. The entry counts as collected.
 Exception: the lane named `dimension-coverage` (G17) — when its `promptTemplatePath` is null, treat as empty findings (`g17Findings` = `{ findings: [], rendering: "", suppressed_count: 0 }`, advisory per R31 dispatch-failure fallback), add the dimension-coverage `status: "fail"` entry from "Map lane results" below, and continue. Call:
@@ -1395,7 +1395,7 @@ Do NOT report the plan as "validated" on format-floor PASS alone. Format floor =
 
 ## Learning Capture
 
-After writing the plan, call `learnings_log({action:"append", entry:...})` with an entry covering:
+After writing the plan, call `learnings_log({action:"append", entry:...})` with an entry covering the points below. The entry stays uncommitted until the next commit in that worktree.
 
 - Requirements that needed significant clarification before decomposition
 - Scope decisions (what was included/excluded and why)

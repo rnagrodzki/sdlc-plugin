@@ -453,7 +453,7 @@ func resolveErrorReportSkill(errs *[]surfaceLoadError) string {
 const hardenCLIEvidenceLimit = 20
 
 // skillRecommendationMinCount is the minimum recurrence count a mined
-// learnings pattern (learningsStats' TopPatterns) must reach before it is
+// learnings pattern (learningsItemStats' TopPatterns) must reach before it is
 // surfaced as a skill/agent recommendation — a one-off lesson is not yet a
 // signal worth proposing new tooling for.
 const skillRecommendationMinCount = 3
@@ -474,27 +474,29 @@ func skillRecommendationPriority(count int) string {
 
 // computeSkillRecommendations is the skill-recommendation surface's loader,
 // following the same shape as loadReviewDimensions/loadCopilotInstructions:
-// populate a manifest field, record a surfaceLoadError on failure, and
-// return an empty (never nil) slice so the surface contributes nothing to
+// populate a manifest field, record a surfaceLoadError on failure and one for
+// each item file that was skipped (the counts then miss it), and return an empty (never nil) slice so the surface contributes nothing to
 // surfaceIDs when it finds nothing.
 //
-// It sources learningsStats (learnings.go, same package) — the Go function
+// It sources learningsItemStats (learnings.go, same package) — the Go function
 // backing learnings_log's "stats" action — for recurring mined "Rule: ..."
 // lessons and turns each one recurring at least skillRecommendationMinCount
-// times into a candidate skill/agent recommendation. learningsStats never
-// errors on a missing or empty log (it returns a zero-value Stats with
-// Exists: false); this function relies on that fail-open behavior so a
-// project with no learnings yet yields zero recommendations, not a crash or
-// a broken surface.
-func computeSkillRecommendations(root string, errs *[]surfaceLoadError) []SkillRecommendation {
-	rel := paths.DataDir + "/learnings/log.md"
-	out, err := learningsStats(learningsLogPath(root), rel)
+// times into a candidate skill/agent recommendation. The failure log entries
+// are item files of the active worktree, so the caller passes contentRoot.
+// learningsItemStats gives zero counts for a missing or empty item directory;
+// this function relies on that so a project with no learnings yet yields zero
+// recommendations, not a crash or a broken surface.
+func computeSkillRecommendations(worktreeRoot string, errs *[]surfaceLoadError) []SkillRecommendation {
+	out, err := learningsItemStats(worktreeRoot)
 	if err != nil {
 		*errs = append(*errs, surfaceLoadError{
 			Surface: "skill-recommendation",
 			Message: fmt.Sprintf("learnings stats failed: %s", err.Error()),
 		})
 		return []SkillRecommendation{}
+	}
+	for _, w := range out.Warnings {
+		*errs = append(*errs, surfaceLoadError{Surface: "skill-recommendation", Message: w})
 	}
 	if out.Stats == nil {
 		return []SkillRecommendation{}
@@ -838,7 +840,7 @@ func hardenPrepare(root, contentRoot string, in HardenPrepareIn) (HardenPrepareO
 	reviewDimensions := loadReviewDimensions(contentRoot, &loadErrs)
 	copilotInstructions := loadCopilotInstructions(contentRoot, &loadErrs)
 	errorReportSkillPath := resolveErrorReportSkill(&loadErrs)
-	skillRecommendations := computeSkillRecommendations(root, &loadErrs)
+	skillRecommendations := computeSkillRecommendations(contentRoot, &loadErrs)
 	deadRefs, deadTrunc, deadSkips := scanDeadReferences(contentRoot, hardenSurfaces{PlanGuardrails: planGuardrails,
 		ExecuteGuardrails: executeGuardrails, ReviewDimensions: reviewDimensions, CopilotInstructions: copilotInstructions}, in.catalog)
 

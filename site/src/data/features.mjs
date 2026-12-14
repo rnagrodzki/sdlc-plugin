@@ -38,6 +38,7 @@ export const features = [
       { text: 'A preplan topic shows a card with its filled sections, its proposals and its open questions', doc: 'docs/dashboard.md#the-dashboard_card-tool' },
       { text: 'The ship card lists each wave of the execute step with its task count', doc: 'docs/dashboard.md#the-dashboard_card-tool' },
       { text: 'A client with no card support gets the same card as text, with a link to the run on the dashboard page', doc: 'docs/dashboard.md#the-dashboard_card-tool' },
+      { text: 'Filter, select, edit and delete deferred items and failure log entries in the Activity tab', doc: 'docs/dashboard.md#activity-tab-items' },
       { text: 'Opens in a T3 Code preview tab', doc: 'docs/dashboard.md#t3-code' },
       { text: 'Open it with one command', doc: 'docs/skills/dashboard.md' },
     ],

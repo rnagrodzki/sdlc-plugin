@@ -153,7 +153,7 @@ Two actions can set `committedSha` on a wave row. Both require the wave's `statu
 still `pending`, `in_progress`, or `failed`.
 
 - **`wave-commit`** (current path, see `execute/SKILL.md`'s `## Commits` section) — the tool does
-  the committing. Given `wave` and a caller-authored `message`, it stages (`git add -A`), and if
+  the committing. Given `wave` and a caller-authored `message`, it stages each changed path by name (item files left out), and if
   there is a staged diff, commits it (`git commit -m <message>`, message used verbatim) and writes
   the resulting SHA to `committedSha`. An empty diff is a soft success —
   `{committed:false, reason:"nothing to commit"}` — not an error. If `execute.commitWaves` is

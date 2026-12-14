@@ -25,7 +25,7 @@ There is no input field for the class. The tool always derives it.
 #### Scenario: Missing tool is rejected
 - **WHEN** `mcp_failure_record` is called with `tool` empty
 - **THEN** it returns a DomainError with message `mcp_failure_record: tool is required`
-- **AND** nothing is written to `.sdlc-v2/learnings/log.md`
+- **AND** no item file is written
 
 ### Requirement: Failure classification
 The tool SHALL map the failure signal to exactly one class from the closed set `transport`, `auth`, `schema`, `workflow`, `hook-block`, `link-verification`, `unknown`, using the first matching row below.
@@ -62,62 +62,23 @@ The tool SHALL map the failure signal to exactly one class from the closed set `
 - **WHEN** `errorMessage` is `workflow` and `httpStatus` is not set
 - **THEN** the returned `class` is `unknown`
 
-### Requirement: Log entry written to the main worktree
-The tool SHALL append one block to `<main worktree root>/.sdlc-v2/learnings/log.md`, creating the file and its parent directories when missing.
-
-Block layout (heading uses an em dash, then `mcp-failure[<class>]: <tool>`; it names no skill or service, because any skill can record a failure for any tool):
-
-```text
-## <YYYY-MM-DD UTC> — mcp-failure[<class>]: <tool>
-tool: <tool>
-site: <site>
-project: <project>
-error: <errorMessage, one line, max 300 bytes>
-recovered: <recovered, default "no">
-```
-
-- Exactly one blank line separates the block from the content before it, so the block stays its own `learnings_log` entry. A file that already ends in a blank line gets no extra one.
-- A missing or empty file first gets the `learnings_log` header `# SDLC Execution Learnings`, then a blank line, then the block. `learnings_log` reads the file's first block as the header, so without it the block would not count as an entry.
-
-#### Scenario: First failure creates the log
-- **WHEN** `.sdlc-v2/learnings/` does not exist and the tool is called with `tool: "test_tool"`, `httpStatus: 401`, `errorMessage: "unauthorized access"`
-- **THEN** `.sdlc-v2/learnings/log.md` is created and starts with `# SDLC Execution Learnings` and a blank line
-- **AND** it contains the heading `## <today UTC> — mcp-failure[auth]: test_tool`
-- **AND** the heading does not contain `jira`
-- **AND** `learnings_log` action `stats` reports `totalEntries` `1`
-
-#### Scenario: First failure into an empty log
-- **WHEN** `.sdlc-v2/learnings/log.md` exists but is empty and the tool records a failure
-- **THEN** the file starts with `# SDLC Execution Learnings` and a blank line, followed by the block
-- **AND** `learnings_log` action `stats` reports `totalEntries` `1`
-
-#### Scenario: Block after an existing entry
-- **WHEN** the log holds one `learnings_log` entry ending in a single newline and the tool records a failure
-- **THEN** one blank line separates that entry from the new heading
-- **AND** `learnings_log` action `stats` reports `totalEntries` `2`
-
-#### Scenario: Recovered defaults to no
-- **WHEN** the tool is called without `recovered`
-- **THEN** the block contains the line `recovered: no`
-
 ### Requirement: Same-day de-duplication
-The tool SHALL skip the append when the log already contains the exact heading line for the same UTC date, class and tool.
+The tool SHALL write no second file when an open item has the same UTC date, class and tool. It SHALL then return `recorded: false` and one warning that names that item and says that the new error text is not stored.
 
-- Two different error messages for the same tool and class on the same UTC day produce one block.
-- The match is on the full heading line, so tool `foo` is not suppressed by an existing entry for tool `foobar`.
-- A skipped append still returns `recorded: true`.
+- The match is on the full heading line, so tool `foo` is not suppressed by an item of tool `foobar`.
 
 #### Scenario: Duplicate failure is a no-op
-- **WHEN** the same failure (`tool: "test_tool"`, `httpStatus: 401`) is recorded twice on the same UTC day
-- **THEN** the second call succeeds
-- **AND** the size of `.sdlc-v2/learnings/log.md` does not change
+- **WHEN** a failure with `tool: "test_tool"` and `httpStatus: 401` is recorded two times on the same UTC day, with two different error texts
+- **THEN** the second call succeeds with `recorded: false`
+- **AND** `warnings` names the id of the first item
+- **AND** the directory holds one file with the first error text
 
 #### Scenario: Tool name prefix does not collide
 - **WHEN** a failure for tool `foobar` is recorded and then a failure with the same class for tool `foo`
-- **THEN** the log contains both `mcp-failure[auth]: foobar` and `mcp-failure[auth]: foo`
+- **THEN** the directory holds one item for each tool
 
 ### Requirement: Secret redaction and truncation
-The tool SHALL redact secrets in `tool`, `site`, `project` and `errorMessage` before writing, and SHALL write `errorMessage` as one line of at most 300 bytes.
+The tool SHALL redact secrets in every text before it writes the item file, and SHALL write `errorMessage` as one line of at most 300 characters.
 
 | Pattern | Written as |
 |---|---|
@@ -128,16 +89,19 @@ The tool SHALL redact secrets in `tool`, `site`, `project` and `errorMessage` be
 | Email address | `[email:REDACTED]` |
 
 - Newlines in `errorMessage` are replaced by spaces before truncation.
-- `recovered` is written as given, without redaction.
 
 #### Scenario: Email is redacted
 - **WHEN** `errorMessage` is `failed for user@example.com`
-- **THEN** the log does not contain `user@example.com`
+- **THEN** the item file does not contain `user@example.com`
 - **AND** it contains `[email:REDACTED]`
 
 #### Scenario: Long error is truncated
 - **WHEN** `errorMessage` is 500 characters long
-- **THEN** the `error:` line value is at most 300 bytes
+- **THEN** the `error:` line value is at most 300 characters
+
+#### Scenario: Text with other private data
+- **WHEN** a text holds a home folder path, an access token, a private key or a password in a URL
+- **THEN** the item file holds the masked form (capability `item-files`)
 
 ### Requirement: Session id resolution
 The tool SHALL return a `sessionId` taken from the first non-empty source below; it SHALL NOT create any session marker file.
@@ -165,11 +129,14 @@ The tool SHALL return the fields below on success.
 |---|---|
 | `class` | Derived failure class (see Failure classification) |
 | `sessionId` | Resolved session id |
-| `recorded` | Always `true` on success, including a de-duplicated no-op |
+| `recorded` | `true` when the call wrote a file, `false` when an item of the same day, class and tool exists |
+| `id` | Item that holds the failure |
+| `warnings` | Names the existing item when `recorded` is `false`. Never `null` |
+| `next` | The next action of the caller |
 
 #### Scenario: Successful record
 - **WHEN** the tool is called with `tool: "test_tool"`, `httpStatus: 401`, `errorMessage: "unauthorized access"`
-- **THEN** the output has `class: auth`, `recorded: true` and a non-empty `sessionId`
+- **THEN** the output has `class: auth`, `recorded: true`, a non-empty `id` and a non-empty `sessionId`
 
 ### Requirement: Error cases
 The tool SHALL report failures with the classes below.
@@ -177,19 +144,50 @@ The tool SHALL report failures with the classes below.
 | Condition | Class | Message / Suggestion (short) |
 |---|---|---|
 | `tool` is empty | DomainError | `mcp_failure_record: tool is required` / pass the `tool` field |
-| Main worktree root cannot be resolved | InfraError | `resolve project root: <err>` / run inside a git worktree with a valid `.sdlc-v2` root |
-| Log directory or file cannot be created or written | InfraError | `record mcp failure: <err>` / check write permission on `.sdlc-v2/learnings/log.md` |
+| Worktree root not found | InfraError | `resolve project root: <err>` / run inside a git worktree with a valid `.sdlc-v2` root |
+| Item file cannot be written | InfraError | `record mcp failure: <err>` / check the access rights of `.sdlc-v2/items` |
 
 #### Scenario: Log is not writable
-- **WHEN** `.sdlc-v2/learnings/log.md` cannot be opened for append
+- **WHEN** `.sdlc-v2/items` is a regular file
 - **THEN** the tool returns an InfraError whose message starts with `record mcp failure:`
 
+#### Scenario: Item directory is full
+- **WHEN** the item directory holds 5000 files
+- **THEN** the tool returns a `DataError` that names the limit and how to close items
+
 ### Requirement: Tool annotations
-The tool SHALL register with title `Record MCP tool failure` and annotations `ReadOnly: true`, `Destructive: false`, `Idempotent: true`, `OpenWorld: false`.
+The tool SHALL register with title `Record MCP tool failure` and annotations `ReadOnly: false`, `Destructive: false`, `Idempotent: true`, `OpenWorld: false`.
 
 - Its description marks it `INTERNAL — called by sdlc skills only.`
-- It writes only to the gitignored `.sdlc-v2/learnings/` log.
+- It writes only to `.sdlc-v2/items/`, which git tracks.
 
 #### Scenario: Registered annotations
 - **WHEN** a client lists the server tools
-- **THEN** `mcp_failure_record` reports `ReadOnly: true`, `Idempotent: true` and `OpenWorld: false`
+- **THEN** `mcp_failure_record` reports `ReadOnly: false`, `Idempotent: true` and `OpenWorld: false`
+
+### Requirement: Item file written to the active worktree
+The tool SHALL store each recorded failure as one item file of kind `learning` in `.sdlc-v2/items/` of the active worktree, and SHALL create the directory when it is missing.
+
+The key is the heading line. The text of the item is this block:
+
+```text
+## <YYYY-MM-DD UTC> — mcp-failure[<class>]: <tool>
+tool: <tool>
+site: <site>
+project: <project>
+error: <errorMessage, one line, max 300 characters>
+recovered: <recovered, default "no">
+```
+
+#### Scenario: First failure
+- **WHEN** `.sdlc-v2/items/` does not exist and the tool is called with `tool: "test_tool"`, `httpStatus: 401`, `errorMessage: "unauthorized access"`
+- **THEN** one item file exists with the key `## <today UTC> — mcp-failure[auth]: test_tool`
+- **AND** `learnings_log` action `stats` reports `totalEntries` `1`
+
+#### Scenario: Called from a linked worktree
+- **WHEN** the tool runs in a linked worktree
+- **THEN** the item file is in `.sdlc-v2/items/` of that worktree
+
+#### Scenario: Recovered defaults to no
+- **WHEN** the tool is called without `recovered`
+- **THEN** the item text contains the line `recovered: no`

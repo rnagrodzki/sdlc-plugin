@@ -26,7 +26,6 @@ import (
 	"testing"
 	"testing/iotest"
 	"time"
-	"unicode/utf8"
 
 	"github.com/rnagrodzki/sdlc-plugin/internal/dashboard"
 	"github.com/rnagrodzki/sdlc-plugin/internal/history"
@@ -145,8 +144,8 @@ func do(h http.Handler, method, path, host string, header map[string]string) *ht
 	return rec
 }
 
-// fakeActions records the calls of the Archive, ClearCache, LearningBody and
-// three delete functions and returns the results that the test sets. The
+// fakeActions records the calls of the Archive, ClearCache and
+// delete functions and returns the results that the test sets. The
 // handler calls them in the goroutine of the test, so the fields need no lock.
 type fakeActions struct {
 	archiveIn  []tools.ArchiveRunIn
@@ -159,15 +158,9 @@ type fakeActions struct {
 	clearOut   tools.ClearCacheOut
 	clearErr   error
 
-	learnArgs [][3]string
-	learnOut  tools.DashboardLearningBodyOut
-	learnErr  error
-
-	delPreplan  [][2]string // root, slug
-	delDeferred [][2]string // root, id
-	delLearning [][3]string // root, date, heading
-	delOut      tools.DashboardDeleteOut
-	delErr      error
+	delPreplan [][2]string // root, slug
+	delOut     tools.DashboardDeleteOut
+	delErr     error
 
 	// The status, History delete and wait dismiss functions share delErr and
 	// delOut (statusOut for the status function) with the delete functions.
@@ -211,29 +204,9 @@ func (f *fakeActions) clear(root string, at time.Time) (tools.ClearCacheOut, err
 	return f.clearOut, f.clearErr
 }
 
-// learning is the LearningBody function of the fake: it records the call.
-func (f *fakeActions) learning(root, date, heading string) (tools.DashboardLearningBodyOut, error) {
-	f.learnArgs = append(f.learnArgs, [3]string{root, date, heading})
-	return f.learnOut, f.learnErr
-}
-
 // deletePreplan is the DeletePreplan function of the fake: it records the call.
 func (f *fakeActions) deletePreplan(root, slug string) (tools.DashboardDeleteOut, error) {
 	f.delPreplan = append(f.delPreplan, [2]string{root, slug})
-	return f.delOut, f.delErr
-}
-
-// deleteDeferred is the DeleteDeferred function of the fake: it records the
-// call.
-func (f *fakeActions) deleteDeferred(root, id string) (tools.DashboardDeleteOut, error) {
-	f.delDeferred = append(f.delDeferred, [2]string{root, id})
-	return f.delOut, f.delErr
-}
-
-// deleteLearning is the DeleteLearning function of the fake: it records the
-// call.
-func (f *fakeActions) deleteLearning(root, date, heading string) (tools.DashboardDeleteOut, error) {
-	f.delLearning = append(f.delLearning, [3]string{root, date, heading})
 	return f.delOut, f.delErr
 }
 
@@ -268,21 +241,21 @@ func (f *fakeActions) sessionDetail(root, id string, at time.Time) (tools.Dashbo
 	return f.sessionDetailOut, f.detailErr
 }
 
-// calls returns the number of calls to all eleven functions.
+// calls returns the number of calls to all eight functions.
 func (f *fakeActions) calls() int {
-	return len(f.archiveIn) + len(f.clearRoots) + len(f.learnArgs) +
-		len(f.delPreplan) + len(f.delDeferred) + len(f.delLearning) +
+	return len(f.archiveIn) + len(f.clearRoots) +
+		len(f.delPreplan) +
 		len(f.statusArgs) + len(f.runsArgs) + len(f.waitArgs) +
 		len(f.runDetailCalls) + len(f.sessionDetailCalls)
 }
 
-// newActionHandler builds a request handler whose archive, clear, learning,
+// newActionHandler builds a request handler whose archive, clear,
 // delete, status and dismiss functions are the ones of f. The only registered repo is /repo/a.
 func newActionHandler(t *testing.T, f *fakeActions) *handler {
 	t.Helper()
 	o := testOptions(t, &fakeCollector{repo: "a"})
-	o.Archive, o.ClearCache, o.LearningBody = f.archive, f.clear, f.learning
-	o.DeletePreplan, o.DeleteDeferred, o.DeleteLearning = f.deletePreplan, f.deleteDeferred, f.deleteLearning
+	o.Archive, o.ClearCache = f.archive, f.clear
+	o.DeletePreplan = f.deletePreplan
 	o.SetPreplanStatus, o.DeleteRuns, o.DismissWait = f.setPreplanStatus, f.deleteRuns, f.dismissWait
 	return newHandler(context.Background(), o, testToken, 4242, time.Unix(1000, 0).UTC(), func() {})
 }
@@ -469,8 +442,6 @@ func TestHandler_HostCheck(t *testing.T) {
 		{"POST", "/api/run-archive"},
 		{"POST", "/api/cache-clear"},
 		{"POST", "/api/preplan-delete"},
-		{"POST", "/api/deferred-delete"},
-		{"POST", "/api/learning-delete"},
 		{"POST", "/api/preplan-status"},
 		{"POST", "/api/history-delete"},
 		{"POST", "/api/wait-dismiss"},
@@ -478,7 +449,9 @@ func TestHandler_HostCheck(t *testing.T) {
 		{"GET", "/api/setup-state?repo=%2Frepo%2Fa"},
 		{"POST", "/api/setup-save"},
 		{"POST", "/api/setup-create"},
-		{"GET", "/api/learning?repo=%2Frepo%2Fa&date=2026-10-08&heading=x"},
+		{"GET", "/api/item?repo=%2Frepo%2Fa&id=20261213T101500Z-3f9a1c"},
+		{"POST", "/api/item-save"},
+		{"POST", "/api/item-delete"},
 		{"GET", "/nope"},
 	}
 	for _, host := range []string{"evil.example:7385", "127.0.0.1:9999", "localhost", "127.0.0.1", ""} {
@@ -515,6 +488,10 @@ func TestHandler_Routes(t *testing.T) {
 		{"GET", "/static/fonts/", 404},
 		{"GET", "/nope", 404},
 		{"GET", "/api/nope", 404},
+		// The three routes of the old item lists are gone: no redirect, no 405.
+		{"POST", "/api/deferred-delete", 404},
+		{"POST", "/api/learning-delete", 404},
+		{"GET", "/api/learning?repo=%2Frepo%2Fa&date=2026-10-08&heading=x", 404},
 		{"POST", "/", 405},
 		{"POST", "/api/snapshot", 405},
 		{"POST", "/api/events", 405},
@@ -530,12 +507,6 @@ func TestHandler_Routes(t *testing.T) {
 		{"GET", "/api/preplan-delete", 405},
 		{"PUT", "/api/preplan-delete", 405},
 		{"DELETE", "/api/preplan-delete", 405},
-		{"GET", "/api/deferred-delete", 405},
-		{"PUT", "/api/deferred-delete", 405},
-		{"DELETE", "/api/deferred-delete", 405},
-		{"GET", "/api/learning-delete", 405},
-		{"PUT", "/api/learning-delete", 405},
-		{"DELETE", "/api/learning-delete", 405},
 		{"GET", "/api/preplan-status", 405},
 		{"PUT", "/api/preplan-status", 405},
 		{"DELETE", "/api/preplan-status", 405},
@@ -545,15 +516,19 @@ func TestHandler_Routes(t *testing.T) {
 		{"GET", "/api/wait-dismiss", 405},
 		{"PUT", "/api/wait-dismiss", 405},
 		{"DELETE", "/api/wait-dismiss", 405},
-		{"POST", "/api/learning", 405},
-		{"PUT", "/api/learning", 405},
-		{"DELETE", "/api/learning", 405},
 		{"POST", "/api/setup-fields", 405},
 		{"POST", "/api/setup-state", 405},
 		{"GET", "/api/setup-save", 405},
 		{"PUT", "/api/setup-save", 405},
 		{"GET", "/api/setup-create", 405},
 		{"PUT", "/api/setup-create", 405},
+		{"POST", "/api/item", 405},
+		{"PUT", "/api/item", 405},
+		{"DELETE", "/api/item", 405},
+		{"GET", "/api/item-save", 405},
+		{"PUT", "/api/item-save", 405},
+		{"GET", "/api/item-delete", 405},
+		{"PUT", "/api/item-delete", 405},
 	}
 	for _, tc := range cases {
 		if rec := do(h, tc.method, tc.path, testHost, nil); rec.Code != tc.want {
@@ -623,17 +598,12 @@ func TestHandler_TokenOnlyInIndex(t *testing.T) {
 		{"GET", "/nope", testHost},
 		{"GET", "/api/stop", testHost},
 		{"POST", "/api/stop", testHost},
-		{"GET", "/api/learning?repo=%2Frepo%2Fa&date=2026-10-08&heading=x", testHost},
 		{"GET", "/api/run-archive", testHost},
 		{"POST", "/api/run-archive", testHost},
 		{"GET", "/api/cache-clear", testHost},
 		{"POST", "/api/cache-clear", testHost},
 		{"GET", "/api/preplan-delete", testHost},
 		{"POST", "/api/preplan-delete", testHost},
-		{"GET", "/api/deferred-delete", testHost},
-		{"POST", "/api/deferred-delete", testHost},
-		{"GET", "/api/learning-delete", testHost},
-		{"POST", "/api/learning-delete", testHost},
 		{"GET", "/api/preplan-status", testHost},
 		{"POST", "/api/preplan-status", testHost},
 		{"GET", "/api/history-delete", testHost},
@@ -661,21 +631,18 @@ func TestHandler_TokenOnlyInIndex(t *testing.T) {
 	for _, failing := range []bool{false, true} {
 		f := &fakeActions{}
 		if failing {
-			f.archiveErr, f.clearErr, f.learnErr = errors.New("boom"), errors.New("boom"), errors.New("boom")
+			f.archiveErr, f.clearErr = errors.New("boom"), errors.New("boom")
 			f.delErr = errors.New("boom")
 		}
 		ah := newActionHandler(t, f)
 		captureStderr(t)
 		recs := map[string]*httptest.ResponseRecorder{
-			"POST /api/run-archive":     postJSON(ah, "/api/run-archive", `{"repo":"/repo/a","runId":"r1"}`, mutationHeader()),
-			"POST /api/cache-clear":     postJSON(ah, "/api/cache-clear", `{"repo":"/repo/a"}`, mutationHeader()),
-			"GET /api/learning":         do(ah, "GET", "/api/learning?repo=%2Frepo%2Fa&date=2026-10-08&heading=x", testHost, nil),
-			"POST /api/preplan-delete":  postJSON(ah, "/api/preplan-delete", `{"repo":"/repo/a","slug":"auth-flow"}`, mutationHeader()),
-			"POST /api/deferred-delete": postJSON(ah, "/api/deferred-delete", `{"repo":"/repo/a","id":"d-1"}`, mutationHeader()),
-			"POST /api/learning-delete": postJSON(ah, "/api/learning-delete", `{"repo":"/repo/a","date":"2026-10-09","heading":"h"}`, mutationHeader()),
-			"POST /api/preplan-status":  postJSON(ah, "/api/preplan-status", `{"repo":"/repo/a","slug":"auth-flow","status":"paused"}`, mutationHeader()),
-			"POST /api/history-delete":  postJSON(ah, "/api/history-delete", `{"repo":"/repo/a","rows":[{"kind":"plan","branch":"feat/x","endedAt":"2026-10-01T10:00:00Z"}]}`, mutationHeader()),
-			"POST /api/wait-dismiss":    postJSON(ah, "/api/wait-dismiss", `{"repo":"/repo/a","kind":"question","sessionId":"s1","toolUseId":"t1"}`, mutationHeader()),
+			"POST /api/run-archive":    postJSON(ah, "/api/run-archive", `{"repo":"/repo/a","runId":"r1"}`, mutationHeader()),
+			"POST /api/cache-clear":    postJSON(ah, "/api/cache-clear", `{"repo":"/repo/a"}`, mutationHeader()),
+			"POST /api/preplan-delete": postJSON(ah, "/api/preplan-delete", `{"repo":"/repo/a","slug":"auth-flow"}`, mutationHeader()),
+			"POST /api/preplan-status": postJSON(ah, "/api/preplan-status", `{"repo":"/repo/a","slug":"auth-flow","status":"paused"}`, mutationHeader()),
+			"POST /api/history-delete": postJSON(ah, "/api/history-delete", `{"repo":"/repo/a","rows":[{"kind":"plan","branch":"feat/x","endedAt":"2026-10-01T10:00:00Z"}]}`, mutationHeader()),
+			"POST /api/wait-dismiss":   postJSON(ah, "/api/wait-dismiss", `{"repo":"/repo/a","kind":"question","sessionId":"s1","toolUseId":"t1"}`, mutationHeader()),
 		}
 		for name, rec := range recs {
 			if strings.Contains(rec.Body.String(), testToken) {
@@ -866,7 +833,7 @@ func TestHandler_GuardMutation(t *testing.T) {
 	})
 }
 
-// TestHandler_ArchiveClearGuards pins the checks of the eight routes that
+// TestHandler_ArchiveClearGuards pins the checks of the six routes that
 // change files: a request without the Origin or the token of the server, or
 // with a wrong body type or size, is refused and calls nothing.
 func TestHandler_ArchiveClearGuards(t *testing.T) {
@@ -874,8 +841,6 @@ func TestHandler_ArchiveClearGuards(t *testing.T) {
 		{"/api/run-archive", `{"repo":"/repo/a","runId":"run-1"}`},
 		{"/api/cache-clear", `{"repo":"/repo/a"}`},
 		{"/api/preplan-delete", `{"repo":"/repo/a","slug":"auth-flow"}`},
-		{"/api/deferred-delete", `{"repo":"/repo/a","id":"d-1"}`},
-		{"/api/learning-delete", `{"repo":"/repo/a","date":"2026-10-09","heading":"h"}`},
 		{"/api/preplan-status", `{"repo":"/repo/a","slug":"auth-flow","status":"paused"}`},
 		{"/api/history-delete", `{"repo":"/repo/a","rows":[{"kind":"plan","branch":"feat/x","endedAt":"2026-10-01T10:00:00Z"}]}`},
 		{"/api/wait-dismiss", `{"repo":"/repo/a","kind":"question","sessionId":"s1","toolUseId":"t1"}`},
@@ -1445,50 +1410,6 @@ func TestHandler_PreplanDelete(t *testing.T) {
 	})
 }
 
-// TestHandler_DeferredDelete pins POST /api/deferred-delete.
-func TestHandler_DeferredDelete(t *testing.T) {
-	runDeleteRouteTests(t, deleteRoute{
-		path:     "/api/deferred-delete",
-		okBody:   `{"repo":"/repo/a","id":"review-deferred-a1"}`,
-		wantArgs: []string{"review-deferred-a1"},
-		emptyKey: map[string]string{
-			"id missing": `{"repo":"/repo/a"}`,
-			"id empty":   `{"repo":"/repo/a","id":""}`,
-		},
-		recorded: func(f *fakeActions) [][]string { return pairCalls(f.delDeferred) },
-		bodyWithRepo: func(repo string) string {
-			return fmt.Sprintf(`{"repo":%q,"id":"review-deferred-a1"}`, repo)
-		},
-		logLabel: "deferred delete",
-	})
-}
-
-// TestHandler_LearningDelete pins POST /api/learning-delete.
-func TestHandler_LearningDelete(t *testing.T) {
-	runDeleteRouteTests(t, deleteRoute{
-		path:     "/api/learning-delete",
-		okBody:   `{"repo":"/repo/a","date":"2026-10-09","heading":"plan: x"}`,
-		wantArgs: []string{"2026-10-09", "plan: x"},
-		emptyKey: map[string]string{
-			"date missing":    `{"repo":"/repo/a","heading":"h"}`,
-			"date empty":      `{"repo":"/repo/a","date":"","heading":"h"}`,
-			"heading missing": `{"repo":"/repo/a","date":"2026-10-09"}`,
-			"heading empty":   `{"repo":"/repo/a","date":"2026-10-09","heading":""}`,
-		},
-		recorded: func(f *fakeActions) [][]string {
-			var out [][]string
-			for _, c := range f.delLearning {
-				out = append(out, c[:])
-			}
-			return out
-		},
-		bodyWithRepo: func(repo string) string {
-			return fmt.Sprintf(`{"repo":%q,"date":"2026-10-09","heading":"plan: x"}`, repo)
-		},
-		logLabel: "learning delete",
-	})
-}
-
 // runKeyText turns one History row key into the text that the tests of the
 // History delete route compare.
 func runKeyText(k tools.DashboardRunKey) string {
@@ -1665,15 +1586,13 @@ func TestHandler_WaitDismiss(t *testing.T) {
 }
 
 // TestHandler_DeleteDecodesWireShape pins that the delete routes decode the
-// JSON field names of the contract: slug, id, date, heading, status, rows,
+// JSON field names of the contract: slug, status, rows,
 // kind, sessionId and toolUseId.
 func TestHandler_DeleteDecodesWireShape(t *testing.T) {
 	f := &fakeActions{delOut: tools.DashboardDeleteOut{Deleted: true, Message: "ok"}}
 	h := newActionHandler(t, f)
 	for _, c := range []struct{ path, body string }{
 		{"/api/preplan-delete", `{"repo":"/repo/a","slug":"auth-flow","extra":1}`},
-		{"/api/deferred-delete", `{"repo":"/repo/a","id":"d-1","extra":1}`},
-		{"/api/learning-delete", `{"repo":"/repo/a","date":"2026-10-09","heading":"h","extra":1}`},
 		{"/api/preplan-status", `{"repo":"/repo/a","slug":"auth-flow","status":"paused","extra":1}`},
 		{"/api/history-delete", `{"repo":"/repo/a","rows":[{"kind":"plan","branch":"b","endedAt":"t","extra":1}],"extra":1}`},
 		{"/api/wait-dismiss", `{"repo":"/repo/a","kind":"question","sessionId":"s1","toolUseId":"t1","extra":1}`},
@@ -1682,104 +1601,8 @@ func TestHandler_DeleteDecodesWireShape(t *testing.T) {
 			t.Errorf("POST %s = %d; want 200 (body %q)", c.path, rec.Code, rec.Body.String())
 		}
 	}
-	if f.calls() != 6 {
-		t.Errorf("calls = %d; want 6", f.calls())
-	}
-}
-
-// TestHandler_Learning pins the query parse and the status table of
-// GET /api/learning, which needs no token.
-func TestHandler_Learning(t *testing.T) {
-	const okQuery = "repo=%2Frepo%2Fa&date=2026-10-08&heading=plan%3A%20x"
-	cut := strings.Repeat("é", 8000) + "…"
-	cases := []struct {
-		name     string
-		query    string
-		out      tools.DashboardLearningBodyOut
-		err      error
-		status   int
-		code     string
-		wantArgs *[3]string // nil: LearningBody must not be called
-	}{
-		{"found", okQuery, tools.DashboardLearningBodyOut{Found: true, Body: "text"}, nil, 200, "", &[3]string{"/repo/a", "2026-10-08", "plan: x"}},
-		{"not found is a 200", okQuery, tools.DashboardLearningBodyOut{}, nil, 200, "", &[3]string{"/repo/a", "2026-10-08", "plan: x"}},
-		{"cut body passes unchanged", okQuery, tools.DashboardLearningBodyOut{Found: true, Body: cut, Truncated: true}, nil, 200, "", &[3]string{"/repo/a", "2026-10-08", "plan: x"}},
-		{"repo is cleaned to the display root", "repo=%2Frepo%2Fa%2F&date=d&heading=h", tools.DashboardLearningBodyOut{}, nil, 200, "", &[3]string{"/repo/a", "d", "h"}},
-		{"date missing", "repo=%2Frepo%2Fa&heading=h", tools.DashboardLearningBodyOut{}, nil, 400, codeBadRequest, nil},
-		{"date empty", "repo=%2Frepo%2Fa&date=&heading=h", tools.DashboardLearningBodyOut{}, nil, 400, codeBadRequest, nil},
-		{"heading missing", "repo=%2Frepo%2Fa&date=d", tools.DashboardLearningBodyOut{}, nil, 400, codeBadRequest, nil},
-		{"heading empty", "repo=%2Frepo%2Fa&date=d&heading=", tools.DashboardLearningBodyOut{}, nil, 400, codeBadRequest, nil},
-		{"no query", "", tools.DashboardLearningBodyOut{}, nil, 400, codeBadRequest, nil},
-		{"repo missing", "date=d&heading=h", tools.DashboardLearningBodyOut{}, nil, 400, codeBadRequest, nil},
-		{"repo empty", "repo=&date=d&heading=h", tools.DashboardLearningBodyOut{}, nil, 400, codeBadRequest, nil},
-		{"repo is not a display root", "repo=%2Frepo%2Fother&date=d&heading=h", tools.DashboardLearningBodyOut{}, nil, 404, codeRepoNotFound, nil},
-		{"LearningBody fails", okQuery, tools.DashboardLearningBodyOut{}, errors.New("read learnings log: denied"), 500, codeLearningReadFailed, &[3]string{"/repo/a", "2026-10-08", "plan: x"}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			logged := captureStderr(t)
-			f := &fakeActions{learnOut: tc.out, learnErr: tc.err}
-			h := newActionHandler(t, f)
-			// No Origin and no token: the route only reads.
-			rec := do(h, "GET", "/api/learning?"+tc.query, testHost, nil)
-
-			if tc.wantArgs == nil {
-				if f.calls() != 0 {
-					t.Errorf("LearningBody made %d calls; want 0", f.calls())
-				}
-			} else if len(f.learnArgs) != 1 || f.learnArgs[0] != *tc.wantArgs {
-				t.Errorf("LearningBody calls = %v; want one call with %v", f.learnArgs, *tc.wantArgs)
-			}
-
-			if tc.code == "" {
-				if rec.Code != 200 {
-					t.Fatalf("status = %d; want 200 (body %q)", rec.Code, rec.Body.String())
-				}
-				var got tools.DashboardLearningBodyOut
-				if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
-					t.Fatalf("body %q: %v", rec.Body.String(), err)
-				}
-				if got != tc.out {
-					t.Errorf("body = %+v; want %+v", got, tc.out)
-				}
-				if got.Truncated && utf8.RuneCountInString(got.Body) != 8001 {
-					t.Errorf("cut body has %d runes; want it passed on unchanged with 8001", utf8.RuneCountInString(got.Body))
-				}
-				return
-			}
-
-			body := wantAPIError(t, rec, tc.status, tc.code)
-			wantSuggestion := map[string]string{
-				codeBadRequest:         "Send the fields shown in the route example.",
-				codeRepoNotFound:       "Reload the page.",
-				codeLearningReadFailed: "Read server.log, fix the named path, then try again.",
-			}[tc.code]
-			if body.Error.Suggestion != wantSuggestion {
-				t.Errorf("suggestion = %q; want %q", body.Error.Suggestion, wantSuggestion)
-			}
-			q, err := url.ParseQuery(tc.query)
-			if err != nil {
-				t.Fatalf("parse query %q: %v", tc.query, err)
-			}
-			wantMessage := ""
-			switch tc.code {
-			case codeBadRequest:
-				wantMessage = "Date and heading are required"
-				if q.Get("date") != "" && q.Get("heading") != "" {
-					wantMessage = "The repo field is required"
-				}
-			case codeRepoNotFound:
-				wantMessage = repoNotFoundMessage(q.Get("repo"))
-			default:
-				wantMessage = tc.err.Error()
-			}
-			if body.Error.Message != wantMessage {
-				t.Errorf("message = %q; want %q", body.Error.Message, wantMessage)
-			}
-			if tc.err != nil && !strings.Contains(logged.String(), tc.err.Error()) {
-				t.Errorf("the cause was not logged; log = %q", logged.String())
-			}
-		})
+	if f.calls() != 4 {
+		t.Errorf("calls = %d; want 4", f.calls())
 	}
 }
 
@@ -2198,8 +2021,6 @@ func TestHandler_WriteRoutesLogTheirName(t *testing.T) {
 		name, path, body string
 	}{
 		{"preplan delete", "/api/preplan-delete", `{"repo":"/repo/a","slug":"x"}`},
-		{"deferred delete", "/api/deferred-delete", `{"repo":"/repo/a","id":"d-1"}`},
-		{"learning delete", "/api/learning-delete", `{"repo":"/repo/a","date":"d","heading":"h"}`},
 		{"preplan status", "/api/preplan-status", `{"repo":"/repo/a","slug":"x","status":"paused"}`},
 		{"history delete", "/api/history-delete", `{"repo":"/repo/a","rows":[{"kind":"plan","endedAt":"t"}]}`},
 		{"wait dismiss", "/api/wait-dismiss", `{"repo":"/repo/a","kind":"permission","sessionId":"s1"}`},
@@ -2232,10 +2053,7 @@ func TestHandler_NilActionFields(t *testing.T) {
 	}{
 		{"run archive", postJSON(h, "/api/run-archive", `{"repo":"/repo/a","runId":"run-1"}`, mutationHeader()), "Run archive is not available on this server"},
 		{"cache clear", postJSON(h, "/api/cache-clear", `{"repo":"/repo/a"}`, mutationHeader()), "Cache clear is not available on this server"},
-		{"learning", do(h, "GET", "/api/learning?repo=%2Frepo%2Fa&date=d&heading=h", testHost, nil), "Learning body is not available on this server"},
 		{"preplan delete", postJSON(h, "/api/preplan-delete", `{"repo":"/repo/a","slug":"x"}`, mutationHeader()), "Preplan delete is not available on this server"},
-		{"deferred delete", postJSON(h, "/api/deferred-delete", `{"repo":"/repo/a","id":"d-1"}`, mutationHeader()), "Deferred delete is not available on this server"},
-		{"learning delete", postJSON(h, "/api/learning-delete", `{"repo":"/repo/a","date":"d","heading":"h"}`, mutationHeader()), "Learning delete is not available on this server"},
 		{"preplan status", postJSON(h, "/api/preplan-status", `{"repo":"/repo/a","slug":"x","status":"paused"}`, mutationHeader()), "Preplan status is not available on this server"},
 		{"history delete", postJSON(h, "/api/history-delete", `{"repo":"/repo/a","rows":[]}`, mutationHeader()), "History delete is not available on this server"},
 		{"wait dismiss", postJSON(h, "/api/wait-dismiss", `{"repo":"/repo/a","kind":"permission","sessionId":"s1"}`, mutationHeader()), "Wait dismiss is not available on this server"},
@@ -2243,6 +2061,9 @@ func TestHandler_NilActionFields(t *testing.T) {
 		{"setup state", do(h, "GET", "/api/setup-state?repo=%2Frepo%2Fa", testHost, nil), "Setup state is not available on this server"},
 		{"setup save", postJSON(h, "/api/setup-save", `{"repo":"/repo/a","changes":[]}`, mutationHeader()), "Setup save is not available on this server"},
 		{"setup create", postJSON(h, "/api/setup-create", `{"repo":"/repo/a"}`, mutationHeader()), "Setup create is not available on this server"},
+		{"item", do(h, "GET", "/api/item?repo=%2Frepo%2Fa&id=20261213T101500Z-3f9a1c", testHost, nil), "Item is not available on this server"},
+		{"item save", postJSON(h, "/api/item-save", `{"repo":"/repo/a","id":"x","version":"v","body":"b"}`, mutationHeader()), "Item save is not available on this server"},
+		{"item delete", postJSON(h, "/api/item-delete", `{"repo":"/repo/a","ids":["x"]}`, mutationHeader()), "Item delete is not available on this server"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2259,9 +2080,9 @@ func TestHandler_NilActionFields(t *testing.T) {
 	// The guard runs first: a request without the token never learns that the
 	// function is missing.
 	for _, path := range []string{"/api/run-archive", "/api/cache-clear",
-		"/api/preplan-delete", "/api/deferred-delete", "/api/learning-delete",
+		"/api/preplan-delete",
 		"/api/preplan-status", "/api/history-delete", "/api/wait-dismiss",
-		"/api/setup-save", "/api/setup-create"} {
+		"/api/setup-save", "/api/setup-create", "/api/item-save", "/api/item-delete"} {
 		header := mutationHeader()
 		delete(header, tokenHeader)
 		wantAPIError(t, postJSON(h, path, `{"repo":"/repo/a","runId":"run-1"}`, header), 403, "FORBIDDEN_TOKEN")

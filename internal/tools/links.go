@@ -6,8 +6,8 @@
 // of already-extracted URL strings), then zips links.Validate's
 // order-preserving []Result back with line numbers by index.
 //
-// mcp_failure_record wraps internal/telemetry.{Classify,Record,
-// ResolveSessionID} only, per the fact sheet's explicit scope (excludes
+// mcp_failure_record wraps internal/telemetry.{Classify,ResolveSessionID}
+// and internal/items.RecordFailure only, per the fact sheet's explicit scope (excludes
 // recordOccurrence/analyzeForDispatch). It is placed here rather than in
 // validators.go as a size/cohesion call: links.go and mcp_failure_record
 // are both thin, standalone wrappers over an existing package, distinct
@@ -19,7 +19,9 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"time"
 
+	"github.com/rnagrodzki/sdlc-plugin/internal/items"
 	"github.com/rnagrodzki/sdlc-plugin/internal/links"
 	"github.com/rnagrodzki/sdlc-plugin/internal/mcpserver"
 	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
@@ -160,8 +162,8 @@ func RegisterLinksTools(s *mcpserver.Server) {
 
 // MCPFailureRecordIn is the input for the "mcp_failure_record" tool. Fields
 // map directly onto telemetry.Signal and telemetry.Failure; SessionID is
-// the optional explicit override for telemetry.ResolveSessionID's KD5
-// resolution chain (param first).
+// the optional explicit override for telemetry.ResolveSessionID, which tries
+// the param first.
 type MCPFailureRecordIn struct {
 	Tool           string `json:"tool" jsonschema_description:"Name of the MCP tool call that failed. Required."`
 	HTTPStatus     int    `json:"httpStatus,omitempty" jsonschema_description:"HTTP status code of the failed call, if any (e.g. 401/403 classify as auth)."`
@@ -176,12 +178,26 @@ type MCPFailureRecordIn struct {
 
 // MCPFailureRecordOut is the output for the "mcp_failure_record" tool.
 type MCPFailureRecordOut struct {
-	Class     string `json:"class"`
-	SessionID string `json:"sessionId"`
-	Recorded  bool   `json:"recorded"`
+	Class     string `json:"class" jsonschema_description:"The class of the failure: auth, workflow, transport, hook-block, schema, link-verification or unknown."`
+	SessionID string `json:"sessionId" jsonschema_description:"The session id of the call. An empty text when none was found. The item file does not hold it."`
+	Recorded  bool   `json:"recorded" jsonschema_description:"True when the call wrote the item file. False when an open item holds a failure of the same UTC day, class and tool: the call then wrote nothing."`
+	// ID is the item that holds the failure.
+	ID string `json:"id" jsonschema_description:"The id of the item that holds the failure, also when recorded is false. The file is .sdlc-v2/items/<id>.md."`
+	// Warnings is never null. An empty list shows as (none).
+	Warnings []string `json:"warnings" jsonschema_description:"Tells that the text was cut, or that an item of the same day, class and tool exists and the new error text is not stored. Never null."`
+	Next     string   `json:"next" jsonschema_description:"The next action of the caller."`
 }
 
-func mcpFailureRecord(root string, in MCPFailureRecordIn) (MCPFailureRecordOut, error) {
+// mcpFailureRecordDescription is the description of the mcp_failure_record tool.
+const mcpFailureRecordDescription = "Records one MCP failure as an item file of kind learning in " + itemsRelDir + "/ of the active worktree.\n" +
+	"The text is masked before the write. Requires: tool. Optional: httpStatus, errorMessage, hookDenyReason, rPath, site, project, recovered, sessionId. " +
+	"The same day, class and tool give no second file: recorded is then false, and warnings names the item that holds the first failure.\n" +
+	"Returns: class, sessionId, recorded, id (the item that holds the failure), warnings, next.\n" +
+	"Errors: DomainError for bad input, DataError when the directory is full, InfraError for a file failure."
+
+// mcpFailureRecord writes the failure as an item file in the worktree at
+// activeRoot. mainRoot holds the session marker.
+func mcpFailureRecord(mainRoot, activeRoot string, in MCPFailureRecordIn) (MCPFailureRecordOut, error) {
 	if in.Tool == "" {
 		return MCPFailureRecordOut{}, &mcpserver.DomainError{
 			Msg:        "mcp_failure_record: tool is required",
@@ -205,25 +221,37 @@ func mcpFailureRecord(root string, in MCPFailureRecordIn) (MCPFailureRecordOut, 
 		Error:     in.ErrorMessage,
 		Recovered: in.Recovered,
 	}
-	if err := telemetry.Record(root, failure); err != nil {
-		return MCPFailureRecordOut{}, &mcpserver.InfraError{
-			Msg:        fmt.Sprintf("record mcp failure: %s", err.Error()),
-			Suggestion: "Check write permission on " + paths.DataDir + "/learnings/log.md and that the directory exists, then retry.",
-			Cause:      err,
-		}
+	created, err := items.RecordFailure(activeRoot, failure, time.Now())
+	if err != nil {
+		return MCPFailureRecordOut{}, itemsError("record mcp failure", err)
 	}
 
-	sessionID := telemetry.ResolveSessionID(in.SessionID, root)
-	return MCPFailureRecordOut{Class: class, SessionID: sessionID, Recorded: true}, nil
+	out := MCPFailureRecordOut{
+		Class:     class,
+		SessionID: telemetry.ResolveSessionID(in.SessionID, mainRoot),
+		Recorded:  created.New,
+		ID:        created.GroupID,
+		Warnings:  append([]string{}, created.Warnings...),
+	}
+	if created.New {
+		out.Next = "Item file written. The next commit_apply commits it."
+		return out, nil
+	}
+	out.Warnings = append(out.Warnings, fmt.Sprintf("Item %s holds a failure of this tool and class from today. The new error text is not stored.", created.GroupID))
+	out.Next = "Continue. Do not repeat the call."
+	return out, nil
 }
 
 // RegisterMCPFailureTools registers the "mcp_failure_record" MCP tool.
 func RegisterMCPFailureTools(s *mcpserver.Server) {
 	mcpserver.Register(s, "mcp_failure_record",
-		"INTERNAL — called by sdlc skills only. Classify an MCP tool-call failure and record it to .sdlc-v2/learnings/log.md for later analysis.",
+		mcpFailureRecordDescription,
 		mcpserver.Annotations{
-			Title:      "Record MCP tool failure",
-			ReadOnly:   true,
+			Title: "Record MCP tool failure",
+			// git tracks the item file. The tool never deletes one.
+			ReadOnly:    false,
+			Destructive: false,
+			// A second call with the same day, class and tool writes nothing.
 			Idempotent: true,
 			OpenWorld:  false,
 		},
@@ -239,7 +267,15 @@ func RegisterMCPFailureTools(s *mcpserver.Server) {
 			if in.SessionID == "" {
 				in.SessionID = ctx.SessionID
 			}
-			return mcpFailureRecord(root, in)
+			activeRoot, err := worktree.ActiveRoot()
+			if err != nil {
+				return MCPFailureRecordOut{}, &mcpserver.InfraError{
+					Msg:        fmt.Sprintf("resolve active worktree: %s", items.MaskLine(err.Error())),
+					Suggestion: "Check that the current directory is inside a git worktree, then retry.",
+					Cause:      err,
+				}
+			}
+			return mcpFailureRecord(root, activeRoot, in)
 		},
 	)
 }

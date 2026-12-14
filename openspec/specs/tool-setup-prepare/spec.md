@@ -107,7 +107,7 @@ Each `fields[]` entry:
 
 The `fields[]` entries SHALL hold no `details` key and no `effects` key. The dashboard route `GET /api/setup-fields` returns these two keys.
 
-- The `ship` fields `steps` and `quick` have type `flag-set`. Their `options` are the ship step list in the fixed pipeline order: `execute`, `commit`, `review`, `verify-openspec`, `archive-openspec`, `harden`, `pr`, `verify-pipeline`, `await-remote-review`, `learnings-commit`.
+- The `ship` fields `steps` and `quick` have type `flag-set`. Their `options` are the ship step list in the fixed pipeline order: `execute`, `commit`, `review`, `verify-openspec`, `archive-openspec`, `harden`, `learnings-commit`, `pr`, `verify-pipeline`, `await-remote-review`.
 - Every other `multi-select` field stays `multi-select`.
 - The `steps` field `description` names the steps in the same fixed order.
 - The `review` section has the field `maxParallelDimensions` and no field `maxDimensions`.
@@ -169,7 +169,7 @@ The `fields[]` entries SHALL hold no `details` key and no `effects` key. The das
 #### Scenario: Ship step fields are flag sets
 - **WHEN** the caller reads the `steps` and `quick` fields of the `ship` row
 - **THEN** each field has `type: "flag-set"`
-- **AND** each `options` list is `["execute","commit","review","verify-openspec","archive-openspec","harden","pr","verify-pipeline","await-remote-review","learnings-commit"]`
+- **AND** each `options` list is `["execute","commit","review","verify-openspec","archive-openspec","harden","learnings-commit","pr","verify-pipeline","await-remote-review"]`
 
 #### Scenario: Review parallel limit field
 - **WHEN** the caller reads the `review` row

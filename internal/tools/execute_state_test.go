@@ -11507,3 +11507,244 @@ func TestRegisteredExecuteState_ReadRunID(t *testing.T) {
 		t.Errorf("output has no line %q:\n%s", want, text)
 	}
 }
+
+// ---------------------------------------------------------------------------
+// Item files stay out of wave commits and of the base sync resolution
+// ---------------------------------------------------------------------------
+
+// TestExecState_WaveCommit_LeavesItemFilesOut pins that a wave commit holds
+// each new, changed and deleted code file (also one with "[" in its name) and
+// no item file. The new item file stays untracked, the changed one stays an
+// unstaged change.
+func TestExecState_WaveCommit_LeavesItemFilesOut(t *testing.T) {
+	dir := t.TempDir()
+	initGitFixture(t, dir)
+	writeFile(t, filepath.Join(dir, "tracked.txt"), "v1\n")
+	writeFile(t, filepath.Join(dir, "gone.txt"), "gone\n")
+	writeFile(t, filepath.Join(dir, "gone[1].txt"), "gone\n")
+	trackedItem := filepath.Join(itemsRelDir, "20260101-tracked.md")
+	writeFile(t, filepath.Join(dir, trackedItem), "v1\n")
+	runGit(t, dir, "add", "-f", ".")
+	gitCommit(t, dir, "initial")
+	seedExecStateCommitted(t, dir, map[string]any{"number": 1, "status": "completed", "tasks": []any{}})
+
+	writeFile(t, filepath.Join(dir, "new.txt"), "new\n")
+	writeFile(t, filepath.Join(dir, "a[1].txt"), "new\n")
+	writeFile(t, filepath.Join(dir, "tracked.txt"), "v2\n")
+	if err := os.Remove(filepath.Join(dir, "gone.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "gone[1].txt")); err != nil {
+		t.Fatal(err)
+	}
+	newItem := filepath.Join(itemsRelDir, "20260101-new.md")
+	writeFile(t, filepath.Join(dir, newItem), "new item\n")
+	writeFile(t, filepath.Join(dir, trackedItem), "v2\n")
+
+	res, err := executeState(dir, dir, ExecuteStateIn{
+		Action: "wave-commit", Branch: "feat/test", Wave: intPtr(1), Message: "wave work",
+	}, fixedClock(testNow))
+	if err != nil {
+		t.Fatalf("wave-commit: %v", err)
+	}
+	if out := res.(ExecWaveCommitOut); !out.Committed {
+		t.Fatalf("Committed = false, reason %q", out.Reason)
+	}
+
+	got := strings.Split(gitOutTrim(t, dir, "show", "--name-status", "--format=", "HEAD"), "\n")
+	sort.Strings(got)
+	want := []string{"A\ta[1].txt", "A\tnew.txt", "D\tgone.txt", "D\tgone[1].txt", "M\ttracked.txt"}
+	for _, w := range want {
+		found := false
+		for _, g := range got {
+			if g == w {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("commit lacks %q; commit holds %q", w, got)
+		}
+	}
+	for _, g := range got {
+		if strings.Contains(g, itemsRelDir) {
+			t.Errorf("commit holds an item file: %q", g)
+		}
+	}
+	status := gitOutTrim(t, dir, "status", "--porcelain", "--untracked-files=all", "--", itemsRelDir)
+	if !strings.Contains(status, "?? "+filepath.ToSlash(newItem)) {
+		t.Errorf("new item file is not untracked: %q", status)
+	}
+	if unstaged := gitOutTrim(t, dir, "diff", "--name-only", "--", itemsRelDir); unstaged != filepath.ToSlash(trackedItem) {
+		t.Errorf("changed item file is not an unstaged change: %q", unstaged)
+	}
+}
+
+// TestExecState_StageFailures pins each row of the failure table of the
+// staging of wave-commit and base-sync-resolve: the error class, the recovery
+// text, and an index that does not change.
+func TestExecState_StageFailures(t *testing.T) {
+	type env struct {
+		root  string
+		run   func() error
+		after func(t *testing.T) // extra checks
+	}
+	waveCommit := func(t *testing.T) env {
+		dir := t.TempDir()
+		initGitFixture(t, dir)
+		gitCommit(t, dir, "initial")
+		seedExecStateCommitted(t, dir, map[string]any{"number": 1, "status": "completed", "tasks": []any{}})
+		writeFile(t, filepath.Join(dir, "feature.txt"), "work\n")
+		return env{root: dir, run: func() error {
+			_, err := executeState(dir, dir, ExecuteStateIn{
+				Action: "wave-commit", Branch: "feat/test", Wave: intPtr(1), Message: "wave work",
+			}, fixedClock(testNow))
+			return err
+		}}
+	}
+	baseSyncResolve := func(t *testing.T) env {
+		fx := newBaseSyncFixture(t, "")
+		fx.startBaseSyncConflict(t, 2)
+		writeFile(t, filepath.Join(fx.root, "README.md"), "# resolved\n")
+		mustRun(t, fx.root, "git", "add", "README.md")
+		writeFile(t, filepath.Join(fx.root, "extra.go"), "package main\n")
+		return env{root: fx.root, run: func() error {
+			_, err := fx.baseSyncResolve(t, 2, false)
+			return err
+		}, after: func(t *testing.T) {
+			if !fx.mergeInProgress(t) {
+				t.Error("merge is not in progress after the failure")
+			}
+		}}
+	}
+
+	for _, action := range []struct {
+		name  string
+		setup func(t *testing.T) env
+	}{{"wave-commit", waveCommit}, {"base-sync-resolve", baseSyncResolve}} {
+		for _, row := range []string{"git status", "git add"} {
+			t.Run(action.name+"/"+row, func(t *testing.T) {
+				e := action.setup(t)
+				indexBefore, err := os.ReadFile(filepath.Join(e.root, ".git", "index"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				headBefore := gitOutTrim(t, e.root, "rev-parse", "HEAD")
+				if row == "git status" {
+					gitQueryMaxBytes = 1
+					t.Cleanup(func() { gitQueryMaxBytes = 0 })
+				} else {
+					lock := filepath.Join(e.root, ".git", "index.lock")
+					writeFile(t, lock, "")
+					t.Cleanup(func() { os.Remove(lock) })
+				}
+
+				err = e.run()
+				var ie *mcpserver.InfraError
+				if !errors.As(err, &ie) {
+					t.Fatalf("err = %v (%T), want *mcpserver.InfraError", err, err)
+				}
+				if !strings.Contains(ie.Msg, row) {
+					t.Errorf("Msg = %q, want it to name %q", ie.Msg, row)
+				}
+				recovery := "Inspect the repository with git status"
+				if row == "git status" { // this row sets an output limit of 1 byte
+					recovery = gitCapCause + "Remove the generated files from the worktree or add them to .gitignore"
+				}
+				for _, w := range []string{recovery, "retry " + action.name} {
+					if !strings.Contains(ie.Suggestion, w) {
+						t.Errorf("Suggestion = %q, want it to contain %q", ie.Suggestion, w)
+					}
+				}
+				indexAfter, err := os.ReadFile(filepath.Join(e.root, ".git", "index"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(indexAfter) != string(indexBefore) {
+					t.Error("the index changed")
+				}
+				if head := gitOutTrim(t, e.root, "rev-parse", "HEAD"); head != headBefore {
+					t.Errorf("HEAD moved to %s, want %s", head, headBefore)
+				}
+				if e.after != nil {
+					e.after(t)
+				}
+			})
+		}
+	}
+}
+
+// TestExecuteBaseSyncResolve_Items pins the item files of the base sync
+// resolution: a new local item file is not in the merge commit, an item file
+// that the base branch added or deleted is, and an item file with a conflict
+// does not stop the resolution.
+func TestExecuteBaseSyncResolve_Items(t *testing.T) {
+	fx := newBaseSyncFixture(t, "")
+	item := func(name string) string { return filepath.Join(itemsRelDir, name) }
+
+	// Shared history: two item files that the base branch changes later.
+	writeFile(t, filepath.Join(fx.root, item("20260101-gone.md")), "gone\n")
+	writeFile(t, filepath.Join(fx.root, item("20260101-conf.md")), "v0\n")
+	mustRun(t, fx.root, "git", "add", ".")
+	mustRun(t, fx.root, "git", "commit", "-m", "items")
+	mustRun(t, fx.root, "git", "push", "origin", "HEAD:main")
+	mustRun(t, fx.other, "git", "pull", "-q", "origin", "main")
+
+	// Base branch: deletes one item file, adds one, changes the third and the README.
+	if err := os.Remove(filepath.Join(fx.other, item("20260101-gone.md"))); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(fx.other, item("20260101-base.md")), "base\n")
+	writeFile(t, filepath.Join(fx.other, item("20260101-conf.md")), "base\n")
+	writeFile(t, filepath.Join(fx.other, "README.md"), "# base change\n")
+	mustRun(t, fx.other, "git", "add", "-A")
+	mustRun(t, fx.other, "git", "commit", "-m", "base work")
+	mustRun(t, fx.other, "git", "push", "origin", "HEAD:main")
+
+	// Feature branch: the same two files change too, so the merge conflicts.
+	writeFile(t, filepath.Join(fx.root, item("20260101-conf.md")), "feature\n")
+	writeFile(t, filepath.Join(fx.root, "README.md"), "# feature change\n")
+	mustRun(t, fx.root, "git", "commit", "-am", "feature work")
+
+	res, err := fx.baseSync(t, 2)
+	if err != nil {
+		t.Fatalf("base-sync: %v", err)
+	}
+	if res.Status != "conflict" {
+		t.Fatalf("setup: base-sync status = %q, want conflict", res.Status)
+	}
+
+	// The worker resolves both files, the item file too, and creates a local item file.
+	writeFile(t, filepath.Join(fx.root, "README.md"), "# resolved\n")
+	writeFile(t, filepath.Join(fx.root, item("20260101-conf.md")), "resolved\n")
+	mustRun(t, fx.root, "git", "add", "README.md", item("20260101-conf.md"))
+	writeFile(t, filepath.Join(fx.root, item("20260101-local.md")), "local\n")
+
+	res, err = fx.baseSyncResolve(t, 2, false)
+	if err != nil {
+		t.Fatalf("base-sync-resolve: %v", err)
+	}
+	if res.Status != "resolved" {
+		t.Fatalf("status = %q, want resolved", res.Status)
+	}
+	if fx.mergeInProgress(t) {
+		t.Error("merge still in progress")
+	}
+	tree := gitOutTrim(t, fx.root, "ls-tree", "-r", "--name-only", "HEAD", "--", itemsRelDir)
+	for _, w := range []string{"20260101-base.md", "20260101-conf.md"} {
+		if !strings.Contains(tree, w) {
+			t.Errorf("merge commit lacks %s: %q", w, tree)
+		}
+	}
+	for _, w := range []string{"20260101-gone.md", "20260101-local.md"} {
+		if strings.Contains(tree, w) {
+			t.Errorf("merge commit holds %s: %q", w, tree)
+		}
+	}
+	if got := gitOutTrim(t, fx.root, "show", "HEAD:"+filepath.ToSlash(item("20260101-conf.md"))); got != "resolved" {
+		t.Errorf("conf item in the merge commit = %q, want resolved", got)
+	}
+	status := gitOutTrim(t, fx.root, "status", "--porcelain", "--untracked-files=all")
+	if !strings.Contains(status, "?? "+filepath.ToSlash(item("20260101-local.md"))) {
+		t.Errorf("local item file is not untracked: %q", status)
+	}
+}

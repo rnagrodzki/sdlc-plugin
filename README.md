@@ -142,6 +142,17 @@ For a project that has never had any sdlc config (not a migration, a fresh
 install), use `setup_init` instead — it scaffolds `.sdlc-v2/config.toml` and
 `.sdlc-v2/local.toml` from scratch.
 
+Git tracks only some entries of `.sdlc-v2/`. The managed block of
+`.sdlc-v2/.gitignore` lists them:
+
+| Entry in `.sdlc-v2/` | In git | Holds |
+|---|---|---|
+| `.gitignore` | yes | the managed ignore block |
+| `config.toml` | yes | project config |
+| `review-dimensions/` | yes | review rules |
+| `items/` | yes, after `/sdlc:setup` | one file for each open deferred item and failure log entry |
+| `history/`, `runs/` and the rest | no | run log and run state of this machine |
+
 ### Automation config
 
 `.sdlc-v2/local.toml`'s `automation` section controls how much confirmation

@@ -12,10 +12,10 @@
     "id": "dashboard-activity",
     "kind": "image",
     "file": "src/assets/dashboard-activity.png",
-    "version": "0.6.0",
-    "captured": "2026-11-15",
-    "alt": "The Activity tab of the sdlc dashboard with a list of open deferred findings, sorted by severity, and a list of the learnings of today.",
-    "caption": "Deferred findings and learnings in the Activity tab"
+    "version": "0.6.6",
+    "captured": "2026-12-14",
+    "alt": "The Activity tab of the sdlc dashboard with a priority filter, a severity filter, select boxes on the open deferred items, and a list of all learnings.",
+    "caption": "Filter, select and delete deferred items and learnings in the Activity tab"
   },
   {
     "id": "dashboard-stats",

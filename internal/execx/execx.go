@@ -22,6 +22,7 @@ package execx
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -36,6 +37,14 @@ import (
 // surfaces as this distinct, non-nil error instead of a partial result that
 // could be mistaken for a complete one.
 var ErrOutputCap = errors.New("execx: output exceeded MaxBytes cap")
+
+// ErrTimeout is returned by Run and RunAllowExit when a command runs longer
+// than Options.Timeout. The process is killed and no output is returned.
+var ErrTimeout = errors.New("execx: the command ran longer than its time limit")
+
+// timeoutWaitDelay is how long a timed-out command may hold its output pipes
+// open, after the kill, before Run stops waiting for them.
+const timeoutWaitDelay = time.Second
 
 // defaultMaxBytes is the ceiling applied when Options.MaxBytes is zero,
 // mirroring the source's 50MB default (scripts/lib/git.js MAX_BUFFER).
@@ -56,6 +65,26 @@ type Options struct {
 	// as `git status --porcelain`, where " M a.go" starts with a status
 	// column that is a space.
 	KeepLeadingSpace bool
+	// Timeout stops the command after this time. Zero means no limit.
+	Timeout time.Duration
+}
+
+// newCommand builds the command of opt. When opt.Timeout is set, the command
+// is killed after that time. The caller calls the returned stop function when
+// the command ends.
+func newCommand(cmd string, args []string, opt Options) (c *exec.Cmd, ctx context.Context, stop func()) {
+	if opt.Timeout <= 0 {
+		return exec.Command(cmd, args...), context.Background(), func() {}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), opt.Timeout)
+	c = exec.CommandContext(ctx, cmd, args...)
+	c.WaitDelay = timeoutWaitDelay
+	return c, ctx, cancel
+}
+
+// timedOut reports whether ctx ended because the time limit passed.
+func timedOut(ctx context.Context) bool {
+	return errors.Is(ctx.Err(), context.DeadlineExceeded)
 }
 
 // Run executes cmd with args and returns its trimmed stdout.
@@ -77,7 +106,8 @@ func Run(cmd string, args []string, opt Options) (string, error) {
 		maxBytes = defaultMaxBytes
 	}
 
-	c := exec.Command(cmd, args...)
+	c, ctx, stop := newCommand(cmd, args, opt)
+	defer stop()
 	c.Dir = opt.Dir
 	c.Stdin = opt.Stdin
 
@@ -93,6 +123,9 @@ func Run(cmd string, args []string, opt Options) (string, error) {
 	// output mistaken for a complete result.
 	if out.exceeded {
 		return "", fmt.Errorf("execx: %s: %w", cmd, ErrOutputCap)
+	}
+	if runErr != nil && timedOut(ctx) {
+		return "", fmt.Errorf("execx: %s %s: %w", cmd, strings.Join(args, " "), ErrTimeout)
 	}
 	if runErr != nil {
 		if stderrText := strings.TrimSpace(stderr.String()); stderrText != "" {
@@ -119,7 +152,8 @@ func RunAllowExit(cmd string, args []string, opt Options) (stdout, stderrText st
 	if maxBytes <= 0 {
 		maxBytes = defaultMaxBytes
 	}
-	c := exec.Command(cmd, args...)
+	c, ctx, stop := newCommand(cmd, args, opt)
+	defer stop()
 	c.Dir = opt.Dir
 	c.Stdin = opt.Stdin
 	out := &cappedBuffer{limit: maxBytes}
@@ -130,6 +164,9 @@ func RunAllowExit(cmd string, args []string, opt Options) (stdout, stderrText st
 	runErr := c.Run()
 	if out.exceeded {
 		return "", "", 0, fmt.Errorf("execx: %s: %w", cmd, ErrOutputCap)
+	}
+	if runErr != nil && timedOut(ctx) {
+		return "", "", 0, fmt.Errorf("execx: %s %s: %w", cmd, strings.Join(args, " "), ErrTimeout)
 	}
 	stderrText = strings.TrimSpace(stderr.String())
 	if runErr != nil {

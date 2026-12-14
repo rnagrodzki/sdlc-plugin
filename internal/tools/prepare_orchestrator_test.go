@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/rnagrodzki/sdlc-plugin/internal/history"
+	"github.com/rnagrodzki/sdlc-plugin/internal/items"
 	"github.com/rnagrodzki/sdlc-plugin/internal/mcpserver"
 	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
 )
@@ -428,61 +429,83 @@ func readHistorySection(t *testing.T, p string) map[string]any {
 	return h
 }
 
-// TestInjectHardenHistory_UnreadableDeferredIsReported pins that a
-// deferred.json that cannot be read is never read as "no open items": the
-// error goes into history.readErrors and is returned.
-func TestInjectHardenHistory_UnreadableDeferredIsReported(t *testing.T) {
-	cases := []struct {
-		name    string
-		setup   func(t *testing.T, path string)
-		wantErr string
-	}{
-		{"does not parse", func(t *testing.T, path string) {
-			if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}, "does not parse"},
-		{"over the size limit", func(t *testing.T, path string) {
-			f, err := os.Create(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer f.Close()
-			if err := f.Truncate(history.DeferredFileMax + 1); err != nil {
-				t.Fatal(err)
-			}
-		}, "larger than 8 MiB"},
+// openDeferredOf returns history.openDeferred of h as a list. It fails when the
+// key is absent or is not a list, so a null never passes as an empty list.
+func openDeferredOf(t *testing.T, h map[string]any) []any {
+	t.Helper()
+	raw, ok := h["openDeferred"]
+	if !ok {
+		t.Fatalf("history has no openDeferred key: %v", h)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			histDir := t.TempDir()
-			tc.setup(t, history.NewFileWriter(histDir).DeferredPath())
-			manifest := writeHistoryManifest(t)
+	list, ok := raw.([]any)
+	if !ok || list == nil {
+		t.Fatalf("history.openDeferred = %#v, want a list", raw)
+	}
+	return list
+}
 
-			readErrs, err := injectHardenHistory(manifest, histDir)
-			if err != nil {
-				t.Fatalf("injectHardenHistory: %v", err)
-			}
-			if len(readErrs) != 1 || !strings.Contains(readErrs[0], tc.wantErr) {
-				t.Fatalf("readErrs = %q, want one entry with %q", readErrs, tc.wantErr)
-			}
-			h := readHistorySection(t, manifest)
-			got, _ := h["readErrors"].([]any)
-			if len(got) != 1 || got[0] != readErrs[0] {
-				t.Errorf("history.readErrors = %v, want %q", h["readErrors"], readErrs)
-			}
-			if _, ok := h["openDeferred"]; ok {
-				t.Errorf("history.openDeferred = %v, want no key", h["openDeferred"])
-			}
-		})
+// TestInjectHardenHistory_BadItemFileIsReported pins that one item file that
+// the store refuses is named in history.readErrors, and that the other groups
+// stay in history.openDeferred.
+func TestInjectHardenHistory_BadItemFileIsReported(t *testing.T) {
+	root := t.TempDir()
+	writeItemFile(t, root, "20260101T000000Z-aaaaaa", "deferred", "d1", "good text")
+	const bad = "20260101T000000Z-bbbbbb.md"
+	writeFile(t, filepath.Join(items.Dir(root), bad), "no header here\n")
+	manifest := writeHistoryManifest(t)
+
+	readErrs, err := injectHardenHistory(manifest, t.TempDir(), root)
+	if err != nil {
+		t.Fatalf("injectHardenHistory: %v", err)
+	}
+	if len(readErrs) != 1 || !strings.Contains(readErrs[0], bad) {
+		t.Fatalf("readErrs = %q, want one entry that names %s", readErrs, bad)
+	}
+	h := readHistorySection(t, manifest)
+	got, _ := h["readErrors"].([]any)
+	if len(got) != 1 || got[0] != readErrs[0] {
+		t.Errorf("history.readErrors = %v, want %q", h["readErrors"], readErrs)
+	}
+	open := openDeferredOf(t, h)
+	if len(open) != 1 {
+		t.Fatalf("history.openDeferred = %v, want the good group", open)
+	}
+	if row, _ := open[0].(map[string]any); row["id"] != "20260101T000000Z-aaaaaa" || row["key"] != "d1" {
+		t.Errorf("history.openDeferred[0] = %v, want the id and the key of the good item", open[0])
 	}
 }
 
-// TestInjectHardenHistory_EmptyStoreLeavesManifest pins that an empty store
-// with no read error adds no history section.
+// TestInjectHardenHistory_UnreadableItemDirIsReported pins that an item
+// directory that cannot be read is never read as "no open items": one text with
+// the recovery goes into history.readErrors, openDeferred is [], and the
+// manifest keeps its other sections.
+func TestInjectHardenHistory_UnreadableItemDirIsReported(t *testing.T) {
+	root := t.TempDir()
+	blockItemDir(t, root)
+	manifest := writeHistoryManifest(t)
+
+	readErrs, err := injectHardenHistory(manifest, t.TempDir(), root)
+	if err != nil {
+		t.Fatalf("injectHardenHistory: %v", err)
+	}
+	if len(readErrs) != 1 || !strings.HasSuffix(readErrs[0], itemsAccessRecovery) {
+		t.Fatalf("readErrs = %q, want one entry that ends with %q", readErrs, itemsAccessRecovery)
+	}
+	h := readHistorySection(t, manifest) // checks that mode stays
+	got, _ := h["readErrors"].([]any)
+	if len(got) != 1 || got[0] != readErrs[0] {
+		t.Errorf("history.readErrors = %v, want %q", h["readErrors"], readErrs)
+	}
+	if open := openDeferredOf(t, h); len(open) != 0 {
+		t.Errorf("history.openDeferred = %v, want []", open)
+	}
+}
+
+// TestInjectHardenHistory_EmptyStoreLeavesManifest pins that no run, no open
+// item and no read error add no history section.
 func TestInjectHardenHistory_EmptyStoreLeavesManifest(t *testing.T) {
 	manifest := writeHistoryManifest(t)
-	readErrs, err := injectHardenHistory(manifest, t.TempDir())
+	readErrs, err := injectHardenHistory(manifest, t.TempDir(), t.TempDir())
 	if err != nil || readErrs != nil {
 		t.Fatalf("injectHardenHistory = %q, %v, want nil, nil", readErrs, err)
 	}
@@ -491,43 +514,67 @@ func TestInjectHardenHistory_EmptyStoreLeavesManifest(t *testing.T) {
 	}
 }
 
-// TestInjectHardenHistory_OpenDeferredAdded pins the normal path: an open
-// item is in history.openDeferred and there is no readErrors key.
-func TestInjectHardenHistory_OpenDeferredAdded(t *testing.T) {
+// TestInjectHardenHistory_RunWithoutItemsHasEmptyList pins that a run alone
+// makes the section, and that openDeferred is [] and not null.
+func TestInjectHardenHistory_RunWithoutItemsHasEmptyList(t *testing.T) {
 	histDir := t.TempDir()
-	if err := history.NewFileWriter(histDir).AddDeferred(history.DeferredIssue{
-		ID: "harden-pending-1", Description: "edit x", Status: history.StatusOpen, Priority: history.PriorityLow,
-	}); err != nil {
+	if err := history.NewFileWriter(histDir).AppendRun(history.RunRecord{Timestamp: "2026-01-01T00:00:00Z", Skill: "ship", Outcome: "success"}); err != nil {
 		t.Fatal(err)
 	}
 	manifest := writeHistoryManifest(t)
 
-	readErrs, err := injectHardenHistory(manifest, histDir)
+	readErrs, err := injectHardenHistory(manifest, histDir, t.TempDir())
 	if err != nil || readErrs != nil {
 		t.Fatalf("injectHardenHistory = %q, %v, want nil, nil", readErrs, err)
 	}
 	h := readHistorySection(t, manifest)
-	open, _ := h["openDeferred"].([]any)
+	if runs, _ := h["recentRuns"].([]any); len(runs) != 1 {
+		t.Errorf("history.recentRuns = %v, want one run", h["recentRuns"])
+	}
+	if open := openDeferredOf(t, h); len(open) != 0 {
+		t.Errorf("history.openDeferred = %v, want []", open)
+	}
+}
+
+// TestInjectHardenHistory_OpenDeferredAdded pins the normal path with no
+// history folder: an open item is in history.openDeferred with its key and its
+// repeat count, and there is no readErrors key.
+func TestInjectHardenHistory_OpenDeferredAdded(t *testing.T) {
+	root := t.TempDir()
+	writeItemFile(t, root, "20260101T000000Z-aaaaaa", "deferred", "d1", "edit x")
+	writeFile(t, filepath.Join(items.Dir(root), "20260102T000000Z-bbbbbb.md"),
+		"---\nkind: deferred\nkey: d1-again\ncreated: \"2026-01-02T00:00:00Z\"\nparent: 20260101T000000Z-aaaaaa\n---\nedit x again\n")
+	writeItemFile(t, root, "20260103T000000Z-cccccc", "learning", "l1", "a failure log entry")
+	manifest := writeHistoryManifest(t)
+
+	readErrs, err := injectHardenHistory(manifest, filepath.Join(t.TempDir(), "no-history"), root)
+	if err != nil || readErrs != nil {
+		t.Fatalf("injectHardenHistory = %q, %v, want nil, nil", readErrs, err)
+	}
+	h := readHistorySection(t, manifest)
+	open := openDeferredOf(t, h)
 	if len(open) != 1 {
-		t.Fatalf("history.openDeferred = %v, want one item", h["openDeferred"])
+		t.Fatalf("history.openDeferred = %v, want one group", open)
+	}
+	row, _ := open[0].(map[string]any)
+	if row["id"] != "20260101T000000Z-aaaaaa" || row["key"] != "d1" || row["repeats"] != float64(1) {
+		t.Errorf("history.openDeferred[0] = %v, want the root id, the key d1 and 1 repeat", open[0])
 	}
 	if _, ok := h["readErrors"]; ok {
 		t.Errorf("history.readErrors = %v, want no key", h["readErrors"])
 	}
 }
 
-// TestInjectHardenHistory_ManifestErrorReturned pins that a manifest that
-// does not parse is an error, not a silent success, and is left unchanged.
+// TestInjectHardenHistory_ManifestErrorReturned pins that a manifest that does
+// not parse is an error, not a silent success, and is left unchanged.
 func TestInjectHardenHistory_ManifestErrorReturned(t *testing.T) {
-	histDir := t.TempDir()
-	if err := os.WriteFile(history.NewFileWriter(histDir).DeferredPath(), []byte("{not json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	root := t.TempDir()
+	writeItemFile(t, root, "20260101T000000Z-aaaaaa", "deferred", "d1", "edit x")
 	manifest := filepath.Join(t.TempDir(), "manifest.json")
 	if err := os.WriteFile(manifest, []byte("not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := injectHardenHistory(manifest, histDir); err == nil {
+	if _, err := injectHardenHistory(manifest, t.TempDir(), root); err == nil {
 		t.Fatal("injectHardenHistory: want an error for a manifest that does not parse")
 	}
 	if data, _ := os.ReadFile(manifest); string(data) != "not json" {
@@ -542,7 +589,7 @@ func TestHardenHistoryNote(t *testing.T) {
 		t.Errorf("no error: note = %q, want empty", got)
 	}
 	if got, want := hardenHistoryNote([]string{"a", "b"}, nil),
-		" The history store could not be read, so the manifest's history section may miss runs or open deferred items (history.readErrors): a; b."; got != want {
+		" Run records or item files could not be read, so the manifest's history section may miss runs or open deferred items (history.readErrors): a; b."; got != want {
 		t.Errorf("read errors: note = %q, want %q", got, want)
 	}
 	if got, want := hardenHistoryNote([]string{"a"}, errors.New("disk full")),

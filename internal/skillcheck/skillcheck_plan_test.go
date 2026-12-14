@@ -493,7 +493,7 @@ func TestPlanSkillsNoOrchestratorReferences(t *testing.T) {
 // point. A deliberate future change to any of these files (e.g. a real
 // content fix) must update its pinned hash here in the same commit.
 var planSkillsReferenceFileHashes = map[string]string{
-	"skills/plan/g17-dimension-coverage-prompt.md":    "5e5ce6093275c3b5e82c943fa3f6ed43c074cfababb3ebde287b8db3da599872",
+	"skills/plan/g17-dimension-coverage-prompt.md":    "2f6c3d5e3755e6e3552f0c70ca6da892149e6f57f9591710d3ec9a2a345ec04e",
 	"skills/plan/intake-verify-prompt.md":             "eeae004f3a04a9382988fbf160b9e15d038300c50abb9c60ff2d168b6906b724",
 	"skills/plan/lane-content-coverage-prompt.md":     "4edd956548e0d3b10b9da4c449b012af2ef8d79f5f25f3c51e7f1444bd36514b",
 	"skills/plan/lane-guardrail-compliance-prompt.md": "40e29d72be6c960fd14f1ec0866a9166836cdce33b2a1298507fc2d97b8b2f15",

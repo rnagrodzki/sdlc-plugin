@@ -329,6 +329,71 @@ func TestReceivedReviewSkillParity(t *testing.T) {
 	})
 }
 
+// TestReceivedReviewSkillItemFiles pins the item file texts of the skill: the
+// held finding, the ledger and reply rules for each result of defer, the
+// recovery of an item file failure, Learning Capture and the exit table. The
+// texts run on the skill with whitespace folded, because the sentences wrap
+// across lines.
+func TestReceivedReviewSkillItemFiles(t *testing.T) {
+	skill := executeSkillsReadFile(t, filepath.Join(executeSkillsRepoRoot(t), "skills", "received-review", "SKILL.md"))
+	flat := strings.Join(strings.Fields(skill), " ")
+
+	t.Run("old_store_is_gone", func(t *testing.T) {
+		for _, bad := range []string{"deferred" + ".json", "learnings/log", "could not persist", "run-scoped copy"} {
+			if strings.Contains(skill, bad) {
+				t.Errorf("received-review/SKILL.md still holds %q", bad)
+			}
+		}
+	})
+
+	t.Run("defer_results", func(t *testing.T) {
+		for _, want := range []string{
+			// The held finding: the run entry has itemHeld, and no tracking claim.
+			"the `defer` result and the run entry of the finding both have `itemHeld: true`",
+			"Do not call `deferred_add` for it, and do not retry `defer`.",
+			"A held finding is not UNACCOUNTED.",
+			"| `itemHeld: true` | deferred | \"named in the report of this run\". Never say that a follow-up is tracked |",
+			"| item file written | deferred | tracked as a deferred follow-up |",
+			"| write failed, `deferred_add` fallback works | deferred | tracked as a deferred follow-up |",
+			"| both writes failed | UNACCOUNTED | no tracking sentence |",
+			`-f body="Recorded for a decision — <approach A> or <approach B>; trade-off: <one line>. Named in the report of this run."`,
+			"record actually reached an item file, or the result has `itemHeld: true`",
+			// The failure texts.
+			"The `warnings` contain `Item file not written:` — the finding has no item file.",
+			"the call writes the item file only, with no run entry.",
+			"this skill never closes an item (it never calls `deferred_resolve`), so a record for a finding that you fix later stays open",
+			"a retry appends a second entry under a new id",
+			// Recovery by error code.
+			"`infra` (an item file read or write failure, or a ship state write failure)",
+			"The second delete finds no file, counts the item as closed, and sets the flag.",
+			"`data` (a damaged ship state, or an item file that needs a repair by hand)",
+		} {
+			if !strings.Contains(flat, want) {
+				t.Errorf("received-review/SKILL.md does not contain %q", want)
+			}
+		}
+	})
+
+	t.Run("learning_capture_and_exits", func(t *testing.T) {
+		for _, want := range []string{
+			"The caller commits the fixes after the skill ends, and that commit includes the entry file",
+			"Print `Lesson: <text>` in the summary. Write nothing and do not call `learnings_log`",
+			"| stopped, cancelled or ended on an error | No entry |",
+			"## Exits",
+			"| success, files changed | deferred findings have item files | instructions, then one entry file | none of its own. Ship completes the step | ship: commit-fixes. Alone: the user commits |",
+			"| success, no file changed | as above, or held | instructions, then the lesson in the summary | the same | ship: the next step. Alone: end |",
+			"| `skip` at Step 10 with no applied fix | nothing changed | none | none | end |",
+			"| config error at Step 0a, or a tool error before Step 11 | nothing changed | none | ship fails the step with the error | end |",
+			"| link violation at Step 11.7 | the fixes and the item files stay on disk | none | ship fails the step with the error | the user corrects the link and starts the skill again |",
+			"| interrupt or stall | each item that was written stays | none | the step stays `in_progress` | ship `--resume`. Alone: start again. A finding with a deferred id gets no second call |",
+		} {
+			if !strings.Contains(flat, want) {
+				t.Errorf("received-review/SKILL.md does not contain %q", want)
+			}
+		}
+	})
+}
+
 // TestReceivedReviewSkillInstructionsText pins the standalone instructions
 // steps of the received-review skill: the flag, the resolve call before
 // Step 0, the list after Step 12.5 and the routes that run no list.

@@ -282,20 +282,15 @@
   }
 
   /**
-   * The URL that reads the body of one learning. The route only reads, so it
+   * The URL that reads the full text of one item. The route only reads, so it
    * needs no token.
    * @param {string} repo repo root
-   * @param {string} date learning date
-   * @param {string} heading learning heading
-   * @returns {string|null} null when repo, date, or heading is ''
+   * @param {string} id the item id
+   * @returns {string|null} null when repo or id is ''
    */
-  function learningUrl(repo, date, heading) {
-    if (!repo || !date || !heading) return null;
-    return (
-      '/api/learning?repo=' + encodeURIComponent(repo) +
-      '&date=' + encodeURIComponent(date) +
-      '&heading=' + encodeURIComponent(heading)
-    );
+  function itemUrl(repo, id) {
+    if (!repo || !id) return null;
+    return '/api/item?repo=' + encodeURIComponent(repo) + '&id=' + encodeURIComponent(id);
   }
 
   // --- Finished-run and session detail loads ----------------------------------
@@ -499,13 +494,12 @@
     return { ok: false, text: errorText(body, 'Archive failed (HTTP ' + status + ').') };
   }
 
-  // --- Delete of a preplan, a deferred item, or a learning ------------------
+  // --- Delete of a preplan or an item ---------------------------------------
 
   // The route of each delete kind.
   var DELETE_URLS = {
     preplan: '/api/preplan-delete',
-    deferred: '/api/deferred-delete',
-    learning: '/api/learning-delete',
+    item: '/api/item-delete',
   };
 
   var DELETE_NETWORK_TEXT = 'The request did not reach the dashboard. Check that it runs, then retry.';
@@ -519,20 +513,22 @@
   function deleteKeyFields(kind, key) {
     if (!key || typeof key !== 'object') return null;
     if (kind === 'preplan') return nonEmpty(key.slug) ? { slug: key.slug } : null;
-    if (kind === 'deferred') return nonEmpty(key.id) ? { id: key.id } : null;
-    if (kind === 'learning') {
-      return nonEmpty(key.date) && nonEmpty(key.heading) ? { date: key.date, heading: key.heading } : null;
+    // The key of a request has a list. The dataset of a bin button has one id.
+    if (kind === 'item') {
+      if (Array.isArray(key.ids)) return key.ids.length > 0 && key.ids.every(nonEmpty) ? { ids: key.ids } : null;
+      return nonEmpty(key.id) ? { ids: [key.id] } : null;
     }
     return null;
   }
 
   /**
-   * The request that deletes one preplan topic file, deferred item, or
-   * learning. Use it as `fetch(req.url, req)`.
+   * The request that deletes one preplan topic file, or the items of a list
+   * of ids. An item is a deferred item or a learning. Use it as
+   * `fetch(req.url, req)`.
    * @param {string} token the server's X-Sdlc-Token for this start
-   * @param {string} kind 'preplan' | 'deferred' | 'learning'
+   * @param {string} kind 'preplan' | 'item'
    * @param {string} repo repo root
-   * @param {object} key {slug} | {id} | {date, heading}, as deleteKeyFromDataset gives
+   * @param {object} key {slug} | {ids}, as deleteKeyFromDataset gives
    * @returns {{method: string, url: string, headers: object, body: string}|null}
    *   null when token or repo is '', the kind is unknown, or a key field is ''
    */
@@ -551,7 +547,7 @@
    * The delete target of a clicked bin button: the only map from a row to a
    * delete key.
    * @param {object} ds the dataset of the button: kind, repo, label, and the
-   *   key fields of the kind (slug, path, status | id | date, heading)
+   *   key fields of the kind (slug, path, status | id)
    * @returns {{kind: string, repo: string, key: object, label: string,
    *   path?: string, status?: string}|null} null for an unknown kind, an empty
    *   repo, or an empty key field
@@ -571,32 +567,21 @@
         status: nonEmpty(ds.status) ? ds.status : '',
       };
     }
-    if (ds.kind === 'deferred') return { kind: 'deferred', repo: ds.repo, key: key, label: label || key.id };
-    return { kind: 'learning', repo: ds.repo, key: key, label: label || key.heading };
+    return { kind: 'item', repo: ds.repo, key: key, label: label || key.ids[0] };
   }
 
   /**
-   * The question of the confirm dialog before a delete. '\n' is a line break.
+   * The question of the confirm dialog before the delete of a preplan. '\n' is
+   * a line break. The question before the delete of items is deleteItemsQuestion.
    * @param {{kind: string, label: string, path?: string, status?: string}} target
    *   the result of deleteKeyFromDataset
-   * @returns {string} '' for a null target or an unknown kind
+   * @returns {string} '' for a null target or a kind that is not 'preplan'
    */
   function deletePrompt(target) {
-    if (!target) return '';
-    if (target.kind === 'preplan') {
-      var text = 'Delete preplan "' + target.label + '"?\nThis deletes the topic file: ' + (target.path || '') +
-        '\nYou cannot undo this.';
-      return target.status === 'in progress' ? text + '\nA preplan session can still use this topic file.' : text;
-    }
-    if (target.kind === 'deferred') {
-      return 'Delete deferred item ' + target.label +
-        '?\nThis removes the item for good. It is not resolved, it is gone.\nYou cannot undo this.';
-    }
-    if (target.kind === 'learning') {
-      return 'Delete learning "' + target.label + '"?\nThis removes the entry from the learnings log for good.' +
-        '\nYou cannot undo this.';
-    }
-    return '';
+    if (!target || target.kind !== 'preplan') return '';
+    var text = 'Delete preplan "' + target.label + '"?\nThis deletes the topic file: ' + (target.path || '') +
+      '\nYou cannot undo this.';
+    return target.status === 'in progress' ? text + '\nA preplan session can still use this topic file.' : text;
   }
 
   /**
@@ -613,6 +598,314 @@
     var message = err && nonEmpty(err.message) ? err.message : 'Delete failed (HTTP ' + status + ').';
     var suggestion = err && nonEmpty(err.suggestion) ? err.suggestion : '';
     return { ok: false, text: suggestion ? message + ' ' + suggestion : message };
+  }
+
+  // --- Selection and delete of items on the Activity tab --------------------
+
+  // The most ids of one POST /api/item-delete. It is the limit of the server
+  // (items.MaxIDs), which refuses a longer list.
+  var DELETE_BATCH_MAX = 500;
+
+  /**
+   * The key of an item in the selection, and the value of data-item-pick.
+   * @param {string} repoRoot
+   * @param {string} id the item id
+   * @returns {string} '' when the repo root or the id is empty: the row has no select box
+   */
+  function itemPickKey(repoRoot, id) {
+    return nonEmpty(repoRoot) && nonEmpty(id) ? repoRoot + '\n' + id : '';
+  }
+
+  /**
+   * The selection without each key that is not shown. An item that left the
+   * snapshot, or that a filter hides, is not shown.
+   * @param {Object<string, boolean>} picked key -> selected
+   * @param {Array<string>} shownKeys
+   * @returns {Object<string, boolean>} a new object that holds only true values
+   */
+  function prunePicked(picked, shownKeys) {
+    var kept = {};
+    (shownKeys || []).forEach(function (key) {
+      if (key && picked && picked[key] === true) kept[key] = true;
+    });
+    return kept;
+  }
+
+  /**
+   * The selection after a click on a select box. The other keys keep their value.
+   * @param {Object<string, boolean>} picked key -> selected
+   * @param {Array<string>} keys one key for a row, the keys of the shown rows for `select all shown`
+   * @param {boolean} on
+   * @returns {Object<string, boolean>} a new object
+   */
+  function setPicked(picked, keys, on) {
+    var next = Object.assign({}, picked);
+    keys.forEach(function (key) {
+      if (on) next[key] = true;
+      else delete next[key];
+    });
+    return next;
+  }
+
+  /**
+   * The question of the confirm dialog before a delete of items. It names the
+   * items that are not in git, because git cannot restore them.
+   * @param {Array<{inGit?: boolean}>} items an item with no inGit counts as not in git
+   * @returns {string}
+   */
+  function deleteItemsQuestion(items) {
+    var count = items.length;
+    var lost = items.filter(function (item) {
+      return item.inGit !== true;
+    }).length;
+    var question = 'Delete ' + count + (count === 1 ? ' item?' : ' items?');
+    if (lost === 0) return question;
+    if (lost > 1) return question + ' ' + lost + ' are not in git yet, so you cannot restore them.';
+    return question + ' ' + (count === 1 ? 'It' : '1') + ' is not in git yet, so you cannot restore it.';
+  }
+
+  /**
+   * The delete requests of a list of items.
+   * @param {Array<{repo: string, id: string}>} items
+   * @param {number} size the most ids of one batch
+   * @returns {Array<{repo: string, ids: Array<string>}>} one repo for each
+   *   batch, the repos in the order of their first item
+   */
+  function deleteBatches(items, size) {
+    var byRepo = new Map();
+    items.forEach(function (item) {
+      if (!byRepo.has(item.repo)) byRepo.set(item.repo, []);
+      byRepo.get(item.repo).push(item.id);
+    });
+    var batches = [];
+    byRepo.forEach(function (ids, repo) {
+      for (var i = 0; i < ids.length; i += size) batches.push({ repo: repo, ids: ids.slice(i, i + size) });
+    });
+    return batches;
+  }
+
+  /**
+   * Sends the batches one after another. It stops at the first batch that
+   * fails: the request has an error, or its answer names an item in `failed`
+   * (the server answers 200 then).
+   * @param {Array<{repo: string, ids: Array<string>}>} batches the result of deleteBatches
+   * @param {function({repo: string, ids: Array<string>}): Promise<{status: number, body: *}>} post
+   *   sends one batch
+   * @returns {Promise<string|null>} null when every batch is done, else the
+   *   text for the dialog: the deleted items, each error, and the count of the
+   *   items of the batches that were not sent. '\n' is a line break.
+   */
+  function deleteItemsRun(batches, post) {
+    var deleted = 0;
+    function report(index, errors) {
+      var unsent = batches.slice(index + 1).reduce(function (sum, batch) {
+        return sum + batch.ids.length;
+      }, 0);
+      var lines = ['Deleted ' + deleted + (deleted === 1 ? ' item.' : ' items.'), batches[index].repo + ':'].concat(errors);
+      if (unsent > 0) lines.push('The delete stopped. It did not try ' + unsent + ' more' + (unsent === 1 ? ' item.' : ' items.'));
+      return lines.join('\n');
+    }
+    function next(index) {
+      if (index >= batches.length) return Promise.resolve(null);
+      return post(batches[index]).then(function (result) {
+        var outcome = deleteResultText(result.status, result.body);
+        if (!outcome.ok) return report(index, [outcome.text]);
+        var body = result.body || {};
+        deleted += body.deleted || 0;
+        var failed = body.failed || [];
+        if (failed.length === 0) return next(index + 1);
+        return report(index, failed.map(function (entry) {
+          return entry.id + ': ' + entry.error;
+        }));
+      });
+    }
+    return next(0);
+  }
+
+  // --- Edit of an item in the detail viewer ---------------------------------
+
+  // The messages of the editor that the server does not send.
+  var EDIT_TEXT = {
+    loading: 'Loading…',
+    gone: 'This item is no longer open.',
+    saving: 'Saving…',
+    saved: 'Saved.',
+    stale: 'The file changed after you opened the item. Load the new text before you edit it.',
+    conflict: 'The file changed after you opened the item, so your edit is not saved. ' +
+      'The field shows the new text of the file. Your text is below it.',
+    badAnswer: 'The answer of the dashboard has no item text.',
+    close: 'Your text is not saved. Close again to leave without it.',
+  };
+
+  // The text of a file as a text field returns it: a field turns each '\r\n'
+  // and '\r' into '\n', so the field and the state stay equal.
+  function fieldText(text) {
+    return textOf(text).split('\r\n').join('\n').split('\r').join('\n');
+  }
+
+  // The message and the suggestion of an error response of an item route.
+  function editErrorText(result, fallback) {
+    if (!result.status) return DELETE_NETWORK_TEXT;
+    var err = (result.body && typeof result.body === 'object' && result.body.error) || {};
+    var message = nonEmpty(err.message) ? err.message : fallback + ' (HTTP ' + result.status + ').';
+    return nonEmpty(err.suggestion) ? message + ' ' + err.suggestion : message;
+  }
+
+  // True when result is a 200 of GET /api/item.
+  function hasItem(result) {
+    var body = result.body;
+    return result.status === 200 && !!body && nonEmpty(body.version) && typeof body.body === 'string';
+  }
+
+  // The fields of an edit that a read item gives. The priority of an item that
+  // is not a deferred item is null.
+  function readFields(item) {
+    var fields = item.fields || {};
+    var body = fieldText(item.body);
+    var priority = fields.kind === 'deferred' ? textOf(fields.priority) : null;
+    return { version: item.version, body: body, savedBody: body, priority: priority, savedPriority: priority };
+  }
+
+  function editRead(edit, event) {
+    var waits = edit.status === 'loading' || edit.status === 'failed';
+    // A late answer never touches a text that the user changed.
+    if (!waits && edit.status !== 'clean' && edit.status !== 'stale') return edit;
+    if (event.status === 404) return Object.assign({}, edit, { status: 'gone', message: EDIT_TEXT.gone });
+    if (!hasItem(event)) {
+      if (!waits) return edit;
+      var text = event.status === 200 ? EDIT_TEXT.badAnswer : editErrorText(event, 'The item cannot be loaded');
+      return Object.assign({}, edit, { status: 'failed', message: text });
+    }
+    if (waits) return Object.assign({}, edit, readFields(event.body), { status: 'clean', message: '' });
+    // The field already shows a text, and a new snapshot must not change it.
+    if (event.body.version !== edit.version) return Object.assign({}, edit, { status: 'stale', message: EDIT_TEXT.stale });
+    return edit.status === 'stale' ? Object.assign({}, edit, { status: 'clean', message: '' }) : edit;
+  }
+
+  function editSaved(edit, event) {
+    var body = event.body;
+    if (event.status === 200 && body && nonEmpty(body.version) && typeof body.body === 'string') {
+      var stored = fieldText(body.body);
+      return Object.assign({}, edit, {
+        status: 'clean',
+        version: body.version,
+        body: stored,
+        savedBody: stored,
+        savedPriority: edit.priority,
+        theirs: '',
+        message: nonEmpty(body.message) ? body.message : EDIT_TEXT.saved,
+      });
+    }
+    var read = event.read || {};
+    if (event.status === 404 || (event.status === 409 && read.status === 404)) {
+      return Object.assign({}, edit, { status: 'gone', theirs: edit.body, message: EDIT_TEXT.gone });
+    }
+    if (event.status === 409 && hasItem(read)) {
+      var message = EDIT_TEXT.conflict;
+      if (edit.priority !== edit.savedPriority) message += ' You set the priority ' + edit.priority + '.';
+      return Object.assign({}, edit, readFields(read.body), { status: 'conflict', theirs: edit.body, message: message });
+    }
+    var text = event.status === 200 ? EDIT_TEXT.badAnswer : editErrorText(event, 'The save failed');
+    return Object.assign({}, edit, { status: 'dirty', message: text });
+  }
+
+  /**
+   * The next state of the item editor. The page never saves on its own: only
+   * the event 'save' starts a save.
+   *   open    {repo, id}              the user opened the item: loading
+   *   read    {status, body}          the answer of GET /api/item
+   *   input   {body?, priority?}      the user typed, or changed the priority
+   *   save    {}                      the user clicked Save
+   *   saved   {status, body, read?}   the answer of POST /api/item-save. After
+   *                                   a 409, read is the answer of a new GET /api/item
+   *   cancel  {}                      the user clicked Cancel
+   *   warn    {}                      a close that editCloseAllowed refused
+   * Status: 'loading' | 'failed' (the read failed) | 'clean' | 'stale' (a later
+   * read found another version; the field keeps its text) | 'dirty' | 'saving' |
+   * 'conflict' | 'gone'. An event that has no meaning in the status returns
+   * edit itself.
+   * @param {object|null} edit null while the viewer is closed
+   * @param {{type: string}} event
+   * @returns {{repo: string, id: string, version: string, body: string, priority: (string|null),
+   *   savedBody: string, savedPriority: (string|null), status: string, theirs: string, message: string}|null}
+   *   priority is null for an item with no priority menu. theirs is the text of
+   *   the user that a refused save did not store, '' when there is none.
+   */
+  function editNext(edit, event) {
+    if (event.type === 'open') {
+      return {
+        repo: event.repo, id: event.id, version: '', body: '', priority: null, savedBody: '', savedPriority: null,
+        status: 'loading', theirs: '', message: EDIT_TEXT.loading,
+      };
+    }
+    if (!edit) return edit;
+    switch (event.type) {
+      case 'read':
+        return editRead(edit, event);
+      case 'input':
+        if (['clean', 'stale', 'dirty', 'conflict'].indexOf(edit.status) === -1) return edit;
+        return Object.assign({}, edit, {
+          body: event.body === undefined ? edit.body : fieldText(event.body),
+          priority: event.priority === undefined || edit.priority === null ? edit.priority : event.priority,
+          status: 'dirty',
+          message: '',
+        });
+      case 'save':
+        return editCanSave(edit) ? Object.assign({}, edit, { status: 'saving', message: EDIT_TEXT.saving }) : edit;
+      case 'saved':
+        return edit.status === 'saving' ? editSaved(edit, event) : edit;
+      case 'cancel':
+        if (edit.status !== 'dirty') return edit;
+        return Object.assign({}, edit, { body: edit.savedBody, priority: edit.savedPriority, status: 'clean', message: '' });
+      case 'warn':
+        return Object.assign({}, edit, { message: EDIT_TEXT.close });
+      default:
+        return edit;
+    }
+  }
+
+  /**
+   * @param {object|null} edit
+   * @returns {boolean} true when Save and Cancel are active
+   */
+  function editCanSave(edit) {
+    return !!edit && edit.status === 'dirty';
+  }
+
+  /**
+   * True when the viewer holds a text of the user that no file has: an edit
+   * that is not saved, a save on its way, or the text of a refused save.
+   * A new snapshot leaves such a viewer as it is.
+   * @param {object|null} edit
+   * @returns {boolean}
+   */
+  function editHolds(edit) {
+    return !!edit && (['dirty', 'saving', 'conflict'].indexOf(edit.status) !== -1 || edit.theirs !== '');
+  }
+
+  /**
+   * @param {object|null} edit
+   * @param {boolean} warned true after the page showed the warning
+   * @returns {boolean} false when the page must warn before it leaves the item
+   */
+  function editCloseAllowed(edit, warned) {
+    return warned === true || !editHolds(edit);
+  }
+
+  /**
+   * The request that saves an edit. Use it as `fetch(req.url, req)`. It holds
+   * the priority only when the user changed it: an absent value keeps the
+   * stored one, and the server refuses a value for a learning.
+   * @param {string} token the server's X-Sdlc-Token for this start
+   * @param {object} edit
+   * @returns {{method: string, url: string, headers: object, body: string}|null}
+   *   null when token is '' or edit has no repo, id, or version
+   */
+  function itemSaveRequest(token, edit) {
+    if (!token || !edit || !edit.repo || !edit.id || !edit.version) return null;
+    var payload = { repo: edit.repo, id: edit.id, version: edit.version, body: edit.body };
+    if (edit.priority !== null && edit.priority !== edit.savedPriority) payload.priority = edit.priority;
+    return guardedPost(token, '/api/item-save', payload);
   }
 
   // --- Status menu and History delete ---------------------------------------
@@ -1571,13 +1864,14 @@
    * fields its key needs; other fields are ignored.
    *   deferred: 'deferred:<item.id>'
    *   issue:    'issue:<where.pipeline>:<where.index>'
-   *   learning: 'learning:<item.date>:<item.heading>'
+   *   learning: 'learning:<item.id>'. An edit can change the heading, so it is not in the key
+   *   repeat:   'repeat:<item.id>', a later item of the group of a deferred item or a learning
    *   finding:  'finding:<where.pipeline>:<where.dimension>:<where.index>'
    *   queue-row: 'queue-row:<where.pipeline>:<where.index>'
-   * A key is built, never parsed: a heading or an id can hold ':'. Use
+   * A key is built, never parsed: an id can hold ':'. Use
    * detailItem to find the item of a key.
-   * @param {string} kind 'deferred' | 'issue' | 'learning' | 'finding' | 'queue-row'
-   * @param {object} [item] the snapshot item (deferred and learning)
+   * @param {string} kind 'deferred' | 'issue' | 'learning' | 'repeat' | 'finding' | 'queue-row'
+   * @param {object} [item] the snapshot item (deferred and learning), or {id} (repeat)
    * @param {{pipeline?: string, dimension?: string, index?: number}} [where]
    *   pipeline id, review dimension name, and row index in its list
    *   (issue, finding and queue-row). A standalone review step is one dimension, so
@@ -1590,11 +1884,11 @@
     var hasIndex = at.index !== undefined && at.index !== null && at.index !== '';
     switch (kind) {
       case 'deferred':
-        return it.id ? 'deferred:' + it.id : '';
+      case 'learning':
+      case 'repeat':
+        return it.id ? kind + ':' + it.id : '';
       case 'issue':
         return at.pipeline && hasIndex ? 'issue:' + at.pipeline + ':' + at.index : '';
-      case 'learning':
-        return it.date && it.heading ? 'learning:' + it.date + ':' + it.heading : '';
       case 'finding':
         return at.pipeline && at.dimension && hasIndex
           ? 'finding:' + at.pipeline + ':' + at.dimension + ':' + at.index
@@ -1626,20 +1920,62 @@
     return head || tail || fallback;
   }
 
+  // The other items of the group of row, as links of the viewer. openId is the
+  // id of the open item. The list of a repeat starts with the root item.
+  function groupLinks(kind, row, openId) {
+    var links = (row.repeatIds || []).map(function (id) {
+      return { id: id, key: detailKey('repeat', { id: id }), root: false, current: id === openId };
+    });
+    if (openId !== row.id) links.unshift({ id: row.id, key: detailKey(kind, row), root: true, current: false });
+    return links;
+  }
+
+  // A repeat of the group of row. The snapshot holds only its id: the page
+  // fills the text and the other fields from /api/item.
+  function repeatItem(root, kind, row, id) {
+    return {
+      kind: kind,
+      id: id,
+      repo: root,
+      title: 'Repeat ' + id,
+      text: '',
+      meta: repeatMeta(row.id, {}),
+      repeatOf: row.id,
+      links: groupLinks(kind, row, id),
+    };
+  }
+
+  /**
+   * The metadata of a repeat in the detail viewer.
+   * @param {string} rootId the id of the root item
+   * @param {object} fields the fields of GET /api/item, {} before the read
+   * @returns {Array<Array<string>>} [label, value] pairs without the empty values
+   */
+  function repeatMeta(rootId, fields) {
+    return metaRows([['Repeat of', rootId]].concat(itemMeta(fields)));
+  }
+
+  // The [label, value] pairs of the read-only fields of an item.
+  function itemMeta(d) {
+    return [
+      ['Created', d.created],
+      ['Source', d.source],
+      ['Severity', d.severity],
+      ['File', d.file],
+      ['Line', d.line > 0 ? d.line : ''],
+      ['Reason', d.reason],
+    ];
+  }
+
   function deferredItem(root, d) {
     return {
       kind: 'deferred',
+      id: d.id,
       repo: root,
       title: d.priority ? d.id + ' (' + d.priority + ')' : d.id,
       text: textOf(d.description),
-      meta: metaRows([
-        ['Created', d.created],
-        ['Source', d.source],
-        ['Severity', d.severity],
-        ['File', d.file],
-        ['Line', d.line > 0 ? d.line : ''],
-        ['Reason', d.reason],
-      ]),
+      meta: metaRows(itemMeta(d)),
+      links: groupLinks('deferred', d, d.id),
     };
   }
 
@@ -1659,14 +1995,16 @@
     };
   }
 
-  // The text of a learning is empty: the page fills it from /api/learning.
+  // The text of a learning is empty: the page fills it from /api/item.
   function learningItem(root, learning) {
     return {
       kind: 'learning',
+      id: learning.id,
       repo: root,
       title: learning.heading,
       text: '',
       meta: metaRows([['Date', learning.date]]),
+      links: groupLinks('learning', learning, learning.id),
     };
   }
 
@@ -1743,15 +2081,23 @@
     return null;
   }
 
+  // The item of rows, or the repeat of one of its groups, whose key is key.
+  function findInItems(root, kind, rows, build, key) {
+    for (var i = 0; i < rows.length; i++) {
+      if (!rows[i]) continue;
+      if (detailKey(kind, rows[i]) === key) return build(root, rows[i]);
+      var repeatIds = rows[i].repeatIds || [];
+      for (var r = 0; r < repeatIds.length; r++) {
+        if (detailKey('repeat', { id: repeatIds[r] }) === key) return repeatItem(root, kind, rows[i], repeatIds[r]);
+      }
+    }
+    return null;
+  }
+
   function findInRepo(repo, key) {
-    var deferred = repo.deferred || [];
-    for (var i = 0; i < deferred.length; i++) {
-      if (deferred[i] && detailKey('deferred', deferred[i]) === key) return deferredItem(repo.root, deferred[i]);
-    }
-    var learnings = repo.learnings || [];
-    for (var j = 0; j < learnings.length; j++) {
-      if (learnings[j] && detailKey('learning', learnings[j]) === key) return learningItem(repo.root, learnings[j]);
-    }
+    var item = findInItems(repo.root, 'deferred', repo.deferred || [], deferredItem, key) ||
+      findInItems(repo.root, 'learning', repo.learnings || [], learningItem, key);
+    if (item) return item;
     var pipelines = repo.pipelines || [];
     for (var k = 0; k < pipelines.length; k++) {
       var hit = pipelines[k] ? findInPipeline(repo.root, pipelines[k], key) : null;
@@ -1766,16 +2112,20 @@
    * never parsed. The first match in snapshot order wins.
    * @param {{repos?: Array}} snapshot
    * @param {string} key a detailKey value
-   * @returns {{kind: string, repo: string, title: string, text: string, meta: Array<Array<string>>}|null}
+   * @param {string} [root] search only the repo with this root. Two clones of
+   *   one repo hold items with the same id.
+   * @returns {{kind: string, repo: string, title: string, text: string, meta: Array<Array<string>>,
+   *   id?: string, repeatOf?: string, links?: Array<{id: string, key: string, root: boolean, current: boolean}>}|null}
    *   repo is the root of the repo that holds the item. meta is a list of
-   *   [label, value] pairs without the empty values. null when the key is
-   *   empty or the item is gone.
+   *   [label, value] pairs without the empty values. A deferred item, a
+   *   learning and a repeat have an id and links, the other items of the
+   *   group. null when the key is empty or the item is gone.
    */
-  function detailItem(snapshot, key) {
+  function detailItem(snapshot, key, root) {
     if (!key) return null;
     var repos = (snapshot && snapshot.repos) || [];
     for (var i = 0; i < repos.length; i++) {
-      var hit = repos[i] ? findInRepo(repos[i], key) : null;
+      var hit = repos[i] && (!root || repos[i].root === root) ? findInRepo(repos[i], key) : null;
       if (hit) return hit;
     }
     return null;
@@ -1848,10 +2198,20 @@
   /**
    * The filter and sort state of a new page. A data refresh keeps the state;
    * a page load starts from here again.
-   * @returns {{historyOutcome: string, historySort: null, preplanStatus: string, preplanSort: null, deferredPriority: string}}
+   * @returns {{historyOutcome: string, historySort: null, preplanStatus: string, preplanSort: null, deferredPriority: string, deferredSeverity: string,
+   *   itemPicked: Object<string, boolean>}} itemPicked is the selection of the
+   *   Activity tab: itemPickKey -> true
    */
   function defaultUi() {
-    return { historyOutcome: 'all', historySort: null, preplanStatus: 'all', preplanSort: null, deferredPriority: 'all' };
+    return {
+      historyOutcome: 'all',
+      historySort: null,
+      preplanStatus: 'all',
+      preplanSort: null,
+      deferredPriority: 'all',
+      deferredSeverity: 'all',
+      itemPicked: {},
+    };
   }
 
   /**
@@ -2236,6 +2596,72 @@
     return counts;
   }
 
+  // The chips of the severity filter of the deferred list, in order.
+  var SEVERITY_CHIPS = ['all', 'high', 'medium', 'low', 'info', 'none'];
+
+  /**
+   * The severity chip that an item counts under. `critical` has no chip of its
+   * own and counts under `high`.
+   * @param {string} [severity]
+   * @returns {string} an entry of SEVERITY_CHIPS that is not 'all'; 'none' for '' or an unknown severity
+   */
+  function severityChipOf(severity) {
+    if (severity === 'critical') return 'high';
+    return severity !== 'all' && SEVERITY_CHIPS.indexOf(severity) !== -1 ? severity : 'none';
+  }
+
+  /**
+   * The deferred items that match both filters.
+   * @param {Array<{priority?: string, severity?: string}>} rows
+   * @param {string} priority a priority, or 'all'
+   * @param {string} severity an entry of SEVERITY_CHIPS
+   * @returns {Array}
+   */
+  function filterDeferred(rows, priority, severity) {
+    return (rows || []).filter(function (item) {
+      return (priority === 'all' || item.priority === priority) &&
+        (severity === 'all' || severityChipOf(item.severity) === severity);
+    });
+  }
+
+  /**
+   * The count of each severity chip of the Open deferred list.
+   * @param {Array<{severity?: string}>} deferred
+   * @returns {{all: number, high: number, medium: number, low: number, info: number, none: number}}
+   */
+  function severityCounts(deferred) {
+    var counts = {};
+    SEVERITY_CHIPS.forEach(function (name) {
+      counts[name] = filterDeferred(deferred, 'all', name).length;
+    });
+    return counts;
+  }
+
+  /**
+   * The rows that the two item boxes of the Activity tab show: the items of
+   * the repos in scope, and for `deferred` only those that match both filters.
+   * The page draws these rows, and a selection can hold only these rows.
+   * @param {Array} repos
+   * @param {Set<string>} scope
+   * @param {{deferredPriority: string, deferredSeverity: string}} ui
+   * @returns {{deferred: Array<{repo: object, item: object, key: string}>,
+   *   learnings: Array<{repo: object, item: object, key: string}>}} key is the itemPickKey
+   */
+  function activityRows(repos, scope, ui) {
+    var rows = { deferred: [], learnings: [] };
+    (repos || []).forEach(function (repo) {
+      if (!inScope(scope, repo.root)) return;
+      function add(box, items) {
+        items.forEach(function (item) {
+          rows[box].push({ repo: repo, item: item, key: itemPickKey(repo.root, item.id) });
+        });
+      }
+      add('deferred', filterDeferred(repo.deferred, ui.deferredPriority || 'all', ui.deferredSeverity || 'all'));
+      add('learnings', repo.learnings || []);
+    });
+    return rows;
+  }
+
   var view = {
     TAB_KEY: TAB_KEY,
     REPO_FILTER_KEY: REPO_FILTER_KEY,
@@ -2256,7 +2682,7 @@
     stopResult: stopResult,
     archiveRequest: archiveRequest,
     clearRequest: clearRequest,
-    learningUrl: learningUrl,
+    itemUrl: itemUrl,
     runDetailUrl: runDetailUrl,
     sessionDetailUrl: sessionDetailUrl,
     withRunDetail: withRunDetail,
@@ -2274,6 +2700,18 @@
     deleteKeyFromDataset: deleteKeyFromDataset,
     deletePrompt: deletePrompt,
     deleteResultText: deleteResultText,
+    DELETE_BATCH_MAX: DELETE_BATCH_MAX,
+    itemPickKey: itemPickKey,
+    prunePicked: prunePicked,
+    setPicked: setPicked,
+    deleteItemsQuestion: deleteItemsQuestion,
+    deleteBatches: deleteBatches,
+    deleteItemsRun: deleteItemsRun,
+    editNext: editNext,
+    editCanSave: editCanSave,
+    editHolds: editHolds,
+    editCloseAllowed: editCloseAllowed,
+    itemSaveRequest: itemSaveRequest,
     preplanStatusRequest: preplanStatusRequest,
     historyDeleteRequest: historyDeleteRequest,
     waitDismissRequest: waitDismissRequest,
@@ -2283,6 +2721,7 @@
     clearResultText: clearResultText,
     detailKey: detailKey,
     detailItem: detailItem,
+    repeatMeta: repeatMeta,
     worktreeLabel: worktreeLabel,
     hasSection: hasSection,
     sectionKind: sectionKind,
@@ -2346,7 +2785,13 @@
     preplanSummaryItems: preplanSummaryItems,
     preplanSummaryLine: preplanSummaryLine,
     PREPLAN_UNREAD_LABELS: PREPLAN_UNREAD_LABELS,
+    DEFERRED_PRIORITIES: DEFERRED_PRIORITIES,
     priorityCounts: priorityCounts,
+    SEVERITY_CHIPS: SEVERITY_CHIPS,
+    severityChipOf: severityChipOf,
+    severityCounts: severityCounts,
+    filterDeferred: filterDeferred,
+    activityRows: activityRows,
     guardedPost: guardedPost,
   };
 

@@ -155,3 +155,58 @@ func TestPRApprovedDraftBlock(t *testing.T) {
 		t.Error("DO NOT list does not forbid a change to an approved draft")
 	}
 }
+
+// learningCaptureSection returns the text of the skill from "## Learning
+// Capture" to the next "## " heading.
+func learningCaptureSection(t *testing.T, content string) string {
+	t.Helper()
+	_, after, ok := strings.Cut(content, "\n## Learning Capture\n")
+	if !ok {
+		t.Fatal("SKILL.md has no ## Learning Capture section")
+	}
+	body, _, _ := strings.Cut(after, "\n## ")
+	return body
+}
+
+func TestLearningCapture_PRJiraSetup(t *testing.T) {
+	const sharedSentence = "The next commit in this worktree includes the entry."
+	cases := []struct {
+		name    string
+		file    string
+		present []string
+		absent  []string
+	}{
+		{"pr", "skills/pr/SKILL.md", []string{"Lesson: <text>", "Write no log entry"}, []string{"learnings_log"}},
+		{"jira", "skills/jira/SKILL.md", []string{"learnings_log", sharedSentence}, []string{"learnings/" + "log.md"}},
+		{"setup", "skills/setup/SKILL.md", []string{"learnings_log", sharedSentence}, nil},
+	}
+	root := shipSkillsRepoRoot(t)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			section := learningCaptureSection(t, shipSkillsReadFile(t, root, tc.file))
+			for _, want := range tc.present {
+				if !strings.Contains(section, want) {
+					t.Errorf("%s ## Learning Capture does not contain %q", tc.file, want)
+				}
+			}
+			for _, bad := range tc.absent {
+				if strings.Contains(section, bad) {
+					t.Errorf("%s ## Learning Capture contains %q", tc.file, bad)
+				}
+			}
+		})
+	}
+
+	t.Run("pr file has no learnings_log", func(t *testing.T) {
+		if strings.Contains(shipSkillsReadFile(t, root, "skills/pr/SKILL.md"), "learnings_log") {
+			t.Error("skills/pr/SKILL.md contains learnings_log")
+		}
+	})
+
+	t.Run("setup tells the user to commit the ignore file", func(t *testing.T) {
+		content := shipSkillsReadFile(t, root, "skills/setup/SKILL.md")
+		if !strings.Contains(content, "Tell the user to commit `.sdlc-v2/.gitignore`: this step shares the items") {
+			t.Error("setup does not tell the user to commit .sdlc-v2/.gitignore")
+		}
+	})
+}

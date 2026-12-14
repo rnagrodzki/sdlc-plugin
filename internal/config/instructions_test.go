@@ -475,8 +475,9 @@ func TestInstructionKeysMatchSchema(t *testing.T) {
 }
 
 // TestInstructionKeysCoverCanonicalSteps proves that InstructionKeys minus
-// received-review, commit-fixes and ship equals shipmeta.CanonicalSteps, in
-// order.
+// received-review, commit-fixes and ship equals shipmeta.CanonicalSteps, as
+// sorted sets. The order is pinned by TestInstructionKeysMatchSchema and
+// TestInstructionKeys_LogStepBeforePR.
 func TestInstructionKeysCoverCanonicalSteps(t *testing.T) {
 	extra := []string{"received-review", "commit-fixes", "ship"}
 	var steps []string
@@ -485,13 +486,22 @@ func TestInstructionKeysCoverCanonicalSteps(t *testing.T) {
 			steps = append(steps, k)
 		}
 	}
-	if !slices.Equal(steps, shipmeta.CanonicalSteps) {
+	if !slices.Equal(slices.Sorted(slices.Values(steps)), slices.Sorted(slices.Values(shipmeta.CanonicalSteps))) {
 		t.Errorf("InstructionKeys minus %v = %v, want shipmeta.CanonicalSteps %v", extra, steps, shipmeta.CanonicalSteps)
 	}
 	for _, k := range StandaloneInstructionKeys {
 		if !slices.Contains(InstructionKeys, k) {
 			t.Errorf("StandaloneInstructionKeys has %q, which is not in InstructionKeys", k)
 		}
+	}
+}
+
+// TestInstructionKeys_LogStepBeforePR proves that learnings-commit comes
+// directly before pr, so ship_prepare lists the instructions in step order.
+func TestInstructionKeys_LogStepBeforePR(t *testing.T) {
+	i := slices.Index(InstructionKeys, "learnings-commit")
+	if i < 0 || i+1 >= len(InstructionKeys) || InstructionKeys[i+1] != "pr" {
+		t.Errorf("InstructionKeys = %v, want learnings-commit directly before pr", InstructionKeys)
 	}
 }
 

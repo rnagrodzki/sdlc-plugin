@@ -22,7 +22,7 @@ var stepEffects = map[string]string{
 	"pr":                  "Pushes the branch and opens or updates the pull request.",
 	"verify-pipeline":     "Waits for the CI checks of the PR. On a failure, it commits a simple fix or proposes a fix. You push the fix yourself.",
 	"await-remote-review": "Waits for the automated reviewers. It handles their comments and commits the fixes.",
-	"learnings-commit":    "Adds what the run learned to the learnings log. It makes no git commit.",
+	"learnings-commit":    "Writes what the run learned as an item file and commits it before the pull request.",
 }
 
 // fieldEffects maps "<section id>/<field name>" to option -> effect text.

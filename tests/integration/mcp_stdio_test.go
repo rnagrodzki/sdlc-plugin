@@ -15,6 +15,7 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
 	"os/exec"
 	"path/filepath"
 	"sort"
@@ -83,6 +84,33 @@ func TestMCPStdio_StartupAndToolSurface(t *testing.T) {
 			t.Fatalf("tool surface mismatch at index %d: got %q, want %q\ngot:  %v\nwant: %v", i, got[i], want[i], got, want)
 		}
 	}
+}
+
+// TestMCPStdio_CommitApplySchemaHasItemInputs pins that the built server lists
+// commit_apply with the item commit inputs in its input schema.
+func TestMCPStdio_CommitApplySchemaHasItemInputs(t *testing.T) {
+	c := connectStdioClient(t, t.TempDir())
+
+	resp, err := c.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	for _, tl := range resp.Tools {
+		if tl.Name != "commit_apply" {
+			continue
+		}
+		schema, err := json.Marshal(tl.InputSchema)
+		if err != nil {
+			t.Fatalf("marshal commit_apply input schema: %v", err)
+		}
+		for _, field := range []string{"itemsOnly", "itemsMessage"} {
+			if !strings.Contains(string(schema), `"`+field+`"`) {
+				t.Errorf("commit_apply input schema has no %q:\n%s", field, schema)
+			}
+		}
+		return
+	}
+	t.Fatal("commit_apply is not in the tool list")
 }
 
 // TestMCPStdio_CallToolRoundTrip exercises one representative tool call

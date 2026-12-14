@@ -38,8 +38,7 @@ const (
 // pipeline and is never user-configurable — see ReservedSteps.
 var CanonicalSteps = []string{
 	"execute", "commit", "review", StepVerifyOpenspec, StepArchiveOpenspec,
-	"harden", "pr", "verify-pipeline", "await-remote-review",
-	"learnings-commit",
+	"harden", "learnings-commit", "pr", "verify-pipeline", "await-remote-review",
 }
 
 // ReservedSteps lists step names that must never appear in ship.steps or
@@ -174,7 +173,7 @@ type shipBuiltInDefaultsT struct {
 // default and the runtime fallback, kept from the JS config-migrations this
 // table was ported from.
 var ShipBuiltInDefaults = shipBuiltInDefaultsT{
-	Steps:                       []string{"execute", "commit", "review", StepArchiveOpenspec, "pr", "learnings-commit"},
+	Steps:                       []string{"execute", "commit", "review", StepArchiveOpenspec, "learnings-commit", "pr"},
 	Bump:                        "patch",
 	Draft:                       false,
 	Auto:                        false,

@@ -4,12 +4,10 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
 
-	"github.com/rnagrodzki/sdlc-plugin/internal/history"
 	"github.com/rnagrodzki/sdlc-plugin/internal/mcpserver"
 	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
 )
@@ -42,42 +40,6 @@ func dashDelHistoryDir(t *testing.T, root string) string {
 		t.Fatal(err)
 	}
 	return dir
-}
-
-// dashDelDeferredFile writes deferred.json with the given content and
-// returns its path.
-func dashDelDeferredFile(t *testing.T, root string, content []byte) string {
-	t.Helper()
-	path := filepath.Join(dashDelHistoryDir(t, root), "deferred.json")
-	if err := os.WriteFile(path, content, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
-
-// dashDelItems writes the issues to deferred.json through the history
-// writer, so the bytes are the writer output. It returns the file path.
-func dashDelItems(t *testing.T, root string, items ...history.DeferredIssue) string {
-	t.Helper()
-	w := history.NewFileWriter(paths.HistoryDir(root))
-	for _, it := range items {
-		if err := w.AddDeferred(it); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return w.DeferredPath()
-}
-
-// dashDelItem returns a deferred issue with the given id and description.
-func dashDelItem(id, desc, status string) history.DeferredIssue {
-	return history.DeferredIssue{
-		ID:          id,
-		Created:     "2026-10-10T08:00:00Z",
-		Source:      "review",
-		Priority:    "high",
-		Description: desc,
-		Status:      status,
-	}
 }
 
 // dashDelReadFile returns the bytes of path.
@@ -347,278 +309,36 @@ func TestDashboardDeletePreplan_DanglingSymlinkIsRemoved(t *testing.T) {
 	}
 }
 
-func TestDashboardDeleteDeferred_RemovesFirstMatchKeepsOrder(t *testing.T) {
-	root := t.TempDir()
-	path := dashDelItems(t, root,
-		dashDelItem("a", "first a", history.StatusOpen),
-		dashDelItem("b", "only b", history.StatusOpen),
-		dashDelItem("a", "second a", history.StatusResolved),
-		dashDelItem("c", "only c", history.StatusOpen),
-	)
+// TestDashboardReadCapped_LimitIs8MiB pins the read limit of the preplan delete
+// and the file readers that share it: a file of exactly 8 MiB is read, a file of
+// one more byte is a DataError and keeps its bytes.
+func TestDashboardReadCapped_LimitIs8MiB(t *testing.T) {
+	if dashboardDeleteReadMax != 8<<20 {
+		t.Fatalf("dashboardDeleteReadMax = %d, want %d", dashboardDeleteReadMax, 8<<20)
+	}
+	dir := t.TempDir()
 
-	out, err := DashboardDeleteDeferred(root, "a")
-	if err != nil {
-		t.Fatalf("DashboardDeleteDeferred: %v", err)
-	}
-	if !out.Deleted || out.AlreadyGone || out.Message == "" {
-		t.Errorf("out = %+v, want Deleted with a message", out)
-	}
-
-	// The wanted bytes come from the history writer, so a drift in the format shows here.
-	wantRoot := t.TempDir()
-	want := dashDelReadFile(t, dashDelItems(t, wantRoot,
-		dashDelItem("b", "only b", history.StatusOpen),
-		dashDelItem("a", "second a", history.StatusResolved),
-		dashDelItem("c", "only c", history.StatusOpen),
-	))
-	if got := dashDelReadFile(t, path); !bytes.Equal(got, want) {
-		t.Errorf("deferred.json = %q, want %q", got, want)
-	}
-}
-
-func TestDashboardDeleteDeferred_DeletesAnyStatus(t *testing.T) {
-	for _, status := range []string{history.StatusOpen, history.StatusResolved} {
-		t.Run(status, func(t *testing.T) {
-			root := t.TempDir()
-			path := dashDelItems(t, root,
-				dashDelItem("x", "target", status),
-				dashDelItem("y", "other", history.StatusOpen),
-			)
-			out, err := DashboardDeleteDeferred(root, "x")
-			if err != nil || !out.Deleted {
-				t.Fatalf("out = %+v, err = %v, want Deleted", out, err)
-			}
-			items, err := history.NewFileWriter(paths.HistoryDir(root)).ListDeferred()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(items) != 1 || items[0].ID != "y" {
-				t.Errorf("items after delete = %+v, want only y", items)
-			}
-			if _, err := os.Stat(path); err != nil {
-				t.Errorf("deferred.json is gone: %v", err)
-			}
-		})
-	}
-}
-
-func TestDashboardDeleteDeferred_LastItemWritesEmptyArray(t *testing.T) {
-	root := t.TempDir()
-	path := dashDelItems(t, root, dashDelItem("only", "the last", history.StatusOpen))
-
-	out, err := DashboardDeleteDeferred(root, "only")
-	if err != nil || !out.Deleted {
-		t.Fatalf("out = %+v, err = %v, want Deleted", out, err)
-	}
-	if got := dashDelReadFile(t, path); string(got) != "[]\n" {
-		t.Errorf("deferred.json = %q, want %q", got, "[]\n")
-	}
-}
-
-func TestDashboardDeleteDeferred_UnknownIDIsAlreadyGone(t *testing.T) {
-	root := t.TempDir()
-	path := dashDelItems(t, root, dashDelItem("a", "item a", history.StatusOpen))
-	before := dashDelReadFile(t, path)
-
-	out, err := DashboardDeleteDeferred(root, "nope")
-	if err != nil {
-		t.Fatalf("DashboardDeleteDeferred: %v", err)
-	}
-	if !out.AlreadyGone || out.Deleted {
-		t.Errorf("out = %+v, want AlreadyGone", out)
-	}
-	if want := "No deferred item has the id nope. Another session may have deleted it."; out.Message != want {
-		t.Errorf("message = %q, want %q", out.Message, want)
-	}
-	if got := dashDelReadFile(t, path); !bytes.Equal(got, before) {
-		t.Errorf("deferred.json changed: %q", got)
-	}
-}
-
-func TestDashboardDeleteDeferred_AbsentFileIsAlreadyGone(t *testing.T) {
-	root := t.TempDir()
-
-	out, err := DashboardDeleteDeferred(root, "a")
-	if err != nil {
-		t.Fatalf("DashboardDeleteDeferred: %v", err)
-	}
-	if !out.AlreadyGone || out.Deleted {
-		t.Errorf("out = %+v, want AlreadyGone", out)
-	}
-	if _, err := os.Stat(history.NewFileWriter(paths.HistoryDir(root)).DeferredPath()); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("deferred.json was created, Stat err = %v", err)
-	}
-}
-
-func TestDashboardDeleteDeferred_EmptyFileIsAlreadyGone(t *testing.T) {
-	for name, content := range map[string]string{"zero bytes": "", "white space": " \n\t\n"} {
-		t.Run(name, func(t *testing.T) {
-			root := t.TempDir()
-			path := dashDelDeferredFile(t, root, []byte(content))
-
-			out, err := DashboardDeleteDeferred(root, "a")
-			if err != nil {
-				t.Fatalf("DashboardDeleteDeferred: %v", err)
-			}
-			if !out.AlreadyGone || out.Deleted {
-				t.Errorf("out = %+v, want AlreadyGone", out)
-			}
-			if got := dashDelReadFile(t, path); string(got) != content {
-				t.Errorf("deferred.json changed: %q", got)
-			}
-		})
-	}
-}
-
-func TestDashboardDeleteDeferred_EmptyIDRefused(t *testing.T) {
-	root := t.TempDir()
-	path := dashDelItems(t, root, dashDelItem("a", "item a", history.StatusOpen))
-	before := dashDelReadFile(t, path)
-
-	out, err := DashboardDeleteDeferred(root, "")
-	dashDelWantErr(t, err, "domain", "Reload the page and try again.")
-	if err.Error() != "The id field is required" {
-		t.Errorf("message = %q", err.Error())
-	}
-	if out != (DashboardDeleteOut{}) {
-		t.Errorf("out = %+v, want zero value", out)
-	}
-	if got := dashDelReadFile(t, path); !bytes.Equal(got, before) {
-		t.Errorf("deferred.json changed: %q", got)
-	}
-}
-
-func TestDashboardDeleteDeferred_StatFailureIsInfra(t *testing.T) {
-	root := t.TempDir()
-	// The history folder is a plain file, so Stat of deferred.json gives ENOTDIR.
-	if err := os.MkdirAll(filepath.Join(root, paths.DataDir), 0o755); err != nil {
+	exact := filepath.Join(dir, "exact.md")
+	if err := os.WriteFile(exact, bytes.Repeat([]byte("a"), dashboardDeleteReadMax), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(paths.HistoryDir(root), []byte("x"), 0o644); err != nil {
+	data, missing, err := dashboardReadCapped(exact, "the topic file", "large", "read")
+	if err != nil || missing || len(data) != dashboardDeleteReadMax {
+		t.Fatalf("exact file: len=%d missing=%v err=%v", len(data), missing, err)
+	}
+
+	over := filepath.Join(dir, "over.md")
+	big := bytes.Repeat([]byte("a"), dashboardDeleteReadMax+1)
+	if err := os.WriteFile(over, big, 0o644); err != nil {
 		t.Fatal(err)
 	}
-
-	out, err := DashboardDeleteDeferred(root, "a")
-	dashDelWantErr(t, err, "infra", "Check read permission on .sdlc-v2/history/deferred.json and retry.")
-	if out != (DashboardDeleteOut{}) {
-		t.Errorf("out = %+v, want zero value", out)
-	}
-}
-
-func TestDashboardDeleteDeferred_ReadFailureIsInfra(t *testing.T) {
-	root := t.TempDir()
-	// deferred.json is a folder: Stat succeeds and ReadFile fails.
-	if err := os.MkdirAll(filepath.Join(dashDelHistoryDir(t, root), "deferred.json"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	out, err := DashboardDeleteDeferred(root, "a")
-	dashDelWantErr(t, err, "infra", "Check read permission on .sdlc-v2/history/deferred.json and retry.")
-	if out != (DashboardDeleteOut{}) {
-		t.Errorf("out = %+v, want zero value", out)
-	}
-}
-
-func TestDashboardDeleteDeferred_BadJSONIsDataError(t *testing.T) {
-	root := t.TempDir()
-	bad := []byte(`[{"id": "a", "status": `)
-	path := dashDelDeferredFile(t, root, bad)
-
-	out, err := DashboardDeleteDeferred(root, "a")
-	dashDelWantErr(t, err, "data", "Fix the JSON syntax in .sdlc-v2/history/deferred.json by hand, then retry.")
-	if out != (DashboardDeleteOut{}) {
-		t.Errorf("out = %+v, want zero value", out)
-	}
-	if got := dashDelReadFile(t, path); !bytes.Equal(got, bad) {
-		t.Errorf("deferred.json changed: %q", got)
-	}
-}
-
-func TestDashboardDeleteDeferred_TooLargeIsDataError(t *testing.T) {
-	root := t.TempDir()
-	// Valid JSON with white space padding: without the size check the file would parse.
-	big := append([]byte("[]"), bytes.Repeat([]byte(" "), dashboardDeleteReadMax)...)
-	path := dashDelDeferredFile(t, root, big)
-
-	out, err := DashboardDeleteDeferred(root, "a")
-	dashDelWantErr(t, err, "data", "Remove resolved items from .sdlc-v2/history/deferred.json by hand until it is smaller than 8 MiB, then retry.")
-	want := fmt.Sprintf("The file deferred.json is %d bytes, more than the 8388608 bytes (8 MiB) that a dashboard delete reads", len(big))
+	_, _, err = dashboardReadCapped(over, "the topic file", "large", "read")
+	dashDelWantErr(t, err, "data", "large")
+	want := fmt.Sprintf("The topic file is %d bytes, more than the 8388608 bytes (8 MiB) that a dashboard delete reads", len(big))
 	if err.Error() != want {
 		t.Errorf("message = %q, want %q", err.Error(), want)
 	}
-	if out != (DashboardDeleteOut{}) {
-		t.Errorf("out = %+v, want zero value", out)
-	}
-	if got := dashDelReadFile(t, path); !bytes.Equal(got, big) {
-		t.Errorf("deferred.json changed, length %d, want %d", len(got), len(big))
-	}
-}
-
-func TestDashboardDeleteDeferred_SizeAtLimitIsRead(t *testing.T) {
-	root := t.TempDir()
-	// Exactly dashboardDeleteReadMax bytes is allowed.
-	exact := append([]byte("[]"), bytes.Repeat([]byte(" "), dashboardDeleteReadMax-2)...)
-	dashDelDeferredFile(t, root, exact)
-
-	out, err := DashboardDeleteDeferred(root, "a")
-	if err != nil {
-		t.Fatalf("DashboardDeleteDeferred: %v", err)
-	}
-	if !out.AlreadyGone {
-		t.Errorf("out = %+v, want AlreadyGone", out)
-	}
-}
-
-func TestDashboardDeleteDeferred_WriteFailureIsInfra(t *testing.T) {
-	root := t.TempDir()
-	path := dashDelItems(t, root,
-		dashDelItem("a", "item a", history.StatusOpen),
-		dashDelItem("b", "item b", history.StatusOpen),
-	)
-	before := dashDelReadFile(t, path)
-	injected := errors.New("injected write failure")
-	dashDelSeam(t, &dashboardDeleteWriteJSON, func(string, any) error { return injected })
-
-	out, err := DashboardDeleteDeferred(root, "a")
-	dashDelWantErr(t, err, "infra", "Check write permission on .sdlc-v2/history/ and free disk space, then retry.")
-	if !errors.Is(err, injected) {
-		t.Errorf("error does not wrap the injected failure: %v", err)
-	}
-	if out != (DashboardDeleteOut{}) {
-		t.Errorf("out = %+v, want zero value", out)
-	}
-	if got := dashDelReadFile(t, path); !bytes.Equal(got, before) {
-		t.Errorf("deferred.json changed: %q", got)
-	}
-}
-
-// TestDashboardDeleteDeferred_EmptyStoreMessage tells an empty or absent store from
-// an unknown id in the message.
-func TestDashboardDeleteDeferred_EmptyStoreMessage(t *testing.T) {
-	out, err := DashboardDeleteDeferred(t.TempDir(), "a")
-	if err != nil {
-		t.Fatalf("DashboardDeleteDeferred: %v", err)
-	}
-	if want := "The deferred store has no items. The deferred item a is already gone."; out.Message != want {
-		t.Errorf("message = %q, want %q", out.Message, want)
-	}
-}
-
-// TestDashboardDeleteDeferred_FileGoneBeforeReadIsAlreadyGone gives already gone,
-// not an InfraError, when deferred.json goes away between the size check and
-// the read.
-func TestDashboardDeleteDeferred_FileGoneBeforeReadIsAlreadyGone(t *testing.T) {
-	root := t.TempDir()
-	dashDelItems(t, root, dashDelItem("a", "item a", history.StatusOpen))
-	dashDelSeam(t, &dashboardDeleteReadFile, func(string) ([]byte, error) {
-		return nil, &fs.PathError{Op: "open", Path: "deferred.json", Err: fs.ErrNotExist}
-	})
-
-	out, err := DashboardDeleteDeferred(root, "a")
-	if err != nil {
-		t.Fatalf("DashboardDeleteDeferred: %v", err)
-	}
-	if !out.AlreadyGone || out.Deleted {
-		t.Errorf("out = %+v, want AlreadyGone", out)
+	if got := dashDelReadFile(t, over); !bytes.Equal(got, big) {
+		t.Errorf("file changed, length %d, want %d", len(got), len(big))
 	}
 }

@@ -723,7 +723,7 @@ var shipStepDescriptions = map[string]string{
 	"pr":                         "Open the pull request",
 	"verify-pipeline":            "Wait for CI/pipeline checks to pass",
 	"await-remote-review":        "Wait for remote reviewer approval",
-	"learnings-commit":           "Commit captured learnings",
+	"learnings-commit":           "Write the failure log entry of the run",
 }
 
 // shipReceivedReviewCondition is the trigger text of the seeded

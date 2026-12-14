@@ -14,6 +14,7 @@ import (
 
 	"github.com/rnagrodzki/sdlc-plugin/internal/attention"
 	"github.com/rnagrodzki/sdlc-plugin/internal/history"
+	"github.com/rnagrodzki/sdlc-plugin/internal/items"
 	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
 )
 
@@ -396,13 +397,12 @@ func dashCacheEvidenceLine(ts, branch, command, sid string) string {
 	return fmt.Sprintf(`{"ts":%q,"branch":%q,"command":%q,"sessionId":%q}`, ts, branch, command, sid)
 }
 
-// dashCacheRootKeys is the five keys that one collect of root stores.
+// dashCacheRootKeys is the four keys that one collect of root stores.
 func dashCacheRootKeys(root string) []string {
 	return []string{
-		dashboardCacheKey(root, "deferred"),
 		dashboardCacheKey(root, "evidence-times"),
 		dashboardCacheKey(root, "history"),
-		dashboardCacheKey(root, "learnings"),
+		dashboardCacheKey(root, "items"),
 		dashboardCacheKey(root, "sessions"),
 	}
 }
@@ -415,7 +415,13 @@ func TestDashboardParseCache_SnapshotKeys(t *testing.T) {
 	}
 }
 
-// dashCacheFixture is a repo root with one file for each cached key.
+// dashCacheItem returns the text of an item file with the given kind and body.
+func dashCacheItem(kind, body string) string {
+	return "---\nkind: " + kind + "\nkey: k1\ncreated: \"2026-10-07T08:00:00Z\"\npriority: high\n---\n" + body + "\n"
+}
+
+// dashCacheFixture is a repo root with one file for each cached key, and one
+// item file of each kind. The root is a git repository with no commit.
 type dashCacheFixture struct {
 	root     string
 	cli      string
@@ -425,18 +431,18 @@ type dashCacheFixture struct {
 	mtime    time.Time
 }
 
-// newDashCacheFixture writes a CLI evidence line, a runs.jsonl row, a
-// learnings entry and an open deferred item for a new repo root, and fixes
-// the modification time of each file to mtime.
+// newDashCacheFixture writes a CLI evidence line, a runs.jsonl row, a learning
+// item and a deferred item for a new repo root, and fixes the modification time
+// of each file to mtime.
 func newDashCacheFixture(t *testing.T) dashCacheFixture {
 	t.Helper()
-	root := dashRoot(t)
+	root := dashItemRoot(t)
 	f := dashCacheFixture{
 		root:     root,
 		cli:      cliEvidencePath(root),
 		runs:     history.NewFileWriter(paths.HistoryDir(root)).RunsPath(),
-		learning: learningsLogPath(root),
-		deferred: history.NewFileWriter(paths.HistoryDir(root)).DeferredPath(),
+		learning: filepath.Join(items.Dir(root), "20261007T080000Z-aaaaaa.md"),
+		deferred: filepath.Join(items.Dir(root), "20261007T080100Z-bbbbbb.md"),
 		mtime:    dashNow.Add(-time.Hour),
 	}
 	dashWriteJSONL(t, f.cli, dashCacheEvidenceLine("2026-10-07T09:50:00Z", "feat/x", "go test", "s1"))
@@ -444,8 +450,8 @@ func newDashCacheFixture(t *testing.T) dashCacheFixture {
 	if err := os.MkdirAll(filepath.Dir(f.learning), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	f.write(t, f.learning, "# Log\n\n## 2026-10-07 — plan: first lesson\n- detail\n")
-	f.write(t, f.deferred, `[{"id":"d1","created":"2026-10-01","source":"s","priority":"high","description":"first item","status":"open"}]`)
+	f.write(t, f.learning, dashCacheItem(items.KindLearning, "## 2026-10-07 — plan: first lesson"))
+	f.write(t, f.deferred, dashCacheItem(items.KindDeferred, "first item"))
 	for _, p := range []string{f.cli, f.runs} {
 		if err := os.Chtimes(p, f.mtime, f.mtime); err != nil {
 			t.Fatal(err)
@@ -480,8 +486,8 @@ func TestDashboardParseCache_SnapshotSecondCollectBuildsNothing(t *testing.T) {
 	// read the other content; a cache hit shows the first content.
 	f.writeLine(t, f.cli, dashCacheEvidenceLine("2026-10-07T09:50:00Z", "feat/x", "go test", "s9"))
 	f.writeLine(t, f.runs, `{"ts":"2026-10-07T09:00:00Z","skill":"ship","branch":"feat/y","outcome":"success","duration_ms":1000}`)
-	f.write(t, f.learning, "# Log\n\n## 2026-10-07 — plan: other lesson\n- detail\n")
-	f.write(t, f.deferred, `[{"id":"d2","created":"2026-10-01","source":"s","priority":"high","description":"other item","status":"open"}]`)
+	f.write(t, f.learning, dashCacheItem(items.KindLearning, "## 2026-10-07 — plan: other lesson"))
+	f.write(t, f.deferred, dashCacheItem(items.KindDeferred, "other item"))
 
 	second := dashCollect(t, f.root)
 	if !reflect.DeepEqual(second.Sessions, first.Sessions) {
@@ -506,7 +512,7 @@ func TestDashboardParseCache_SnapshotBuildsOnlyTheChangedKey(t *testing.T) {
 	// The other files get content of the same size and time: they stay stored.
 	f.writeLine(t, f.runs, `{"ts":"2026-10-07T09:00:00Z","skill":"ship","branch":"feat/y","outcome":"success","duration_ms":10000}`)
 	f.writeLine(t, f.cli, dashCacheEvidenceLine("2026-10-07T09:50:00Z", "feat/x", "go test", "s9"))
-	f.write(t, f.deferred, `[{"id":"d2","created":"2026-10-01","source":"s","priority":"high","description":"other item","status":"open"}]`)
+	f.write(t, f.deferred, dashCacheItem(items.KindDeferred, "other item"))
 
 	second := dashCollect(t, f.root)
 	if len(second.History) != 1 || second.History[0].Branch != "feat/y" {
@@ -574,23 +580,115 @@ func TestDashboardParseCache_SessionActiveUsesNowOfEachCall(t *testing.T) {
 	})
 }
 
-func TestDashboardParseCache_LearningsWindowUsesNowOfEachCall(t *testing.T) {
-	f := newDashCacheFixture(t) // one entry dated 2026-10-07
-
-	cases := []struct {
-		name string
-		now  time.Time
-		want int
+// TestDashboardParseCache_ItemChangesShowInNextCollect checks that a new, a
+// changed and a deleted item file change the next collect.
+func TestDashboardParseCache_ItemChangesShowInNextCollect(t *testing.T) {
+	f := newDashCacheFixture(t)
+	added := filepath.Join(filepath.Dir(f.deferred), "20261007T080200Z-cccccc.md")
+	steps := []struct {
+		name   string
+		change func()
+		want   []string // the deferred descriptions, oldest item first
 	}{
-		{"same day", dashNow, 1},
-		{"next day", dashNow.Add(24 * time.Hour), 1},
-		{"two days later", dashNow.Add(48 * time.Hour), 0},
-		{"same day again", dashNow, 1},
+		{"first collect", func() {}, []string{"first item"}},
+		{"new file", func() { f.write(t, added, dashCacheItem(items.KindDeferred, "new item")) }, []string{"first item", "new item"}},
+		{"changed size", func() { f.write(t, added, dashCacheItem(items.KindDeferred, "new longer item")) }, []string{"first item", "new longer item"}},
+		{"changed time", func() {
+			dashCacheOverwrite(t, added, dashCacheItem(items.KindDeferred, "new edited item"), f.mtime.Add(time.Second))
+		}, []string{"first item", "new edited item"}},
+		{"deleted file", func() {
+			if err := os.Remove(f.deferred); err != nil {
+				t.Fatal(err)
+			}
+		}, []string{"new edited item"}},
+		{"deleted directory", func() {
+			if err := os.RemoveAll(filepath.Dir(added)); err != nil {
+				t.Fatal(err)
+			}
+		}, []string{}},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := dashLearnings(t, f.root, tc.now); len(got) != tc.want {
-				t.Errorf("learnings = %+v, want %d", got, tc.want)
+	for _, step := range steps {
+		step.change()
+		repo := dashCollect(t, f.root)
+		got := []string{}
+		for _, d := range repo.Deferred {
+			got = append(got, d.Description)
+		}
+		if !reflect.DeepEqual(got, step.want) {
+			t.Errorf("%s: deferred = %q, want %q", step.name, got, step.want)
+		}
+		if len(repo.Warnings) != 0 {
+			t.Errorf("%s: warnings = %q, want none", step.name, repo.Warnings)
+		}
+	}
+}
+
+// TestDashboardParseCache_ItemsKeepInGitUnset checks that the stored rows never
+// hold InGit, also after a collect that shows it as true.
+func TestDashboardParseCache_ItemsKeepInGitUnset(t *testing.T) {
+	f := newDashCacheFixture(t)
+	runGit(t, f.root, "add", itemsRelDir)
+	runGit(t, f.root, "commit", "-m", "add items")
+	repo := dashCollect(t, f.root)
+	if len(repo.Deferred) != 1 || len(repo.Learnings) != 1 || !repo.Deferred[0].InGit || !repo.Learnings[0].InGit {
+		t.Fatalf("collect = %+v %+v, want 1 of each with InGit", repo.Deferred, repo.Learnings)
+	}
+
+	dashboardParseCache.Lock()
+	defer dashboardParseCache.Unlock()
+	list, ok := dashboardParseCache.entries[dashboardCacheKey(f.root, "items")].value.(dashboardItemList)
+	if !ok || len(list.deferred) != 1 || len(list.learnings) != 1 {
+		t.Fatalf("stored list = %+v, want 1 row of each kind", list)
+	}
+	if list.deferred[0].InGit || list.learnings[0].InGit {
+		t.Errorf("stored list = %+v, want InGit unset", list)
+	}
+}
+
+// TestDashboardParseCache_UnreadItemsAreNotStored checks an item file and an
+// item directory that cannot be read: one warning, no stored key, and a build
+// again once the path is readable, also when its size and time stay the same.
+func TestDashboardParseCache_UnreadItemsAreNotStored(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a file with mode 000")
+	}
+	cases := []struct {
+		name     string
+		path     func(f dashCacheFixture) string
+		mode     os.FileMode // the mode that makes path readable again
+		learning int         // the learnings of the collect with the read error
+	}{
+		{"file", func(f dashCacheFixture) string { return f.deferred }, 0o644, 1},
+		{"directory", func(f dashCacheFixture) string { return filepath.Dir(f.deferred) }, 0o755, 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newDashCacheFixture(t)
+			path := c.path(f)
+			if err := os.Chmod(path, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(path, c.mode) })
+
+			repo := dashCollect(t, f.root)
+			if repo.Error != "" || len(repo.Warnings) != 1 {
+				t.Errorf("error = %q, warnings = %q; want no error and one warning", repo.Error, repo.Warnings)
+			}
+			if len(repo.Deferred) != 0 || len(repo.Learnings) != c.learning {
+				t.Errorf("deferred = %+v, learnings = %+v; want 0 and %d", repo.Deferred, repo.Learnings, c.learning)
+			}
+			for _, k := range dashCacheKeys() {
+				if k == dashboardCacheKey(f.root, "items") {
+					t.Error("items key is stored after a read error")
+				}
+			}
+
+			if err := os.Chmod(path, c.mode); err != nil {
+				t.Fatal(err)
+			}
+			repo = dashCollect(t, f.root)
+			if len(repo.Warnings) != 0 || len(repo.Deferred) != 1 || len(repo.Learnings) != 1 {
+				t.Errorf("after the fix: %+v %+v, warnings %q; want 1 of each and no warning", repo.Deferred, repo.Learnings, repo.Warnings)
 			}
 		})
 	}
@@ -825,40 +923,6 @@ func TestDashboardParseCache_ReadErrorIsNotStored(t *testing.T) {
 			warnings: []string{sessionsWarn},
 		},
 		{
-			name:     "learnings log",
-			path:     func(f dashCacheFixture) string { return f.learning },
-			restore:  "# Log\n\n## 2026-10-07 — plan: first lesson\n- detail\n",
-			keys:     []string{"learnings"},
-			warnings: []string{"Learnings log unread: "},
-			check: func(t *testing.T, repo DashboardRepo) {
-				if len(repo.Learnings) != 0 {
-					t.Errorf("learnings = %+v, want none", repo.Learnings)
-				}
-			},
-			fixed: func(t *testing.T, repo DashboardRepo) {
-				if len(repo.Learnings) != 1 {
-					t.Errorf("learnings = %+v, want 1", repo.Learnings)
-				}
-			},
-		},
-		{
-			name:     "deferred items",
-			path:     func(f dashCacheFixture) string { return f.deferred },
-			restore:  `[{"id":"d1","created":"2026-10-01","source":"s","priority":"high","description":"first item","status":"open"}]`,
-			keys:     []string{"deferred"},
-			warnings: []string{"Deferred items unread: "},
-			check: func(t *testing.T, repo DashboardRepo) {
-				if len(repo.Deferred) != 0 {
-					t.Errorf("deferred = %+v, want none", repo.Deferred)
-				}
-			},
-			fixed: func(t *testing.T, repo DashboardRepo) {
-				if len(repo.Deferred) != 1 {
-					t.Errorf("deferred = %+v, want 1", repo.Deferred)
-				}
-			},
-		},
-		{
 			name:     "run history",
 			path:     func(f dashCacheFixture) string { return f.runs },
 			restore:  `{"ts":"2026-10-07T09:00:00Z","skill":"ship","branch":"feat/x","outcome":"success","duration_ms":1000}` + "\n",
@@ -933,58 +997,18 @@ func dashSessionIDs(repo DashboardRepo) []string {
 	return ids
 }
 
-// TestDashboardParseCache_MissingLearningsLogIsNotAnError checks that a
-// learnings log that does not exist gives no learning, no warning, and a
-// stored key.
-func TestDashboardParseCache_MissingLearningsLogIsNotAnError(t *testing.T) {
+// TestDashboardParseCache_MissingItemDirectoryIsNotAnError checks that an item
+// directory that does not exist gives no item, no warning, and a stored key.
+func TestDashboardParseCache_MissingItemDirectoryIsNotAnError(t *testing.T) {
 	f := newDashCacheFixture(t)
-	if err := os.Remove(f.learning); err != nil {
+	if err := os.RemoveAll(filepath.Dir(f.learning)); err != nil {
 		t.Fatal(err)
 	}
 	repo := dashCollect(t, f.root)
-	if len(repo.Learnings) != 0 || len(repo.Warnings) != 0 {
-		t.Errorf("learnings = %+v, warnings = %q; want none", repo.Learnings, repo.Warnings)
+	if len(repo.Learnings) != 0 || len(repo.Deferred) != 0 || len(repo.Warnings) != 0 {
+		t.Errorf("learnings = %+v, deferred = %+v, warnings = %q; want none", repo.Learnings, repo.Deferred, repo.Warnings)
 	}
 	if got, want := dashCacheKeys(), dashCacheRootKeys(f.root); !reflect.DeepEqual(got, want) {
 		t.Errorf("keys = %v, want %v", got, want)
 	}
-}
-
-// TestDashboardParseCache_DeferredWarnings checks the warning texts of a
-// deferred.json that the collect cannot use: a file over the size limit names
-// the file, the limit and the fix, and a file that does not parse names the
-// parse error. Neither result is stored.
-func TestDashboardParseCache_DeferredWarnings(t *testing.T) {
-	t.Run("too large", func(t *testing.T) {
-		f := newDashCacheFixture(t)
-		if err := os.Truncate(f.deferred, history.DeferredFileMax+1); err != nil {
-			t.Fatal(err)
-		}
-		repo := dashCollect(t, f.root)
-		want := fmt.Sprintf("Deferred items unread: %s is larger than %s. Remove resolved items from the file by hand.", f.deferred, dashboardDeleteReadMaxText)
-		if len(repo.Warnings) != 1 || repo.Warnings[0] != want {
-			t.Errorf("warnings = %q, want [%q]", repo.Warnings, want)
-		}
-		if len(repo.Deferred) != 0 {
-			t.Errorf("deferred = %+v, want none", repo.Deferred)
-		}
-		for _, k := range dashCacheKeys() {
-			if k == dashboardCacheKey(f.root, "deferred") {
-				t.Error("deferred key is stored for a file over the size limit")
-			}
-		}
-	})
-	t.Run("does not parse", func(t *testing.T) {
-		f := newDashCacheFixture(t)
-		f.write(t, f.deferred, "{not json")
-		repo := dashCollect(t, f.root)
-		if len(repo.Warnings) != 1 || !strings.HasPrefix(repo.Warnings[0], "Deferred items unread: "+history.ErrDeferredParse.Error()) {
-			t.Errorf("warnings = %q, want one parse warning", repo.Warnings)
-		}
-		for _, k := range dashCacheKeys() {
-			if k == dashboardCacheKey(f.root, "deferred") {
-				t.Error("deferred key is stored for a file that does not parse")
-			}
-		}
-	})
 }
