@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/rnagrodzki/sdlc-plugin/internal/attention"
+	"github.com/rnagrodzki/sdlc-plugin/internal/items"
 	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
 )
 
@@ -81,22 +82,51 @@ func dashSessions(t *testing.T, root string, now time.Time) []DashboardSession {
 	return got
 }
 
-// dashLearnings returns dashboardRecentLearnings of root at now, and fails
-// the test on a read error.
+// dashItemRoot is dashRoot for a test with item files. The root is a git
+// repository with no commit, so the collect gives no git warning.
+func dashItemRoot(t *testing.T) string {
+	t.Helper()
+	root := dashRoot(t)
+	initGitFixture(t, root)
+	return root
+}
+
+// dashWriteItem writes it to the item file of it.ID under root and returns the
+// path. Kind, Key, Created and Body get a value when they are empty.
+func dashWriteItem(t *testing.T, root string, it items.Item) string {
+	t.Helper()
+	for field, def := range map[*string]string{
+		&it.Kind: items.KindDeferred, &it.Key: "k-" + it.ID, &it.Created: "2026-10-07T08:00:00Z", &it.Body: "text of " + it.ID,
+	} {
+		if *field == "" {
+			*field = def
+		}
+	}
+	data, err := it.Render()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(items.Dir(root), it.ID+".md")
+	writeFile(t, path, string(data))
+	return path
+}
+
+// dashLearnings returns dashboardLearnings of root at now, and fails the test
+// on an item warning.
 func dashLearnings(t *testing.T, root string, now time.Time) []DashboardLearning {
 	t.Helper()
-	got, err := dashboardRecentLearnings(root, now)
+	got, err := dashboardLearnings(root, now)
 	if err != nil {
-		t.Fatalf("dashboardRecentLearnings: %v", err)
+		t.Fatalf("dashboardLearnings: %v", err)
 	}
 	return got
 }
 
-// dashDeferred returns dashboardOpenDeferred of root, and fails the test on a
-// read error.
+// dashDeferred returns dashboardOpenDeferred of root at dashNow, and fails the
+// test on an item warning.
 func dashDeferred(t *testing.T, root string) []DashboardDeferred {
 	t.Helper()
-	got, err := dashboardOpenDeferred(root)
+	got, err := dashboardOpenDeferred(root, dashNow)
 	if err != nil {
 		t.Fatalf("dashboardOpenDeferred: %v", err)
 	}
@@ -1802,5 +1832,70 @@ func TestDashboardSnapshot_T3ThreadID(t *testing.T) {
 				t.Errorf("JSON has a t3ThreadId key: %s", b)
 			}
 		})
+	}
+}
+
+// dashItemSnapshot collects root at now and returns its repo.
+func dashItemSnapshot(t *testing.T, root string, now time.Time) DashboardRepo {
+	t.Helper()
+	snap := CollectDashboardSnapshot([]string{root}, now, "test")
+	if len(snap.Repos) != 1 {
+		t.Fatalf("repos = %d, want 1", len(snap.Repos))
+	}
+	return snap.Repos[0]
+}
+
+// TestDashboardSnapshot_InGitAfterCommit checks that a commit of an item file
+// shows in the next snapshot, with no change of an item file.
+func TestDashboardSnapshot_InGitAfterCommit(t *testing.T) {
+	const (
+		deferredID = "20261007T080000Z-aaaaaa"
+		repeatID   = "20261007T080100Z-bbbbbb"
+		learningID = "20261007T080200Z-cccccc"
+	)
+	root := dashItemRoot(t)
+	dashWriteItem(t, root, items.Item{ID: deferredID})
+	dashWriteItem(t, root, items.Item{ID: repeatID, Parent: deferredID})
+	dashWriteItem(t, root, items.Item{ID: learningID, Kind: items.KindLearning})
+
+	// Each collect is after the end of itemsInHeadTTL of the one before it.
+	collect := func(n int) (deferred, learning bool) {
+		t.Helper()
+		repo := dashItemSnapshot(t, root, dashNow.Add(time.Duration(n)*itemsInHeadTTL))
+		if len(repo.Deferred) != 1 || len(repo.Learnings) != 1 || len(repo.Warnings) != 0 {
+			t.Fatalf("collect %d = %+v %+v, warnings %q; want 1 of each and no warning", n, repo.Deferred, repo.Learnings, repo.Warnings)
+		}
+		return repo.Deferred[0].InGit, repo.Learnings[0].InGit
+	}
+
+	if d, l := collect(0); d || l {
+		t.Errorf("before a commit: inGit = %v, %v; want false, false", d, l)
+	}
+	runGit(t, root, "add", itemsRelDir+"/"+deferredID+".md", itemsRelDir+"/"+learningID+".md")
+	runGit(t, root, "commit", "-m", "add two items")
+	if d, l := collect(1); d || !l {
+		t.Errorf("with a repeat that git does not hold: inGit = %v, %v; want false, true", d, l)
+	}
+	runGit(t, root, "add", itemsRelDir)
+	runGit(t, root, "commit", "-m", "add the repeat")
+	if d, l := collect(2); !d || !l {
+		t.Errorf("with each file in git: inGit = %v, %v; want true, true", d, l)
+	}
+}
+
+// TestDashboardSnapshot_LearningsHaveNoWindowAndWaitsDo checks that an old
+// learning shows, and that the wait of a session still ends after 24 hours.
+func TestDashboardSnapshot_LearningsHaveNoWindowAndWaitsDo(t *testing.T) {
+	root := dashItemRoot(t)
+	dashWriteItem(t, root, items.Item{ID: "20250101T080000Z-aaaaaa", Kind: items.KindLearning, Created: "2025-01-01T08:00:00Z"})
+	dashWriteAttention(t, root, dashQuestionRecord("s1", "tu1", "feat/x", "new question", dashNow.Add(-23*time.Hour)))
+	dashWriteAttention(t, root, dashQuestionRecord("s2", "tu2", "feat/x", "old question", dashNow.Add(-25*time.Hour)))
+
+	repo := dashCollect(t, root)
+	if len(repo.Learnings) != 1 || repo.Learnings[0].Date != "2025-01-01" {
+		t.Errorf("learnings = %+v, want the one of 2025-01-01", repo.Learnings)
+	}
+	if len(repo.LoneWaits) != 1 || repo.LoneWaits[0].Text != "new question" {
+		t.Errorf("lone waits = %+v, want only the new question", repo.LoneWaits)
 	}
 }

@@ -4495,161 +4495,12 @@ func historyDir(root string) string {
 	return paths.HistoryDir(root)
 }
 
-// historyWriter returns the history.Writer used by the durable deferred
-// writes that shipStateDefer and execActionIssueDraft make at creation time
-// (KD-1). It is a package-level var purely so tests can substitute
-// history.MemWriter and never touch the real filesystem; the deferred_add /
-// deferred_list / deferred_resolve / deferred_propose_followups actions keep
-// constructing their own FileWriter directly, so this seam cannot change
-// their behaviour.
-var historyWriter = func(root string) history.Writer {
-	return history.NewFileWriter(historyDir(root))
-}
-
-// persistDeferred stores issue in .sdlc-v2/history/deferred.json through
-// history.Writer.MergeOrAddDeferred. stored is the row that holds the text
-// afterwards. merged is true when an existing open row received at least one
-// new line.
-//
-// With mergeByID false an entry with the same ID is never touched: the call
-// returns that entry and writes nothing. That guard is for a caller that
-// re-sends the same id directly (a direct persistDeferred call in a test).
-// With mergeByID true an open entry with the same ID receives the new lines,
-// and a resolved-only entry gets a new row <id>-<n>.
-//
-// deferred_add does NOT go through this function: it builds its own
-// FileWriter. With no detail.merge it calls AddDeferred and appends with no
-// id check, so sending it the same id twice stores two entries. With
-// detail.merge true it calls MergeOrAddDeferred with mergeByID true.
-//
-// It does NOT protect shipStateDefer or execActionIssueDraft against their
-// own retries: both mint id from timestamp+count at call time (fresh state
-// on every invocation), so a caller that re-runs defer/issue-draft after a
-// failed persist gets a brand-new id, not the one that just failed. That
-// retry is not a recovery — it adds a second run-scoped entry while the
-// first stays lost — which is exactly why deferredPersistWarning below
-// points the caller at deferred_add instead of "try again".
-func persistDeferred(root string, issue history.DeferredIssue, mergeByID bool) (history.DeferredIssue, bool, error) {
-	return historyWriter(root).MergeOrAddDeferred(issue, mergeByID)
-}
-
 // deferredNextID is the next.id of a defer response.
 const deferredNextID = "continue-after-deferred"
 
 // deferredNoNewTextNext is the next text of defer and deferred_add when an open
 // item holds the text already.
 const deferredNoNewTextNext = "No new text, no file. Continue."
-
-// deferredNext renders the "next" text that defer and deferred_add return for
-// the row id they stored. merged means an existing open row received new
-// lines. held means the text matched an existing open row that already
-// held every line, so the call changed nothing. Neither means the call
-// added a row.
-func deferredNext(id string, merged, held bool) string {
-	switch {
-	case merged:
-		return fmt.Sprintf("merged into deferred item %s. Continue.", id)
-	case held:
-		return fmt.Sprintf("deferred item %s already holds this text. Continue.", id)
-	}
-	return fmt.Sprintf("added deferred item %s. Continue.", id)
-}
-
-// deferredNotWrittenNext is the "next" text of a defer whose write failed
-// with err. When deferred.json is unusable (see deferredHandFix), deferred_add
-// fails with the same error, so the text names the hand-fix first.
-func deferredNotWrittenNext(err error) string {
-	if fix := deferredHandFixStep(err); fix != "" {
-		return "deferred item not written. " + fix + " After that, add it with deferred_add, then continue."
-	}
-	return "deferred item not written. Add it with deferred_add, then continue."
-}
-
-// deferredHandFix returns the hand-fix instruction for a failure that leaves
-// deferred.json unusable: the file does not parse, or it is larger than
-// history.DeferredFileMax. Both make every deferred.json read fail, so no
-// tool call can change the file until the caller edits it. It returns ""
-// for any other failure.
-func deferredHandFix(err error) string {
-	switch {
-	case errors.Is(err, history.ErrDeferredTooLarge):
-		return dashboardDeleteDeferredLargeSuggestion
-	case errors.Is(err, history.ErrDeferredParse):
-		return dashboardDeleteDeferredParseSuggestion
-	}
-	return ""
-}
-
-// deferredHandFixStep is deferredHandFix without its closing "then retry":
-// the texts that splice it in name their own next call (deferred_add), and a
-// "retry" there reads as a repeat of the original call, which they forbid.
-func deferredHandFixStep(err error) string {
-	fix := deferredHandFix(err)
-	if step, ok := strings.CutSuffix(fix, ", then retry."); ok {
-		return step + "."
-	}
-	return fix
-}
-
-// deferredPersistWarning renders the sentence a handler surfaces when
-// persistDeferred failed. The write is best-effort — losing deferred.json
-// must not fail the caller's actual work — but it is never swallowed: a
-// silent failure of the fix for silent loss would be worse than the
-// original bug.
-//
-// The sentence carries no leading space: every caller adds its own
-// separator (shipStateDefer appends to a summary, execActionIssueDraft
-// assigns it to a Warning field), and a helper with two spacing
-// conventions is one the next caller gets wrong.
-//
-// id and title are the failed item's, so the text can name a concrete
-// recovery instead of only naming the loss. Repeating the original call is
-// NOT that recovery — it appends a second run-scoped entry under a fresh
-// id rather than completing the first one — so the instruction points at
-// deferred_add, which writes the durable store directly. When deferred.json is
-// unusable (see deferredHandFix), deferred_add fails with the same error, so
-// the instruction names the hand-fix before the deferred_add call.
-//
-// execActionIssueDraft is the only caller. shipStateDefer uses
-// deferredDeferWarning. Both splice the hand-fix without its closing
-// "then retry" (deferredHandFixStep).
-func deferredPersistWarning(err error, id, title string) string {
-	return deferredWarning(err, id, title, deferredHandFixStep(err), deferredKeptRunState, deferredNoRepeat)
-}
-
-// Parts of the persist warning: where the item still is, and why a repeat of
-// the original call is not the recovery. Each starts with a space.
-const (
-	deferredKeptRunState  = " It is recorded on the run-scoped state file only, and will be lost when that file is garbage-collected."
-	deferredKeptNowhere   = " No ship state file exists for this branch, so this item is stored nowhere."
-	deferredNoRepeat      = " Do not repeat the original call — it records a second entry instead of recovering this one."
-	deferredNoRepeatNewID = " Do not repeat the original call — it mints a new id instead of recovering this one."
-)
-
-// deferredDeferWarning is the persist warning of shipStateDefer. stateless
-// means the branch has no ship state file: the run-scoped entry was never
-// written, so the item is stored nowhere. The hand-fix comes without its
-// "then retry" (deferredHandFixStep).
-func deferredDeferWarning(err error, id, title string, stateless bool) string {
-	if stateless {
-		return deferredWarning(err, id, title, deferredHandFixStep(err), deferredKeptNowhere, deferredNoRepeatNewID)
-	}
-	return deferredWarning(err, id, title, deferredHandFixStep(err), deferredKeptRunState, deferredNoRepeat)
-}
-
-// deferredWarning renders a persist warning: fix is the hand-fix that comes
-// before the deferred_add recovery ("" for none), kept and repeat are the
-// parts above.
-func deferredWarning(err error, id, title, fix, kept, repeat string) string {
-	recoverStep := "Recover it with ship_state action=deferred_add"
-	if fix != "" {
-		recoverStep = fix + " After that, recover it with ship_state action=deferred_add"
-	}
-	return fmt.Sprintf(
-		"WARNING: could not persist this item to %s/history/deferred.json (%s)."+
-			"%s %s (detail.id=%q, detail.description=%q).%s",
-		paths.DataDir, err.Error(), kept, recoverStep, id, title, repeat)
-}
 
 // priorityFromSeverity maps a review finding's severity onto the three
 // priority buckets DeferredByPriority groups on. The cases cover
@@ -4831,23 +4682,6 @@ func shipStateDeferredAdd(workDir string, in ShipStateIn, now func() time.Time) 
 // output shows an empty list and not null.
 func deferredWarnings(lists ...[]string) []string {
 	return append([]string{}, slices.Concat(lists...)...)
-}
-
-// deferredAddOut is the response of deferred_add: it echoes the row as
-// deferred.json holds it after the call (for a merge, the merged
-// description), so the caller does not have to read the file back. next
-// stays a string: the renderer hoists a root string next into the Next line.
-func deferredAddOut(stored history.DeferredIssue, merged, held bool) map[string]any {
-	return map[string]any{
-		"ok":          true,
-		"id":          stored.ID,
-		"merged":      merged,
-		"created":     stored.Created,
-		"priority":    stored.Priority,
-		"source":      stored.Source,
-		"description": stored.Description,
-		"next":        deferredNext(stored.ID, merged, held),
-	}
 }
 
 // ---------------------------------------------------------------------------

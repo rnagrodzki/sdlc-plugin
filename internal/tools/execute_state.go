@@ -242,10 +242,11 @@ type ExecutionReportOut struct {
 
 	// GuardrailHits lists guardrail IDs decided during this run (KD-2),
 	// extracted from this state file's own data["guardrailDecisions"];
-	// normalized to empty (never nil). LinkedLearnings counts learnings log
-	// lines tagged with this run's ID (KD-3).
+	// normalized to empty (never nil). LinkedLearnings counts the failure log
+	// items of the active worktree with this run's ID; an item and its
+	// repeats count one time.
 	GuardrailHits   []string `json:"guardrailHits"`
-	LinkedLearnings int      `json:"linkedLearnings"`
+	LinkedLearnings int      `json:"linkedLearnings" jsonschema_description:"Count of failure log items in .sdlc-v2/items/ of the active worktree with the run id of this run. An item and its repeats count one time. A directory that cannot be read gives 0 and one warning."`
 
 	// Next step guidance (empty string is valid "no next step", never
 	// omitted — callers must be able to tell that apart from field absent).
@@ -1660,7 +1661,7 @@ func execActionReport(root, workDir string, in ExecuteStateIn, now func() time.T
 		}, nil
 	}
 
-	out := buildExecutionReport(root, branch, st, format, runID, now)
+	out := buildExecutionReport(root, workDir, branch, st, format, runID, now)
 
 	// Write mode with format=json: the tool has just recomputed the full
 	// report struct above, so persist that same struct verbatim rather than
@@ -1682,8 +1683,9 @@ func execActionReport(root, workDir string, in ExecuteStateIn, now func() time.T
 // buildExecutionReport is the read-only report build shared by
 // execute_state report and ship_state report (see shipStateReport). It
 // reads the execute run's own state st plus best-effort cross-reads of ship
-// state, CLI evidence and the learnings log; it never writes anything.
-func buildExecutionReport(root, branch string, st *state.State, format, runID string, now func() time.Time) ExecutionReportOut {
+// state, CLI evidence and the failure log items of the worktree workDir; it
+// never writes anything.
+func buildExecutionReport(root, workDir, branch string, st *state.State, format, runID string, now func() time.Time) ExecutionReportOut {
 	out := ExecutionReportOut{
 		Branch: branch,
 		Format: format,
@@ -1794,14 +1796,14 @@ func buildExecutionReport(root, branch string, st *state.State, format, runID st
 
 	// GuardrailHits and LinkedLearnings live on this run's own state file
 	// (data["guardrailDecisions"], appended by the decide action) and the
-	// shared learnings log respectively — neither depends on shipSt.
+	// failure log items of the active worktree — neither depends on shipSt.
 	out.GuardrailHits = extractGuardrailHits(st.Data)
-	linkedCount, linkedErr := countLinkedLearnings(root, out.RunID)
+	linkedCount, linkedErr := countLinkedLearnings(workDir, out.RunID)
 	if linkedErr != nil {
 		out.Warnings = append(out.Warnings, StateIssue{
 			Severity: "warning",
 			Category: "cross-read",
-			Summary:  "Learnings count failed: " + linkedErr.Error(),
+			Summary:  "Learnings count failed: " + items.MaskLine(linkedErr.Error()),
 		})
 	}
 	out.LinkedLearnings = linkedCount
@@ -1948,32 +1950,40 @@ func extractGuardrailHits(data map[string]any) []string {
 	return hits
 }
 
-// countLinkedLearnings counts learnings log lines tagged with this run's ID
-// (KD-3: learningsAppend prepends "<!-- sdlc:run=<runId> branch=<branch>
-// -->"). Matches by substring on "sdlc:run=<runId> " (trailing space
-// prevents prefix collisions), not the full tag, since the tag also
-// carries "branch=<branch>". Returns (0, nil) when runID is empty or the
-// log file does not exist. Returns a non-nil error only for unexpected
-// read failures (e.g. permission denied).
-func countLinkedLearnings(root, runID string) (int, error) {
+// countLinkedLearnings counts the failure log items of the active worktree
+// that carry this run's ID. An item and its repeats are one group, and the
+// group counts one time when any of its files has the run ID in its header.
+// Returns (0, nil) when runID is empty or the item directory does not exist.
+// Returns a non-nil error only when the directory cannot be read. The error
+// text can hold a path of the user, so the caller masks it with items.MaskLine.
+func countLinkedLearnings(worktreeRoot, runID string) (int, error) {
 	if runID == "" {
 		return 0, nil
 	}
-	data, err := os.ReadFile(learningsLogPath(root))
+	groups, _, err := items.List(worktreeRoot, items.KindLearning)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return 0, nil
-		}
 		return 0, err
 	}
-	needle := "sdlc:run=" + runID + " "
 	count := 0
-	for _, line := range strings.Split(string(data), "\n") {
-		if strings.Contains(line, needle) {
+	for _, g := range groups {
+		if groupHasRun(g, runID) {
 			count++
 		}
 	}
 	return count, nil
+}
+
+// groupHasRun reports whether the root item or one repeat of g carries runID.
+func groupHasRun(g items.Group, runID string) bool {
+	if g.Root.Run == runID {
+		return true
+	}
+	for _, r := range g.Repeats {
+		if r.Run == runID {
+			return true
+		}
+	}
+	return false
 }
 
 // execReportBucketIssues partitions data["issues"] into the four buckets

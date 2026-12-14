@@ -6,7 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/rnagrodzki/sdlc-plugin/internal/items"
 	"github.com/rnagrodzki/sdlc-plugin/internal/mcpserver"
 	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
 )
@@ -505,7 +507,20 @@ func TestExecState_Report_GuardrailHits_EmptyWhenNoDecisions(t *testing.T) {
 	}
 }
 
-func TestExecState_Report_LinkedLearnings_CountsTaggedLines(t *testing.T) {
+// reportLearning creates one failure log item for the run under root. A key
+// that an open item holds already makes a repeat of that item.
+func reportLearning(t *testing.T, root string, at time.Time, key, run, body string) items.Created {
+	t.Helper()
+	out, err := items.Create(root, items.Item{
+		Kind: items.KindLearning, Key: key, Run: run, Body: body,
+	}, at)
+	if err != nil {
+		t.Fatalf("create learning %q: %v", key, err)
+	}
+	return out
+}
+
+func TestExecState_Report_LinkedLearnings_CountsItemsOfTheRun(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, paths.DataDir, "config.toml"), "")
 	// startedAt "2025-06-15T09:00:00Z" derives runId "20250615T090000"
@@ -514,14 +529,17 @@ func TestExecState_Report_LinkedLearnings_CountsTaggedLines(t *testing.T) {
 		"branch":    "feat/report",
 		"startedAt": "2025-06-15T09:00:00Z",
 	})
-	writeFile(t, filepath.Join(root, paths.DataDir, "learnings", "log.md"), "# SDLC Execution Learnings\n\n"+
-		"<!-- sdlc:run=20250615T090000 branch=feat/report -->\n"+
-		"## entry one\n\n"+
-		"<!-- sdlc:run=some-other-run branch=feat/report -->\n"+
-		"## entry from a different run\n\n"+
-		"<!-- sdlc:run=20250615T090000 branch=feat/report -->\n"+
-		"## entry two\n\n"+
-		"## untagged entry\n")
+	const run = "20250615T090000"
+	at := time.Date(2025, 6, 15, 9, 0, 0, 0, time.UTC)
+	reportLearning(t, root, at, "## entry one", run, "## entry one")
+	reportLearning(t, root, at.Add(1*time.Second), "## entry from a different run", "some-other-run", "## entry from a different run")
+	reportLearning(t, root, at.Add(2*time.Second), "## entry two", run, "## entry two")
+	// A deferred item with the run id is not a failure log entry.
+	if _, err := items.Create(root, items.Item{
+		Kind: items.KindDeferred, Key: "d1", Run: run, Body: "deferred",
+	}, at.Add(3*time.Second)); err != nil {
+		t.Fatalf("create deferred item: %v", err)
+	}
 	clock := fixedClock(testNow)
 
 	result, err := executeState(root, root, ExecuteStateIn{
@@ -538,7 +556,81 @@ func TestExecState_Report_LinkedLearnings_CountsTaggedLines(t *testing.T) {
 	}
 }
 
-func TestExecState_Report_LinkedLearnings_ZeroWhenLogMissing(t *testing.T) {
+// TestExecState_Report_LinkedLearnings_CountsEachGroupOnce pins the table of
+// the contract: a group counts one time when one of its files has the run id.
+func TestExecState_Report_LinkedLearnings_CountsEachGroupOnce(t *testing.T) {
+	const run = "20250615T090000"
+	at := time.Date(2025, 6, 15, 9, 0, 0, 0, time.UTC)
+	for _, tt := range []struct {
+		name  string
+		setup func(t *testing.T, root string)
+		want  int
+	}{
+		{"root item of the run", func(t *testing.T, root string) {
+			reportLearning(t, root, at, "## k", run, "line one")
+		}, 1},
+		{"root item of another run, repeat of the run", func(t *testing.T, root string) {
+			reportLearning(t, root, at, "## k", "other", "line one")
+			if out := reportLearning(t, root, at.Add(time.Second), "## k", run, "line two"); out.Item.Parent == "" {
+				t.Fatalf("second item has no parent, want a repeat: %+v", out.Item)
+			}
+		}, 1},
+		{"root item and repeat of the run", func(t *testing.T, root string) {
+			reportLearning(t, root, at, "## k", run, "line one")
+			if out := reportLearning(t, root, at.Add(time.Second), "## k", run, "line two"); out.Item.Parent == "" {
+				t.Fatalf("second item has no parent, want a repeat: %+v", out.Item)
+			}
+		}, 1},
+		{"no file of the run", func(t *testing.T, root string) {
+			reportLearning(t, root, at, "## k", "other", "line one")
+		}, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeFile(t, filepath.Join(root, paths.DataDir, "config.toml"), "")
+			createExecState(t, root, "feat/report", map[string]any{
+				"branch":    "feat/report",
+				"startedAt": "2025-06-15T09:00:00Z",
+			})
+			tt.setup(t, root)
+
+			result, err := executeState(root, root, ExecuteStateIn{Action: "report", Branch: "feat/report"}, fixedClock(testNow))
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got := result.(ExecutionReportOut).LinkedLearnings; got != tt.want {
+				t.Errorf("LinkedLearnings = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestExecState_Report_LinkedLearnings_CountsTheActiveWorktree pins that the
+// count reads the items of workDir, not the items of the main worktree.
+func TestExecState_Report_LinkedLearnings_CountsTheActiveWorktree(t *testing.T) {
+	root := t.TempDir()
+	workDir := t.TempDir()
+	writeFile(t, filepath.Join(root, paths.DataDir, "config.toml"), "")
+	createExecState(t, root, "feat/report", map[string]any{
+		"branch":    "feat/report",
+		"startedAt": "2025-06-15T09:00:00Z",
+	})
+	const run = "20250615T090000"
+	at := time.Date(2025, 6, 15, 9, 0, 0, 0, time.UTC)
+	reportLearning(t, root, at, "## main only", run, "## main only")
+	reportLearning(t, workDir, at, "## linked one", run, "## linked one")
+	reportLearning(t, workDir, at.Add(time.Second), "## linked two", run, "## linked two")
+
+	result, err := executeState(root, workDir, ExecuteStateIn{Action: "report", Branch: "feat/report"}, fixedClock(testNow))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got := result.(ExecutionReportOut).LinkedLearnings; got != 2 {
+		t.Errorf("LinkedLearnings = %d, want 2 (the items of the linked worktree)", got)
+	}
+}
+
+func TestExecState_Report_LinkedLearnings_ZeroWhenNoItems(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, paths.DataDir, "config.toml"), "")
 	createExecState(t, root, "feat/report", map[string]any{
@@ -557,7 +649,7 @@ func TestExecState_Report_LinkedLearnings_ZeroWhenLogMissing(t *testing.T) {
 	out := result.(ExecutionReportOut)
 
 	if out.LinkedLearnings != 0 {
-		t.Errorf("expected LinkedLearnings=0 when learnings log is missing, got %d", out.LinkedLearnings)
+		t.Errorf("expected LinkedLearnings=0 when the item directory is missing, got %d", out.LinkedLearnings)
 	}
 }
 
@@ -669,7 +761,7 @@ func TestExecState_Report_MarshalIncludesEmptyFields(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// M3: run ID collision test — trailing space delimiter
+// M3: run ID collision test — the run id is compared in full
 // ---------------------------------------------------------------------------
 
 func TestExecState_Report_LinkedLearnings_NoPrefixCollision(t *testing.T) {
@@ -680,12 +772,10 @@ func TestExecState_Report_LinkedLearnings_NoPrefixCollision(t *testing.T) {
 		"startedAt": "2025-06-15T09:00:00Z",
 	})
 	// RunID derived: "20250615T090000"
-	// Add entry with a runID that is a PREFIX of target runID — must not match.
-	writeFile(t, filepath.Join(root, paths.DataDir, "learnings", "log.md"), "# SDLC Execution Learnings\n\n"+
-		"<!-- sdlc:run=20250615T090000X branch=feat/report -->\n"+
-		"## entry with longer runID (prefix collision)\n\n"+
-		"<!-- sdlc:run=20250615T090000 branch=feat/report -->\n"+
-		"## entry with exact runID\n")
+	// An item with a runID that has the target runID as a PREFIX must not match.
+	at := time.Date(2025, 6, 15, 9, 0, 0, 0, time.UTC)
+	reportLearning(t, root, at, "## entry with longer runID (prefix collision)", "20250615T090000X", "x")
+	reportLearning(t, root, at.Add(time.Second), "## entry with exact runID", "20250615T090000", "y")
 	clock := fixedClock(testNow)
 
 	result, err := executeState(root, root, ExecuteStateIn{
@@ -1035,12 +1125,9 @@ func TestExecState_Report_LearningsCountError_Warning(t *testing.T) {
 		"branch":    "feat/report",
 		"startedAt": "2025-06-15T09:00:00Z",
 	})
-	// Create a directory at the learnings log path — os.ReadFile on a
-	// directory returns an error that is not IsNotExist.
-	logPath := filepath.Join(root, paths.DataDir, "learnings", "log.md")
-	if err := os.MkdirAll(logPath, 0o755); err != nil {
-		t.Fatalf("mkdir at learnings path: %v", err)
-	}
+	// Create a file at the item directory path — os.ReadDir on a file returns
+	// an error that is not IsNotExist, so the count fails.
+	writeFile(t, items.Dir(root), "not a directory")
 	clock := fixedClock(testNow)
 
 	result, err := executeState(root, root, ExecuteStateIn{

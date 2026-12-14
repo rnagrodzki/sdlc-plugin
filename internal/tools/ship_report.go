@@ -12,6 +12,7 @@ import (
 
 	"github.com/rnagrodzki/sdlc-plugin/internal/config"
 	"github.com/rnagrodzki/sdlc-plugin/internal/history"
+	"github.com/rnagrodzki/sdlc-plugin/internal/items"
 	"github.com/rnagrodzki/sdlc-plugin/internal/mcpserver"
 	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
 	"github.com/rnagrodzki/sdlc-plugin/internal/pipeline"
@@ -60,7 +61,7 @@ type ShipRunReportOut struct {
 	// InstructionSummary counts the instruction records of the run. Its lines
 	// are [] when no record failed, did not run or was decided.
 	InstructionSummary instrSummaryOut `json:"instructionSummary"`
-	LinkedLearnings    int             `json:"linkedLearnings"`
+	LinkedLearnings    int             `json:"linkedLearnings" jsonschema_description:"Count of failure log items in .sdlc-v2/items/ of the active worktree with the run id of this run. An item and its repeats count one time. A directory that cannot be read gives 0 and one warning."`
 	Display            string          `json:"display" render:"raw"` // pre-rendered report; emitted verbatim, never fenced
 	Path               string          `json:"path,omitempty"`
 	Written            bool            `json:"written"`
@@ -226,7 +227,7 @@ func shipStateReport(root, workDir string, in ShipStateIn, now func() time.Time)
 		return nil, err
 	}
 
-	out := buildShipRunReport(root, branch, shipSt, format, now)
+	out := buildShipRunReport(root, workDir, branch, shipSt, format, now)
 	if cfgErr != nil {
 		out.Issues = append(out.Issues, map[string]any{
 			"severity": "warning",
@@ -300,8 +301,8 @@ func shipReportWrittenOut(out ShipRunReportOut) ShipRunReportWrittenOut {
 
 // buildShipRunReport reads every report source for one ship run. All
 // cross-reads are best-effort: a missing execute state, history file,
-// evidence log or learnings log leaves its part empty, never fails the call.
-func buildShipRunReport(root, branch string, shipSt *state.State, format string, now func() time.Time) ShipRunReportOut {
+// evidence log or failure log items leave their part empty, never fails the call.
+func buildShipRunReport(root, workDir, branch string, shipSt *state.State, format string, now func() time.Time) ShipRunReportOut {
 	data := shipSt.Data
 	rd := shipBuildReportData(data, now())
 	runID := execDeriveRunID(data, 0)
@@ -369,7 +370,7 @@ func buildShipRunReport(root, branch string, shipSt *state.State, format string,
 				events = append(events, shipPlanEvents(out.Planning)...)
 			}
 			events = append(events, shipExecuteEvents(execSt.Data)...)
-			rep := buildExecutionReport(root, branch, execSt, format, execDeriveRunID(execSt.Data, 0), now)
+			rep := buildExecutionReport(root, workDir, branch, execSt, format, execDeriveRunID(execSt.Data, 0), now)
 			out.Execution = &rep
 			out.GuardrailHits = extractGuardrailHits(execSt.Data)
 			plan, perr := shipPlanTimingFor(root, execSt.Data)
@@ -422,12 +423,12 @@ func buildShipRunReport(root, branch string, shipSt *state.State, format string,
 	}
 	out.reviewWaves, out.reviewWavesNote = waves, wavesNote
 
-	linked, err := countLinkedLearnings(root, runID)
+	linked, err := countLinkedLearnings(workDir, runID)
 	if err != nil {
 		out.Issues = append(out.Issues, map[string]any{
 			"severity": "warning",
 			"category": "cross-read",
-			"summary":  "Learnings count failed: " + err.Error(),
+			"summary":  "Learnings count failed: " + items.MaskLine(err.Error()),
 		})
 	}
 	out.LinkedLearnings = linked

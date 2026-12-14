@@ -53,7 +53,7 @@ func TestHardenSkillParity(t *testing.T) {
 			"validate:guardrails", "validate:dimensions",
 			"dimensions_render_instructions",
 			"setup_write_sections",
-			"ship_state:deferred_add",
+			"ship_state:deferred_add", "ship_state:deferred_list", "ship_state:deferred_resolve",
 		)
 	})
 
@@ -167,13 +167,13 @@ func TestHardenSkillParity(t *testing.T) {
 			"with the reason `unsafe id: <value>`.",
 			// Step 5: the preview shows the old text in full.
 			"{oldText, in full}",
-			// Step 5: the pending item ids, one for each section, the write
-			// call with its source and merge flag, and the returned id.
+			// Step 5: the pending item keys, one for each section, the write
+			// call with its source, and the returned id.
 			"| `plan-guardrails` | `plan guardrails` | `harden-pending-plan` |",
 			"| `execute-guardrails` | `execute guardrails` | `harden-pending-execute` |",
 			"| `review-dimensions` | `review dimensions` | `harden-pending-dimensions` |",
 			"| `copilot-instructions` | `copilot instructions` | `harden-pending-copilot` |",
-			`ship_state({action:"deferred_add", detail:{id:"harden-pending-plan", source:"harden-pending", merge:true,`,
+			`ship_state({action:"deferred_add", detail:{id:"harden-pending-plan", source:"harden-pending",`,
 			"Use the returned `id` as `<id>` in the 5d",
 			// 5a guardrail path: scoped checks, remove candidates and null deletes.
 			"| add, strengthen, consolidate, repair | `validate guardrails`, `candidatesJson:[<entries>]` | `setup_write_sections`, `{\"<section>.guardrails.<id>\": {...}}` | `validate guardrails`, `scopeIds:[<ids>]` |",
@@ -201,10 +201,10 @@ func TestHardenSkillParity(t *testing.T) {
 			"harden --auto: {A} auto-accepted, {R} reverted, {S} skipped, {P} pending, {U} not processed",
 			"Pending (needs a person — stored as deferred item {id}):",
 			"Pending (NOT stored — copy them by hand):",
-			// Step 7: the removed ids and the close command of a replay run.
+			// Step 7: the removed ids and the two results of a replay run.
 			"Removed: <comma-separated rule ids and file names deleted>",
-			"`Every pending rule edit of <id> is applied or rejected. Close the item with /sdlc:deferred --resolve <id>.`",
-			"`Deferred item <id>: no rule edit was drafted. Check the id with /sdlc:deferred --list.`",
+			"`Closed deferred item <id>: every pending rule edit is applied or rejected. The next commit includes the delete.`",
+			"`Deferred item <id> stays open: some rule edits still need a person.`",
 			// The no-relax wording that replaced strengthen-only.
 			"Never relaxes a rule. Removes a rule only in three cases: a dead reference, a covering rule, or the split of an oversize rule.",
 			"Propose relaxing a rule, or removing a rule outside the three removal cases (Step 0).",
@@ -393,6 +393,96 @@ func TestHardenSkillParity(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestHardenSkillItemFiles pins the text of the harden skill on the item files
+// of .sdlc-v2/items/: the replay of pending items, the --from-learnings read and
+// remove by id, the pending write and the Step 7 entry. Each pin is checked in
+// the section of its step, with whitespace folded.
+func TestHardenSkillItemFiles(t *testing.T) {
+	skill := executeSkillsReadFile(t, filepath.Join(executeSkillsRepoRoot(t), "skills", "harden", "SKILL.md"))
+
+	t.Run("old_store_text_is_gone", func(t *testing.T) {
+		for _, banned := range []string{
+			"merge:true", "merge: true", "tailLines", "indices",
+			"deferred.json", "learnings/log.md", "entryIndex",
+			"harden-pending-<section>",
+		} {
+			if strings.Contains(skill, banned) {
+				t.Errorf("harden/SKILL.md still holds %q, which belongs to the old store", banned)
+			}
+		}
+	})
+
+	for _, step := range []struct {
+		name, start, end string
+		want             []string
+	}{
+		{"step_0_replay", "**When `--failure-text` is `Pending rule edits: <id>`:**", "**Resolve instructions.**", []string{
+			`ship_state({action:"deferred_list"})`,
+			"Keep each row of `issues` whose `key` starts with `harden-pending-`.",
+			"find the row whose `id` or `key` is `<id>`.",
+			"When no row matches, print this line and stop.",
+			// Two groups of one key are both replayed, each in its own pass.
+			"the run replays the found row and each other kept row with the same `key`.",
+			"Run Steps 1 to 6 one time for each item of the replay, oldest first.",
+			// The orchestrator finds an item by id only.
+			"with the `id` of the row, never a key:",
+			"no later pass starts, and each item of the replay stays open.",
+			"Step 7 closes each finished item by its item id.",
+		}},
+		{"step_1_history", "The manifest includes a `history` section", "### Step 1 — Alternative", []string{
+			"(the open deferred items of `<ACTIVE_ROOT>/.sdlc-v2/items/`)",
+		}},
+		{"from_learnings_read", "#### 1-FL.1", "#### 1-FL.2", []string{
+			`learnings_log({action: "read", limit: 200, offset: <offset>})`,
+			"Repeat until the offset reaches `total`,",
+			"An `id` that two pages hold counts one time.",
+			"run no remove call on a part of the entries.",
+			"No remove call runs before the last page is read.",
+		}},
+		{"from_learnings_remove", "#### 1-FL.6", "#### 1-FL.7", []string{
+			`learnings_log({action: "remove", ids: ["<entry id>", …]})`,
+			"An id with no file counts as closed, so a repeated call is safe.",
+			"The applied rule edits stay on disk, and the entries stay open.",
+			"`[{id}] rule already present: <rule id or file>`",
+			"that rule is on disk now, with that id or file name",
+		}},
+		{"pending_items", "**Pending items (`--auto` only).**", "### 5-pre.", []string{
+			"`detail.id` is the key of the table above.",
+			"The call returns `{ok, id, key, changed, repeats, warnings, next}`.",
+			"The item is a file in `<ACTIVE_ROOT>/.sdlc-v2/items/`.",
+			"under `Pending (NOT stored — copy them by hand)` | next section.",
+		}},
+		{"step_7", "## Step 7 — Learning Capture", "## Step 8 — Run instructions", []string{
+			`learnings_log({action: "read", limit: 50})`,
+			"The `append` action writes one item file in `<ACTIVE_ROOT>/.sdlc-v2/items/`.",
+			"so the entry is there before that commit.",
+			`ship_state({action:"deferred_resolve", detail:{id:"<item id>"}})`,
+			"Always pass the item id to `deferred_resolve`, never the key:",
+			"`alreadyClosed: true` is ok:",
+			"An earlier run applied it and ended before it closed the item. Apply nothing.",
+			"Run the same replay again to close it.`",
+			// A stored dead-reference edit comes back as a dead-reference
+			// proposal, so the match is on the line and not on the evidence.
+			"or it has the same `action`, `surface` and ids as the stored line.",
+		}},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			_, rest, ok := strings.Cut(skill, step.start)
+			if !ok {
+				t.Fatalf("harden/SKILL.md lacks %q", step.start)
+			}
+			section, _, ok := strings.Cut(rest, step.end)
+			if !ok {
+				t.Fatalf("harden/SKILL.md lacks %q after %q", step.end, step.start)
+			}
+			flat := strings.Join(strings.Fields(section), " ")
+			for _, want := range step.want {
+				hardenSkillsAssertOnce(t, "harden/SKILL.md "+step.name, flat, want)
+			}
+		})
+	}
 }
 
 // hardenSkillsReadDocs reads the harden overview page docs/skills/harden.md

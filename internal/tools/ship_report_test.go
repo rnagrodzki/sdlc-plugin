@@ -7,9 +7,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/rnagrodzki/sdlc-plugin/internal/history"
+	"github.com/rnagrodzki/sdlc-plugin/internal/items"
 	"github.com/rnagrodzki/sdlc-plugin/internal/mcpserver"
 	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
 	"github.com/rnagrodzki/sdlc-plugin/internal/state"
@@ -2133,5 +2135,66 @@ func TestShipStateReport_FixedNotAList(t *testing.T) {
 	}
 	if !strings.Contains(out.Display, "0 findings fixed") {
 		t.Errorf("display = %q, want 0 findings fixed", out.Display)
+	}
+}
+
+// shipLearningsRunID is the run id that execDeriveRunID gives to the startedAt of
+// createShipReportState.
+const shipLearningsRunID = "20250615T100000"
+
+func shipReportLearning(t *testing.T, root string, at time.Time, key, run, body string) {
+	t.Helper()
+	if _, err := items.Create(root, items.Item{Kind: items.KindLearning, Key: key, Run: run, Body: body}, at); err != nil {
+		t.Fatalf("create learning %q: %v", key, err)
+	}
+}
+
+// TestShipStateReport_LinkedLearningsCountsTheActiveWorktree pins that the count
+// reads the items of workDir, counts a group one time, and ignores other runs.
+func TestShipStateReport_LinkedLearningsCountsTheActiveWorktree(t *testing.T) {
+	root := shipReportRoot(t)
+	workDir := t.TempDir()
+	createShipReportState(t, root, nil)
+	at := time.Date(2025, 6, 15, 10, 0, 0, 0, time.UTC)
+	shipReportLearning(t, root, at, "## main only", shipLearningsRunID, "main")
+	shipReportLearning(t, workDir, at, "## one", shipLearningsRunID, "line one")
+	shipReportLearning(t, workDir, at.Add(time.Second), "## one", shipLearningsRunID, "line two")
+	shipReportLearning(t, workDir, at.Add(2*time.Second), "## two", "other-run", "other")
+	shipReportLearning(t, workDir, at.Add(3*time.Second), "## three", shipLearningsRunID, "three")
+
+	result, err := shipState(root, workDir, ShipStateIn{Action: "report", Detail: map[string]any{"branch": shipReportBranch}}, fixedClock(testNow))
+	if err != nil {
+		t.Fatalf("report: unexpected error: %v", err)
+	}
+	out := result.(ShipRunReportOut)
+	if out.LinkedLearnings != 2 {
+		t.Errorf("LinkedLearnings = %d, want 2", out.LinkedLearnings)
+	}
+	if !strings.Contains(out.Display, "- Linked learnings: 2") {
+		t.Errorf("display missing the count line:\n%s", out.Display)
+	}
+}
+
+func TestShipStateReport_LinkedLearningsUnreadableDirectoryWarns(t *testing.T) {
+	root := shipReportRoot(t)
+	createShipReportState(t, root, nil)
+	// A file in place of the item directory makes the directory unreadable.
+	writeFile(t, items.Dir(root), "not a directory")
+
+	out := runShipReport(t, root, nil)
+	if out.LinkedLearnings != 0 {
+		t.Errorf("LinkedLearnings = %d, want 0", out.LinkedLearnings)
+	}
+	warnings := 0
+	for _, issue := range out.Issues {
+		if sum, _ := issue.(map[string]any)["summary"].(string); strings.Contains(sum, "Learnings count failed") {
+			warnings++
+		}
+	}
+	if warnings != 1 {
+		t.Errorf("got %d count warnings, want 1: %+v", warnings, out.Issues)
+	}
+	if !strings.Contains(out.Display, "_No learnings linked to this run._") {
+		t.Errorf("display missing the no-learnings line:\n%s", out.Display)
 	}
 }

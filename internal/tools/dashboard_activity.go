@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -13,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/rnagrodzki/sdlc-plugin/internal/history"
+	"github.com/rnagrodzki/sdlc-plugin/internal/items"
 	"github.com/rnagrodzki/sdlc-plugin/internal/mcpserver"
 	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
 	"github.com/rnagrodzki/sdlc-plugin/internal/telemetry"
@@ -40,11 +42,9 @@ const dashboardSessionActiveWithin = 30 * time.Minute
 // text instead.
 var dashboardLearningHeadingRe = regexp.MustCompile(`(?m)^##\s+\S+\s+—\s*(.+)$`)
 
-// dashboardLearningRunTagRe matches the "<!-- sdlc:run=X branch=Y -->"
-// comment learningsAppend (learnings.go) prepends to a tagged entry,
-// capturing both the run ID and the branch. Mirrors learningsRunTagRe
-// (learnings.go), which captures only the branch.
-var dashboardLearningRunTagRe = regexp.MustCompile(`(?m)^<!--[ \t]*sdlc:run=(\S+)[ \t]+branch=(\S*)[ \t]*-->`)
+// dashboardDescriptionMax bounds the description of a deferred row to this many
+// runes. The item file keeps the full text, and GET /api/item returns it.
+const dashboardDescriptionMax = 2000
 
 // dashboardHistoryLimit is the number of runs.jsonl rows the History tab shows.
 const dashboardHistoryLimit = 50
@@ -75,28 +75,14 @@ func collectActivity(root string, now time.Time) dashboardActivityOut {
 	if out.sessionsErr != nil {
 		out.warnings = append(out.warnings, "Session evidence unread: "+out.sessionsErr.Error())
 	}
-	var err error
-	if out.learnings, err = dashboardRecentLearnings(root, now); err != nil {
-		out.warnings = append(out.warnings, "Learnings log unread: "+err.Error())
-	}
-	if out.deferred, err = dashboardOpenDeferred(root); err != nil {
-		out.warnings = append(out.warnings, dashboardDeferredWarning(root, err))
-	}
+	var learningsErr, deferredErr, err error
+	out.learnings, learningsErr = dashboardLearnings(root, now)
+	out.deferred, deferredErr = dashboardOpenDeferred(root, now)
+	out.warnings = append(out.warnings, dashboardItemWarningTexts(learningsErr, deferredErr)...)
 	if out.history, err = dashboardRecentRuns(root); err != nil {
 		out.warnings = append(out.warnings, "Run history unread: "+err.Error())
 	}
 	return out
-}
-
-// dashboardDeferredWarning returns the repo warning for err, the read error of
-// the deferred.json file of root. A file over the size limit gets its own text
-// with the fix, because the read error does not name the file path.
-func dashboardDeferredWarning(root string, err error) string {
-	if errors.Is(err, history.ErrDeferredTooLarge) {
-		path := history.NewFileWriter(paths.HistoryDir(root)).DeferredPath()
-		return fmt.Sprintf("Deferred items unread: %s is larger than %s. Remove resolved items from the file by hand.", path, dashboardDeleteReadMaxText)
-	}
-	return "Deferred items unread: " + err.Error()
 }
 
 // dashboardEvent is one evidence line reduced to what a session timeline
@@ -339,78 +325,244 @@ func dashboardPreview(s string) string {
 	return telemetry.TruncateRunes(telemetry.Redact(s), dashboardPreviewTextMax)
 }
 
-// dashboardRecentLearnings reads root's learnings log and returns the
-// entries dated within dashboardHistoryWindow (24 h) of now, newest first.
-// An entry with no parsable ISO date anywhere in its text is skipped: there
-// is no way to confirm it falls in the window.
-//
-// The split entries of the log come from the parse cache, which is built
-// again when the log changes. The window rule uses the now of each call. A
-// missing log gives nil and no error. A log that cannot be read gives nil and
-// the read error.
-//
-// The entry date is day-granularity only (no time of day), so "within the
-// window" is a date-string comparison against the inclusive range
-// [today - window, today] rather than a duration check against a
-// midnight-parsed timestamp — the latter would drop an entry from
-// yesterday evening even though it is well inside the last 24h.
-func dashboardRecentLearnings(root string, now time.Time) ([]DashboardLearning, error) {
-	logPath := learningsLogPath(root)
-	entries, err := dashboardCached(dashboardCacheKey(root, "learnings"), []string{logPath}, func() ([]string, error) {
-		return dashboardLearningEntries(logPath)
-	})
-	if err != nil {
-		return nil, err
-	}
+// errDashboardItemUnread is the build error of dashboardItems for a list that
+// misses an item file that could not be read. The parse cache then does not
+// keep the list: a change of the file mode changes neither size nor time.
+var errDashboardItemUnread = errors.New("an item file could not be read")
 
-	today := now.UTC().Format("2006-01-02")
-	oldest := now.Add(-dashboardHistoryWindow).UTC().Format("2006-01-02")
+// dashboardItemWarnings is the error of dashboardLearnings and
+// dashboardOpenDeferred. Each element is one warning text for the repo. The
+// rows that come with it are right, except for the parts that a text names.
+type dashboardItemWarnings []string
 
-	var out []DashboardLearning
-	for _, raw := range entries {
-		entry := strings.TrimSpace(raw)
+// Error returns the warning texts, one on each line.
+func (w dashboardItemWarnings) Error() string { return strings.Join(w, "\n") }
 
-		dateStr := learningsDateRe.FindString(entry)
-		if dateStr == "" || dateStr < oldest || dateStr > today {
+// dashboardItemWarningTexts returns the warning texts of errs, each text one
+// time. The two item lists come from the same files, so both errors hold the
+// text of a bad file.
+func dashboardItemWarningTexts(errs ...error) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, err := range errs {
+		var texts dashboardItemWarnings
+		if !errors.As(err, &texts) {
 			continue
 		}
-
-		var runID, branch string
-		if m := dashboardLearningRunTagRe.FindStringSubmatch(entry); m != nil {
-			runID, branch = m[1], m[2]
+		for _, text := range texts {
+			if !seen[text] {
+				seen[text] = true
+				out = append(out, text)
+			}
 		}
-
-		out = append(out, DashboardLearning{
-			Date:    dateStr,
-			Heading: dashboardLearningHeading(entry),
-			RunID:   runID,
-			Branch:  branch,
-			// [] when empty, never null.
-			RepeatIDs: []string{},
-		})
 	}
-
-	// Log entries are appended oldest-last, so out is oldest-first here;
-	// reverse it to match the timeline's newest-first convention.
-	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
-		out[i], out[j] = out[j], out[i]
-	}
-	return out, nil
+	return out
 }
 
-// dashboardLearningEntries reads the learnings log at path and returns its
-// entries, split as learningsSplitEntries splits them. A log that does not
-// exist gives no entries and no error.
-func dashboardLearningEntries(path string) ([]string, error) {
-	data, err := os.ReadFile(path)
+// dashboardItemList is the parsed content of the item files of one repo. The
+// parse cache shares it between calls, so InGit is false in each row: a commit
+// changes InGit and no item file.
+type dashboardItemList struct {
+	learnings []DashboardLearning
+	deferred  []DashboardDeferred
+	warnings  dashboardItemWarnings // one text for each skipped file
+}
+
+// dashboardLearnings returns one row for each learning item of root, newest
+// first, with no time limit. A missing item directory gives nil and no error.
+//
+// The error is nil or a dashboardItemWarnings. The rows of the files that could
+// be read come with it.
+func dashboardLearnings(root string, now time.Time) ([]DashboardLearning, error) {
+	list := dashboardItems(root)
+	rows := slices.Clone(list.learnings)
+	inHead, err := dashboardItemsHead(root, now, len(rows), list.warnings)
+	for i := range rows {
+		rows[i].InGit = dashboardRowInGit(rows[i].ID, rows[i].RepeatIDs, inHead)
+	}
+	return rows, err
+}
+
+// dashboardOpenDeferred returns one row for each deferred item of root, high
+// priority first and oldest Created first in each priority group. A missing
+// item directory gives nil and no error.
+//
+// The error is nil or a dashboardItemWarnings. The rows of the files that could
+// be read come with it.
+func dashboardOpenDeferred(root string, now time.Time) ([]DashboardDeferred, error) {
+	list := dashboardItems(root)
+	rows := slices.Clone(list.deferred)
+	inHead, err := dashboardItemsHead(root, now, len(rows), list.warnings)
+	for i := range rows {
+		rows[i].InGit = dashboardRowInGit(rows[i].ID, rows[i].RepeatIDs, inHead)
+	}
+	return rows, err
+}
+
+// dashboardItems returns the item rows of root from the parse cache. The list is
+// built again when the name, the size or the time of an entry of the item
+// directory changes. A directory that cannot be read gives no rows and one
+// warning, and the cache does not keep that result.
+func dashboardItems(root string) dashboardItemList {
+	files, err := dashboardItemFiles(root)
+	if err != nil {
+		return dashboardItemsUnread(err)
+	}
+	list, err := dashboardCached(dashboardCacheKey(root, "items"), files, func() (dashboardItemList, error) {
+		return dashboardBuildItems(root)
+	})
+	if err != nil && !errors.Is(err, errDashboardItemUnread) {
+		return dashboardItemsUnread(err)
+	}
+	return list
+}
+
+// dashboardItemsUnread is the list for an item directory that cannot be read.
+func dashboardItemsUnread(err error) dashboardItemList {
+	return dashboardItemList{warnings: dashboardItemWarnings{"Item files unread: " + items.MaskLine(err.Error())}}
+}
+
+// dashboardItemFiles returns the path of each entry of the item directory of
+// root, sorted by name. An entry that is not an item file is in the list too,
+// because it gives a warning. A missing directory has no entries.
+func dashboardItemFiles(root string) ([]string, error) {
+	dir := items.Dir(root)
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, nil
 		}
 		return nil, err
 	}
-	_, entries := learningsSplitEntries(string(data))
-	return entries, nil
+	files := make([]string, 0, len(entries))
+	for _, e := range entries {
+		files = append(files, filepath.Join(dir, e.Name()))
+	}
+	return files, nil
+}
+
+// dashboardBuildItems reads the item files of root one time for both kinds and
+// returns their rows. The error is the error of items.List, or
+// errDashboardItemUnread when one file could not be read; the list then holds
+// the other files.
+func dashboardBuildItems(root string) (dashboardItemList, error) {
+	groups, warnings, err := items.List(root, "")
+	if err != nil {
+		return dashboardItemList{}, err
+	}
+	list := dashboardItemList{warnings: warnings}
+	for _, g := range groups {
+		if g.Root.Kind == items.KindLearning {
+			list.learnings = append(list.learnings, dashboardLearningRow(g))
+		} else {
+			list.deferred = append(list.deferred, dashboardDeferredRow(g))
+		}
+	}
+	// The groups are oldest first.
+	slices.Reverse(list.learnings)
+	sort.SliceStable(list.deferred, func(i, j int) bool {
+		a, b := list.deferred[i], list.deferred[j]
+		if ra, rb := dashboardPriorityRank(a.Priority), dashboardPriorityRank(b.Priority); ra != rb {
+			return ra < rb
+		}
+		return a.Created < b.Created
+	})
+	for _, w := range warnings {
+		if strings.HasPrefix(w, items.ErrRead.Error()) {
+			return list, errDashboardItemUnread
+		}
+	}
+	return list, nil
+}
+
+// dashboardPriorityRank is the place of a priority group in the deferred list.
+// An item with no priority comes last.
+func dashboardPriorityRank(priority string) int {
+	switch priority {
+	case history.PriorityHigh:
+		return 0
+	case history.PriorityMedium:
+		return 1
+	case history.PriorityLow:
+		return 2
+	}
+	return 3
+}
+
+// dashboardLearningRow returns the row of a learning group. Date is the date in
+// the first line of the text, or the day of Created when that line has none.
+func dashboardLearningRow(g items.Group) DashboardLearning {
+	first, _, _ := strings.Cut(g.Root.Body, "\n")
+	return DashboardLearning{
+		ID:        g.Root.ID,
+		Created:   g.Root.Created,
+		Date:      learningsDateRe.FindString(first + "\n" + g.Root.Created),
+		Heading:   dashboardLearningHeading(g.Root.Body),
+		RunID:     g.Root.Run,
+		Branch:    g.Root.Branch,
+		Repeats:   len(g.Repeats),
+		RepeatIDs: dashboardRepeatIDs(g),
+	}
+}
+
+// dashboardDeferredRow returns the row of a deferred group. The description
+// holds the text of the root item and of each repeat, cut to
+// dashboardDescriptionMax runes.
+func dashboardDeferredRow(g items.Group) DashboardDeferred {
+	row := g.Row()
+	return DashboardDeferred{
+		ID:          row.ID,
+		Priority:    row.Priority,
+		Description: telemetry.TruncateRunes(row.Description, dashboardDescriptionMax),
+		Created:     row.Created,
+		Source:      row.Source,
+		Severity:    row.Severity,
+		File:        row.File,
+		Line:        row.Line,
+		Reason:      row.Reason,
+		Repeats:     row.Repeats,
+		RepeatIDs:   dashboardRepeatIDs(g),
+	}
+}
+
+// dashboardRepeatIDs returns the ids of the repeats of g, oldest first. It is
+// [] when empty, never null.
+func dashboardRepeatIDs(g items.Group) []string {
+	ids := make([]string, 0, len(g.Repeats))
+	for _, r := range g.Repeats {
+		ids = append(ids, r.ID)
+	}
+	return ids
+}
+
+// dashboardItemsHead returns the item files in the last commit of root, for a
+// list of rows rows. With no row it runs no git command. The error holds
+// warnings, and one text more when git fails; it is nil when there is no text.
+func dashboardItemsHead(root string, now time.Time, rows int, warnings dashboardItemWarnings) (map[string]bool, error) {
+	var inHead map[string]bool
+	if rows > 0 {
+		names, err := itemsInHead(root, now)
+		if err != nil {
+			// warnings is shared with the parse cache: do not append to it.
+			warnings = append(slices.Clone(warnings),
+				"Git state of the item files unknown, each item shows as not in git: "+items.MaskLine(err.Error()))
+		}
+		inHead = names
+	}
+	if len(warnings) == 0 {
+		return inHead, nil
+	}
+	return inHead, warnings
+}
+
+// dashboardRowInGit reports whether inHead holds the file of the item id and of
+// each of its repeats.
+func dashboardRowInGit(id string, repeatIDs []string, inHead map[string]bool) bool {
+	g := items.Group{Root: items.Item{ID: id}}
+	for _, r := range repeatIDs {
+		g.Repeats = append(g.Repeats, items.Item{ID: r})
+	}
+	return groupInGit(g, inHead)
 }
 
 // dashboardLearningHeading returns entry's "## <date> — <heading>" text when
@@ -449,10 +601,8 @@ type DashboardLearningBodyOut struct {
 }
 
 // DashboardLearningBody returns the text of the learning in root's log whose
-// date is date and whose heading is heading. Both values are the ones that
-// dashboardRecentLearnings puts in a DashboardLearning row, so the entry is
-// found with the same date and heading parse. The pair is the key: a learning
-// has no id. When two entries share the pair, the newest one (the last in the
+// date is date and whose heading is heading. It reads the old text log, not the
+// item files. The pair is the key: an entry of the log has no id. When two entries share the pair, the newest one (the last in the
 // log) wins, because the snapshot lists the newest entry first.
 //
 // The body passes telemetry.Redact before it is cut, so a secret is never cut
@@ -505,54 +655,6 @@ func dashboardFindLearning(entries []string, date, heading string) int {
 		}
 	}
 	return -1
-}
-
-// dashboardOpenDeferred returns root's open deferred issues as
-// DashboardDeferred rows, high priority first — same grouping and
-// within-group order (Created ascending) as FormatDeferredSummary
-// (internal/history/history.go). Uses DeferredByPriority rather than
-// OpenDeferred directly: DeferredByPriority applies the identical
-// StatusOpen filter internally and also does the priority grouping this
-// function needs, so a separate OpenDeferred call first would be redundant.
-//
-// The rows come from the parse cache, which is built again when
-// deferred.json changes. A file that cannot be read or parsed gives nil and
-// the error of ListDeferred, and the cache does not keep that result.
-func dashboardOpenDeferred(root string) ([]DashboardDeferred, error) {
-	w := history.NewFileWriter(paths.HistoryDir(root))
-	return dashboardCached(dashboardCacheKey(root, "deferred"), []string{w.DeferredPath()}, func() ([]DashboardDeferred, error) {
-		return dashboardBuildDeferred(w)
-	})
-}
-
-// dashboardBuildDeferred lists the open deferred issues of w as
-// DashboardDeferred rows, high priority first. The error is the error of
-// ListDeferred; the rows are then nil.
-func dashboardBuildDeferred(w *history.FileWriter) ([]DashboardDeferred, error) {
-	issues, err := w.ListDeferred()
-	groups := history.DeferredByPriority(issues)
-
-	var out []DashboardDeferred
-	for _, prio := range []string{history.PriorityHigh, history.PriorityMedium, history.PriorityLow} {
-		items := groups[prio]
-		sort.Slice(items, func(i, j int) bool { return items[i].Created < items[j].Created })
-		for _, it := range items {
-			out = append(out, DashboardDeferred{
-				ID:          it.ID,
-				Priority:    it.Priority,
-				Description: it.Description,
-				Created:     it.Created,
-				Source:      it.Source,
-				Severity:    it.Severity,
-				File:        it.File,
-				Line:        it.Line,
-				Reason:      it.Reason,
-				// [] when empty, never null.
-				RepeatIDs: []string{},
-			})
-		}
-	}
-	return out, err
 }
 
 // dashboardRecentRuns returns the newest dashboardHistoryLimit rows of root's

@@ -145,7 +145,7 @@ func (p *dashboardQueuePairs) add(f DashboardFix) {
 // onto the record it matched. So a finding with a deferredId that no fix
 // record carries matched no fix record, and it gets its own queue row. Rule 3
 // stays as the fallback for a finding with no deferredId: an old state file,
-// or a defer call whose deferred.json write failed.
+// or a defer call whose item file write failed.
 func (p *dashboardQueuePairs) covers(file, line, title, deferredID string) bool {
 	if deferredID != "" {
 		return p.ids[deferredID] || p.keys[dashboardQueueKey(file, line, title)]

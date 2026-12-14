@@ -15,6 +15,7 @@ import (
 	"github.com/rnagrodzki/sdlc-plugin/internal/attention"
 	"github.com/rnagrodzki/sdlc-plugin/internal/dashboard"
 	"github.com/rnagrodzki/sdlc-plugin/internal/history"
+	"github.com/rnagrodzki/sdlc-plugin/internal/items"
 	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
 	"github.com/rnagrodzki/sdlc-plugin/internal/tools"
 )
@@ -25,17 +26,16 @@ const (
 	e2ePreplanGone = "e2e-topic"
 	e2ePreplanKept = "e2e-kept-topic"
 
-	e2eDeferredGone = "d-e2e-gone"
-	e2eDeferredKept = "d-e2e-kept"
+	e2eDeferredGone = "20261009T080000Z-aaaaaa"
+	// e2eDeferredRepeat repeats e2eDeferredGone: the delete removes its file too.
+	e2eDeferredRepeat = "20261009T083000Z-bbbbbb"
+	e2eDeferredKept   = "20261009T090000Z-cccccc"
 
-	e2eLearningDate = "2026-10-10"
-	// Heading text of the learning that the test deletes and of the one that stays.
-	e2eLearningGone = "E2E learning to delete"
-	e2eLearningKept = "E2E learning to keep"
+	e2eLearningGone = "20261010T080000Z-dddddd"
+	e2eLearningKept = "20250110T080000Z-eeeeee" // older than 24 hours
 )
 
-// e2eFixedNow is the clock of the test. The snapshot shows learnings of the
-// last 24 hours only, so the learning entries carry the date of this time.
+// e2eFixedNow is the clock of the test.
 var e2eFixedNow = time.Date(2026, 10, 10, 12, 0, 0, 0, time.UTC)
 
 // e2eWriteFile writes data to path and creates the folder of the file.
@@ -50,8 +50,8 @@ func e2eWriteFile(t *testing.T, path, data string) {
 }
 
 // e2eSeedRepo writes two items of each kind to root: preplan topic files,
-// deferred items and learning entries. It uses the same files that the
-// snapshot reads, so no part of the read path is faked.
+// deferred items and learnings. It uses the same files that the snapshot reads,
+// so no part of the read path is faked.
 func e2eSeedRepo(t *testing.T, root string) {
 	t.Helper()
 	preplanDir := filepath.Join(root, paths.DataDir, paths.PreplanSubdir)
@@ -59,20 +59,25 @@ func e2eSeedRepo(t *testing.T, root string) {
 	e2eWriteFile(t, filepath.Join(preplanDir, e2ePreplanGone+".md"), "# Preplan: E2E topic\n\n**Status:** "+tools.PreplanStatuses[1]+"\n")
 	e2eWriteFile(t, filepath.Join(preplanDir, e2ePreplanKept+".md"), "# Preplan: E2E kept topic\n\n**Status:** "+tools.PreplanStatuses[2]+"\n")
 
-	items := []history.DeferredIssue{
-		{ID: e2eDeferredGone, Created: "2026-10-09T08:00:00Z", Source: "review", Priority: history.PriorityHigh, Description: "E2E deferred item to delete", Status: history.StatusOpen},
-		{ID: e2eDeferredKept, Created: "2026-10-09T09:00:00Z", Source: "review", Priority: history.PriorityLow, Description: "E2E deferred item to keep", Status: history.StatusOpen},
+	for _, it := range []items.Item{
+		{ID: e2eDeferredGone, Kind: items.KindDeferred, Key: "k-gone", Priority: history.PriorityHigh, Body: "E2E deferred item to delete"},
+		{ID: e2eDeferredRepeat, Kind: items.KindDeferred, Key: "k-gone", Parent: e2eDeferredGone, Body: "a later line"},
+		{ID: e2eDeferredKept, Kind: items.KindDeferred, Key: "k-kept", Priority: history.PriorityLow, Body: "E2E deferred item to keep"},
+		{ID: e2eLearningGone, Kind: items.KindLearning, Key: "l-gone", Body: "## 2026-10-10 — E2E learning to delete"},
+		{ID: e2eLearningKept, Kind: items.KindLearning, Key: "l-kept", Body: "## 2025-01-10 — E2E learning to keep"},
+	} {
+		it.Created = "2026-10-09T08:00:00Z"
+		data, err := it.Render()
+		if err != nil {
+			t.Fatal(err)
+		}
+		e2eWriteFile(t, e2eItemPath(root, it.ID), string(data))
 	}
-	data, err := json.MarshalIndent(items, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	e2eWriteFile(t, history.NewFileWriter(paths.HistoryDir(root)).DeferredPath(), string(data)+"\n")
+}
 
-	log := "# SDLC Execution Learnings\n" +
-		"\n## " + e2eLearningDate + " — " + e2eLearningKept + "\nThis entry stays.\n" +
-		"\n## " + e2eLearningDate + " — " + e2eLearningGone + "\nThis entry goes.\n"
-	e2eWriteFile(t, filepath.Join(root, paths.DataDir, paths.LearningsSubdir, "log.md"), log)
+// e2eItemPath returns the path of the item file of id under root.
+func e2eItemPath(root, id string) string {
+	return filepath.Join(items.Dir(root), id+".md")
 }
 
 // e2eSnapshot sends GET /api/snapshot to h and returns the one repo with the
@@ -119,40 +124,21 @@ func e2eHasDeferred(repo tools.DashboardRepo, id string) bool {
 	return false
 }
 
-// e2eHasLearning reports whether repo lists the learning with date and heading.
-func e2eHasLearning(repo tools.DashboardRepo, date, heading string) bool {
+// e2eHasLearning reports whether repo lists the learning with id.
+func e2eHasLearning(repo tools.DashboardRepo, id string) bool {
 	for _, l := range repo.Learnings {
-		if l.Date == date && l.Heading == heading {
+		if l.ID == id {
 			return true
 		}
 	}
 	return false
 }
 
-// e2eDelete sends one delete request with the mutation headers and returns the
-// decoded 200 body.
-func e2eDelete(t *testing.T, h http.Handler, path string, body map[string]string) tools.DashboardDeleteOut {
-	t.Helper()
-	raw, err := json.Marshal(body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rec := postJSON(h, path, string(raw), mutationHeader())
-	if rec.Code != http.StatusOK {
-		t.Fatalf("POST %s status = %d; want 200 (body %q)", path, rec.Code, rec.Body.String())
-	}
-	var out tools.DashboardDeleteOut
-	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
-		t.Fatalf("POST %s: decode body %q: %v", path, rec.Body.String(), err)
-	}
-	return out
-}
-
-// TestE2E_DeleteEachKind runs the three delete routes against the real
-// snapshot collector and the real delete functions on a temp repo. For each
-// kind it checks: the item is in the snapshot, the delete answers deleted,
-// the next snapshot has no item, and a second delete answers alreadyGone. An
-// item of the same kind that the test does not delete stays in the snapshot.
+// TestE2E_DeleteEachKind runs the two delete routes against the real snapshot
+// collector and the real delete functions on a temp repo. For each kind it
+// checks: the item is in the snapshot, the delete answers deleted, the next
+// snapshot has no item, and a second delete answers alreadyGone. An item of the
+// same kind that the test does not delete stays in the snapshot.
 func TestE2E_DeleteEachKind(t *testing.T) {
 	oldNow := now
 	now = func() time.Time { return e2eFixedNow }
@@ -169,37 +155,36 @@ func TestE2E_DeleteEachKind(t *testing.T) {
 		return tools.CollectDashboardSnapshot(roots, at, "test")
 	}
 	o.DeletePreplan = tools.DashboardDeletePreplan
-	o.DeleteDeferred = tools.DashboardDeleteDeferred
-	o.DeleteLearning = tools.DashboardDeleteLearning
+	o.ItemDelete = tools.DashboardItemDelete
 	h := newHandler(context.Background(), o, testToken, 4242, e2eFixedNow, func() {})
+
+	preplanBody := map[string]string{"repo": repoRoot, "slug": e2ePreplanGone}
+	itemIDs := map[string]string{"deferred": e2eDeferredGone, "learning": e2eLearningGone}
+	itemBody := func(id string) map[string]any { return map[string]any{"repo": repoRoot, "ids": []string{id}} }
 
 	// Step 1: each item is in the first snapshot.
 	before := e2eSnapshot(t, h, repoRoot)
 	if !e2eHasPreplan(before, e2ePreplanGone) || !e2eHasPreplan(before, e2ePreplanKept) {
 		t.Fatalf("before: preplans = %+v; want %q and %q", before.Preplans, e2ePreplanGone, e2ePreplanKept)
 	}
-	if !e2eHasDeferred(before, e2eDeferredGone) || !e2eHasDeferred(before, e2eDeferredKept) {
+	if len(before.Deferred) != 2 || !e2eHasDeferred(before, e2eDeferredGone) || !e2eHasDeferred(before, e2eDeferredKept) {
 		t.Fatalf("before: deferred = %+v; want %q and %q", before.Deferred, e2eDeferredGone, e2eDeferredKept)
 	}
-	if !e2eHasLearning(before, e2eLearningDate, e2eLearningGone) || !e2eHasLearning(before, e2eLearningDate, e2eLearningKept) {
+	if len(before.Learnings) != 2 || !e2eHasLearning(before, e2eLearningGone) || !e2eHasLearning(before, e2eLearningKept) {
 		t.Fatalf("before: learnings = %+v; want %q and %q", before.Learnings, e2eLearningGone, e2eLearningKept)
 	}
 
-	kinds := []struct {
-		name string
-		path string
-		body map[string]string
-	}{
-		{"preplan", "/api/preplan-delete", map[string]string{"repo": repoRoot, "slug": e2ePreplanGone}},
-		{"deferred", "/api/deferred-delete", map[string]string{"repo": repoRoot, "id": e2eDeferredGone}},
-		{"learning", "/api/learning-delete", map[string]string{"repo": repoRoot, "date": e2eLearningDate, "heading": e2eLearningGone}},
+	// Step 2: each first delete answers 200 with the item deleted.
+	var preplanOut tools.DashboardDeleteOut
+	e2ePost(t, h, "/api/preplan-delete", preplanBody, http.StatusOK, &preplanOut)
+	if !preplanOut.Deleted || preplanOut.AlreadyGone || preplanOut.Message == "" {
+		t.Errorf("preplan delete: out = %+v; want deleted:true, alreadyGone:false and a message", preplanOut)
 	}
-
-	// Step 2: each first delete answers 200 with deleted true.
-	for _, k := range kinds {
-		out := e2eDelete(t, h, k.path, k.body)
-		if !out.Deleted || out.AlreadyGone || out.Message == "" {
-			t.Errorf("%s delete: out = %+v; want deleted:true, alreadyGone:false and a message", k.name, out)
+	for kind, id := range itemIDs {
+		var out tools.DashboardItemDeleteOut
+		e2ePost(t, h, "/api/item-delete", itemBody(id), http.StatusOK, &out)
+		if out.Deleted != 1 || out.AlreadyGone != 0 || len(out.Failed) != 0 || out.Message == "" {
+			t.Errorf("%s delete: out = %+v; want deleted:1, alreadyGone:0, no failed id and a message", kind, out)
 		}
 	}
 
@@ -208,31 +193,43 @@ func TestE2E_DeleteEachKind(t *testing.T) {
 	if e2eHasPreplan(after, e2ePreplanGone) || !e2eHasPreplan(after, e2ePreplanKept) {
 		t.Errorf("after: preplans = %+v; want only %q", after.Preplans, e2ePreplanKept)
 	}
-	if e2eHasDeferred(after, e2eDeferredGone) || !e2eHasDeferred(after, e2eDeferredKept) {
+	if len(after.Deferred) != 1 || !e2eHasDeferred(after, e2eDeferredKept) {
 		t.Errorf("after: deferred = %+v; want only %q", after.Deferred, e2eDeferredKept)
 	}
-	if e2eHasLearning(after, e2eLearningDate, e2eLearningGone) || !e2eHasLearning(after, e2eLearningDate, e2eLearningKept) {
+	if len(after.Learnings) != 1 || !e2eHasLearning(after, e2eLearningKept) {
 		t.Errorf("after: learnings = %+v; want only %q", after.Learnings, e2eLearningKept)
 	}
-	gonePath := filepath.Join(repoRoot, paths.DataDir, paths.PreplanSubdir, e2ePreplanGone+".md")
-	if _, err := os.Stat(gonePath); !os.IsNotExist(err) {
-		t.Errorf("preplan file %s: Stat error = %v; want not exist", gonePath, err)
+	for _, path := range []string{
+		filepath.Join(repoRoot, paths.DataDir, paths.PreplanSubdir, e2ePreplanGone+".md"),
+		e2eItemPath(repoRoot, e2eDeferredGone),
+		e2eItemPath(repoRoot, e2eDeferredRepeat),
+		e2eItemPath(repoRoot, e2eLearningGone),
+	} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("file %s: Stat error = %v; want not exist", path, err)
+		}
 	}
 
-	// Step 4: each second delete answers 200 with alreadyGone true.
-	for _, k := range kinds {
-		out := e2eDelete(t, h, k.path, k.body)
-		if out.Deleted || !out.AlreadyGone || out.Message == "" {
-			t.Errorf("%s second delete: out = %+v; want deleted:false, alreadyGone:true and a message", k.name, out)
+	// Step 4: each second delete answers 200 with alreadyGone.
+	preplanOut = tools.DashboardDeleteOut{}
+	e2ePost(t, h, "/api/preplan-delete", preplanBody, http.StatusOK, &preplanOut)
+	if preplanOut.Deleted || !preplanOut.AlreadyGone || preplanOut.Message == "" {
+		t.Errorf("preplan second delete: out = %+v; want deleted:false, alreadyGone:true and a message", preplanOut)
+	}
+	for kind, id := range itemIDs {
+		var out tools.DashboardItemDeleteOut
+		e2ePost(t, h, "/api/item-delete", itemBody(id), http.StatusOK, &out)
+		if out.Deleted != 0 || out.AlreadyGone != 1 || out.Message == "" {
+			t.Errorf("%s second delete: out = %+v; want deleted:0, alreadyGone:1 and a message", kind, out)
 		}
 	}
 }
 
-// TestE2E_DeleteRefusesEmptyKey sends each delete route a body with an empty
+// TestE2E_DeleteRefusesBadKey sends each delete route a body with an empty
 // or bad key to the real delete functions. The route does not check the key,
 // so the 400 and its message come from the delete function, and no file
 // changes.
-func TestE2E_DeleteRefusesEmptyKey(t *testing.T) {
+func TestE2E_DeleteRefusesBadKey(t *testing.T) {
 	repoRoot := t.TempDir()
 	e2eSeedRepo(t, repoRoot)
 
@@ -241,33 +238,30 @@ func TestE2E_DeleteRefusesEmptyKey(t *testing.T) {
 		return []dashboard.Root{{Root: repoRoot, LastSeen: e2eFixedNow}}, nil
 	}
 	o.DeletePreplan = tools.DashboardDeletePreplan
-	o.DeleteDeferred = tools.DashboardDeleteDeferred
-	o.DeleteLearning = tools.DashboardDeleteLearning
+	o.ItemDelete = tools.DashboardItemDelete
 	h := newHandler(context.Background(), o, testToken, 4242, e2eFixedNow, func() {})
 
 	cases := []struct {
-		name, path, body, message string
+		name, path, body, code, text string // text is a part of the message or of the suggestion
 	}{
-		{"empty slug", "/api/preplan-delete", `{"repo":%q,"slug":""}`, "The slug field is required"},
-		{"slug with .md", "/api/preplan-delete", `{"repo":%q,"slug":"` + e2ePreplanGone + `.md"}`,
+		{"empty slug", "/api/preplan-delete", `{"repo":%q,"slug":""}`, codeBadRequest, "The slug field is required"},
+		{"slug with .md", "/api/preplan-delete", `{"repo":%q,"slug":"` + e2ePreplanGone + `.md"}`, codeBadRequest,
 			`The slug "` + e2ePreplanGone + `.md" ends in .md. Send the file name without .md`},
-		{"empty id", "/api/deferred-delete", `{"repo":%q,"id":""}`, "The id field is required"},
-		{"empty date", "/api/learning-delete", `{"repo":%q,"date":"","heading":"h"}`, "The date field is required"},
-		{"empty heading", "/api/learning-delete", `{"repo":%q,"date":"2026-10-10","heading":""}`, "The heading field is required"},
-		{"bad date", "/api/learning-delete", `{"repo":%q,"date":"10/10/2026","heading":"h"}`, `The date "10/10/2026" is not a YYYY-MM-DD date`},
+		{"no ids", "/api/item-delete", `{"repo":%q,"ids":[]}`, tools.ItemCodeInvalid, "The list of ids is empty."},
+		{"bad id next to a good one", "/api/item-delete", `{"repo":%q,"ids":["` + e2eDeferredGone + `","../x"]}`, tools.ItemCodeInvalid, "is not an item id."},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := postJSON(h, tc.path, fmt.Sprintf(tc.body, repoRoot), mutationHeader())
-			got := wantAPIError(t, rec, http.StatusBadRequest, codeBadRequest)
-			if got.Error.Message != tc.message {
-				t.Errorf("message = %q; want %q", got.Error.Message, tc.message)
+			got := wantAPIError(t, rec, http.StatusBadRequest, tc.code)
+			if !strings.Contains(got.Error.Message+"\n"+got.Error.Suggestion, tc.text) {
+				t.Errorf("error = %+v; want the text %q", got.Error, tc.text)
 			}
 		})
 	}
 
 	after := e2eSnapshotRepo(t, repoRoot)
-	if !e2eHasPreplan(after, e2ePreplanGone) || !e2eHasDeferred(after, e2eDeferredGone) || !e2eHasLearning(after, e2eLearningDate, e2eLearningGone) {
+	if !e2eHasPreplan(after, e2ePreplanGone) || !e2eHasDeferred(after, e2eDeferredGone) || !e2eHasLearning(after, e2eLearningGone) {
 		t.Errorf("a refused delete changed a file: %+v", after)
 	}
 }

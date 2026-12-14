@@ -119,15 +119,37 @@ orchestrator.
 Pass `fromIssue: "<num>"` to the Step 1 tool call.
 
 **When `--failure-text` is `Pending rule edits: <id>`:** this run replays the
-rule edits that an earlier `--auto` run stored as the deferred item `<id>`
-(see Step 5, pending items). `<id>` is the `id` that `deferred_add` returned
-for that item. Deferred triage prints the command:
+rule edits that an earlier `--auto` run stored as a deferred item
+(see Step 5, pending items). `<id>` is an item id or a key. Deferred triage
+prints the command:
 `/sdlc:harden --failure-text "Pending rule edits: <id>" --skill deferred`.
-Pass the text unchanged as `failureText`. The orchestrator reads item `<id>`
-from the manifest's `history.openDeferred` and drafts each listed edit again.
-Each edit then goes through the Step 5 approval gate like any other proposal.
-This skill does not close the item. Step 7 prints the close command
-`/sdlc:deferred --resolve <id>` when every edit is applied or rejected.
+Read the stored items first:
+
+1. Call `ship_state({action:"deferred_list"})`. It returns `{issues, openCount,
+   warnings, next}`. Print each entry of `warnings`: it names an item file that
+   the tool skipped. On a tool error, print the error and its Suggestion, and
+   stop. Nothing changed.
+2. Keep each row of `issues` whose `key` starts with `harden-pending-`. Among
+   them, find the row whose `id` or `key` is `<id>`.
+3. When no row matches, print this line and stop. Nothing changed.
+   `Deferred item <id>: no open item with pending rule edits has this id or key. Check the open items with /sdlc:deferred --list.`
+4. Otherwise the run replays the found row and each other kept row with the
+   same `key`. Two branches that each stored an item give two items with one
+   key after a merge. Print the item ids of the replay, one line each.
+
+Run Steps 1 to 6 one time for each item of the replay, oldest first. Each such
+run is a **pass**. Pass `failureText: "Pending rule edits: <item id>"` with the
+`id` of the row, never a key: the orchestrator finds the item by `id` in the
+manifest's `history.openDeferred`. It drafts each listed edit again, and each
+edit goes through the Step 5 approval gate like any other proposal. In a later
+pass, do not ask again for a `preflight` or `dead-reference` proposal that the
+person skipped in an earlier pass (same `surface`, same `extends`, same
+`removeIds`). Where a step says to go to Step 7, start the next pass instead,
+until the last pass ends. At the end of each pass, make the on-disk check of
+Step 7, then `rm -f` the manifest of the pass. After the last pass, run Step 7
+and Step 8 one time. A `cancel`, a halt or any other stop ends the whole run: no
+later pass starts, and each item of the replay stays open. Step 7 closes each
+finished item by its item id.
 
 **Resolve instructions.** Skip this item when `--no-instructions` or
 `--from-learnings` was passed. Read `--no-instructions` like `--auto`: only from
@@ -233,11 +255,13 @@ sentence: the orchestrator drafts the repair proposals first. This skill does
 the print here. Step 3 does the dispatch, after Step 2 classifies the failure.
 Step 3 does not run when Step 2 builds `RESULT` from a `plugin-defect` hint.
 
-The manifest now includes a `history` section (when `.sdlc-v2/history/` exists)
-with `recentRuns` (last 10 pipeline run records from `runs.jsonl`) and
-`openDeferred` (unresolved deferred issues from `deferred.json`). The section
+The manifest includes a `history` section when there is a run record or an open
+deferred item. It holds `recentRuns` (last 10 pipeline run records from
+`runs.jsonl`) and `openDeferred` (the open deferred items of
+`<ACTIVE_ROOT>/.sdlc-v2/items/`). `<ACTIVE_ROOT>` is the root of the active
+worktree, the same path as `<CONTENT_ROOT>` in Step 3. The section
 also appears when a history read failed: `readErrors` then holds one text for
-each history file that could not be read, and the lists may be incomplete. The
+each history or item file that could not be read, and the lists may be incomplete. The
 orchestrator uses this as additional evidence — e.g. if the same guardrail hit
 appears in 3+ recent runs, proposal severity should escalate.
 
@@ -255,8 +279,9 @@ yet, this array is empty and the rest of the manifest is unaffected.
 
 **Do NOT read the full manifest file contents into the main context yet.**
 Step 2 needs only the classification preview (a small subset), and Step 3 hands
-the full manifest path to the orchestrator agent. The one other read is the
-`--auto` evidence check in Step 5: it reads the `surface`, `ruleId`, `file`
+the full manifest path to the orchestrator agent. The two other reads are the
+`--auto` evidence check in Step 5 and the check for an edit that is already on
+disk in a replay run (Step 7). They read the `surface`, `ruleId`, `file`
 and `token` fields of `surfaces.deadReferences`, and the `surface`, `id` and
 `file` fields of `preflightFindings`, and nothing else.
 
@@ -273,28 +298,39 @@ resume at Step 5 with the grouped results.
 
 #### 1-FL.1 — Read and Parse Entries
 
+Read every page before any other step:
+
 ```
-learnings_log({action: "read"}) → {ok, exists, content}
+learnings_log({action: "read", limit: 200, offset: <offset>}) → {ok, exists, entries, total, warnings, next}
 ```
 
-If `exists == false` or `content` is empty, report `No learnings to triage.`
-and exit cleanly.
+1. Start with `offset: 0`. After each page, add the number of `entries` of the
+   page to the offset. Repeat until the offset reaches `total`, or a page has
+   no `entries`.
+2. Each entry is `{id, key, created, run, branch, body, repeats}`. `key` is the
+   first line of the entry, and `body` is its full text. The `id` names the
+   entry in each later sub-step. An `id` that two pages hold counts one time.
+3. Print each entry of `warnings` once: it names a file that the tool skipped.
+4. **On a tool error for any page:** print the error and its Suggestion, and
+   end the run. Nothing changed. Do not triage the pages that were read, and
+   run no remove call on a part of the entries.
 
-Parse entries **exactly as `learningsRemove` does** — split the full content on
-`\n\n` (double newline), treat block[0] as the header (not a removable entry),
-and number the remaining blocks 1-indexed. Preserve each entry's original index
-throughout — never renumber after filtering.
+No remove call runs before the last page is read. So a removal never moves an
+entry that is not read yet.
+
+If `total` is 0, report `No learnings to triage.`, run Step 7, and end the
+triage run.
 
 #### 1-FL.2 — Filter: Skip Harden-Prefixed Entries
 
-An entry is harden-prefixed when its first line matches the pattern
+An entry is harden-prefixed when its `key` matches the pattern
 `## YYYY-MM-DD — harden:` (em-dash `—`, not a plain hyphen). These entries are
 the skill's own learning-capture output (Step 7) and the plan skill depends on
 their `Dimensions:` line for duplicate-dimension suppression. Skip them — do
 not dispatch, do not remove.
 
 If no candidate entries remain after filtering, report `All learnings entries
-are harden-owned — nothing to triage.` and exit cleanly.
+are harden-owned — nothing to triage.`, run Step 7, and end the triage run.
 
 #### 1-FL.3 — Preview Candidates
 
@@ -303,13 +339,13 @@ Display a compact summary — one line per candidate:
 ```
 harden --from-learnings: {N} candidate entries (of {total} total, {skipped} harden-owned skipped)
 
-  [{index}] {parsed_skill}: {first 80 chars of entry}
-  [{index}] {parsed_skill}: {first 80 chars of entry}
+  [{id}] {parsed_skill}: {first 80 chars of body}
+  [{id}] {parsed_skill}: {first 80 chars of body}
   ...
 ```
 
-Parse the skill name from each entry's header line: pattern
-`## YYYY-MM-DD — <skill>: ...` extracts `<skill>`. When the header does not
+Parse the skill name from each entry's `key`: pattern
+`## YYYY-MM-DD — <skill>: ...` extracts `<skill>`. When the `key` does not
 match this pattern, use `"unknown"` as the skill name.
 
 #### 1-FL.4 — Per-Entry Orchestrator Dispatch
@@ -320,15 +356,14 @@ For each candidate entry, in order:
    ```
    prepare_orchestrator({
      mode: "harden",
-     failureText: "<full entry text>",
+     failureText: "<body of the entry>",
      skill: "<parsed_skill>",
      skipConfigCheck: false,
    }) → { manifestPath, mode, customInstructions, preflightFindingCount, next }
    ```
    `skipConfigCheck: false` — the config-version check is read-only and cheap,
    so it runs on every call, as in the normal path's Step 1. Store the
-   `manifestPath` in a side table alongside the entry's original 1-indexed
-   position.
+   `manifestPath` in a side table alongside the entry's `id`.
 
    **Print the custom instruction block once.** After the first call that
    returns a result, print the **Custom harden instructions** block and the
@@ -370,7 +405,7 @@ For each candidate entry, in order:
    }) → RESULT
    ```
 
-3. Record `{entryIndex, parsedSkill, manifestPath, RESULT}` in the side table.
+3. Record `{entryId, parsedSkill, manifestPath, RESULT}` in the side table.
    If JSON parse of the orchestrator response fails, record the entry as
    errored (no proposals) and continue.
 
@@ -419,22 +454,45 @@ are **addressed** entries.
 A cancel ends the run before this sub-step: no entry is removed (1-FL.7).
 After all proposals have been presented and the apply/skip loop
 completes, determine which entries are **addressed**: an entry is addressed if
-and only if at least one proposal derived from it received an `apply` answer.
-Zero-proposal entries, all-skipped entries, and plugin-defect entries (even if
-error-report was dispatched) are **not** removed. A proposal with
+and only if at least one proposal derived from it received an `apply` answer, or
+it is a **covered** entry (below). Other zero-proposal entries, all-skipped
+entries, and plugin-defect entries (even if error-report was dispatched) are
+**not** removed. A proposal with
 `evidence` `preflight` or `dead-reference` does not make an entry
 addressed: it fixes a pre-flight finding or a dead reference, not the
 entry.
 
-Issue a **single** `learnings_log` remove call with all addressed indices:
+**Covered entry.** A run that stopped before its remove call leaves the new
+rules on disk and the entries open. The next run then drafts nothing for such
+an entry. An entry is covered only when all of these are true:
+
+- its `RESULT` is valid, and its classification is `user-code` or `ambiguous`
+- its `RESULT` has no proposal with `evidence: "failure"`
+- `classificationRationale`, or the `reason` of a `skipped.drafts` entry, names
+  an existing rule that covers this failure
+- that rule is on disk now, with that id or file name
+
+Print one line for each covered entry before the remove call:
+`[{id}] rule already present: <rule id or file>`. When one test fails, the entry
+stays open.
+
+Issue a **single** `learnings_log` remove call with the ids of all addressed
+entries:
 
 ```
-learnings_log({action: "remove", indices: [<addressed entry indices>]})
+learnings_log({action: "remove", ids: ["<entry id>", …]})
 ```
 
-Do **not** issue sequential single-index remove calls — each remove rewrites
-the file and shifts entry positions, so sequential calls would delete the wrong
-entries. If no entries were addressed, skip the remove call.
+Do **not** issue one remove call for each entry: one call gives one result to
+report. One call takes at most 500 ids, so split a longer list. An id with no
+file counts as closed, so a repeated call is safe. Print the `next` text of the
+result and each entry of `warnings`: a warning names a file that stays, and its
+entry stays open. If no entries were addressed, skip the remove call.
+
+**On a tool error:** print the error and its Suggestion. The applied rule edits
+stay on disk, and the entries stay open. Then go on with 1-FL.7. A second
+`--from-learnings` run finds the rules there, proposes nothing new for these
+entries, and removes them by id as covered entries.
 
 #### 1-FL.7 — Cleanup
 
@@ -442,7 +500,8 @@ entries. If no entries were addressed, skip the remove call.
 cancel mid-loop, zero-candidate exit, a config-version or project-config
 stop, and normal completion. Then proceed to Step 7 (Learning Capture) as
 usual — except after a config-version or project-config stop, which ends
-the run here, and except after a cancel. A cancel follows the **cancel**
+the run here, except after a read error in 1-FL.1, and except after a cancel.
+A cancel follows the **cancel**
 option of the Step 5 approval gate: record 5e, remove the manifests, run
 no 1-FL.6 remove call and no Step 7.
 
@@ -510,7 +569,7 @@ Read `repository.contentRoot` and `repository.root` from the manifest JSON at
 `manifestPath` (a plain Read + JSON parse — no shell one-liner needed):
 
 - `CONTENT_ROOT` = `repository.contentRoot` (active worktree — dimensions/copilot paths AND `.sdlc-v2/config.toml` guardrail config, all rooted here).
-- `MAIN_ROOT` = `repository.root` (main worktree — pipeline state and learnings only).
+- `MAIN_ROOT` = `repository.root` (main worktree — pipeline state only).
 
 Do NOT recompute either via `git`. Store both. `CONTENT_ROOT` is used
 throughout Step 5 (guardrail, dimension, and copilot-instruction targetFiles,
@@ -758,14 +817,14 @@ Options: **apply** | **skip** | **cancel**
   There is no pending item: only `--auto` runs make one. Run no learnings
   entry (Step 7). In `--from-learnings` mode, also run no 1-FL.6 remove
   call: no learnings entry is removed. `rm -f` every `manifestPath` in the
-  side table (1-FL.7). In a replay run (Step 0), the deferred item stays
-  open.
+  side table (1-FL.7). In a replay run (Step 0), each deferred item of the
+  replay stays open.
 
 **Pending items (`--auto` only).** After the loop ends (all proposals done, or
 a halt in 5a or 5b), and before 5c, write one deferred item for each section that has
-pending proposals. Map the `surface` to the item id:
+pending proposals. Map the `surface` to the key of the item:
 
-| `surface` | Section | Deferred item id |
+| `surface` | Section | Key of the deferred item |
 |---|---|---|
 | `plan-guardrails` | `plan guardrails` | `harden-pending-plan` |
 | `execute-guardrails` | `execute guardrails` | `harden-pending-execute` |
@@ -775,7 +834,7 @@ pending proposals. Map the `surface` to the item id:
 Make one call for each section, with every pending proposal of that section:
 
 ```
-ship_state({action:"deferred_add", detail:{id:"harden-pending-plan", source:"harden-pending", merge:true,
+ship_state({action:"deferred_add", detail:{id:"harden-pending-plan", source:"harden-pending",
   description:"Pending rule edits: plan guardrails\n- merge on plan-guardrails → dry, kiss — covered-by"}})
 ```
 
@@ -797,16 +856,19 @@ ship_state({action:"deferred_add", detail:{id:"harden-pending-plan", source:"har
   No value may hold a line break, `→` or `—`. When a value fails, do not
   store the proposal. List it in full under `Pending (NOT stored — copy them
   by hand)` with the reason `unsafe id: <value>`.
-- `merge:true` adds the new lines to the open item with the same id. A line
-  that the item already holds is not added again, so a second run adds no
-  duplicate.
-- `deferred_add` reads `id`, `created`, `source`, `priority`, `description`
-  and `merge` only. The heading line goes in `description`.
-- The call returns `{ok, id, merged, next}`. The returned `id` is the item
-  that holds the text. It is the id of the table above, or
-  `harden-pending-<section>-<n>` (`<n>` from 2) when the item with the id
-  of the table is resolved. Use the returned `id` as `<id>` in the 5d
+- `detail.id` is the key of the table above. The key is fixed, so each run of
+  a section uses the same one. When an open item has this key, the call adds
+  one file with the new lines only. A line that the item already holds is not
+  added again, so a second run with the same proposals writes no file.
+- `deferred_add` reads `id`, `created`, `source`, `priority` and `description`
+  only. The heading line goes in `description`.
+- The call returns `{ok, id, key, changed, repeats, warnings, next}`. The
+  returned `id` is the item id, for example `20261213T101500Z-3f9a1c`. It is not
+  the key. `changed: false` means that the item holds each line already: the
+  call is ok. Use the returned `id` as `<id>` in the 5d
   summary and in the replay command.
+- The item is a file in `<ACTIVE_ROOT>/.sdlc-v2/items/`. The next commit
+  includes it.
 
 A person replays the item later with
 `/sdlc:harden --failure-text "Pending rule edits: <id>" --skill deferred`,
@@ -1284,8 +1346,7 @@ proposal, so no count of the header line includes it.
 `Pending (needs a person …)` lists the proposals that the Step 5 `--auto`
 table holds back, under the deferred item id of their section (one heading
 for each section). `{id}` is the `id` that the `deferred_add` call of the
-section returned: `harden-pending-<section>`, or
-`harden-pending-<section>-<n>` (see **Pending items** in Step 5). `{ids}` and `{removalReason}` follow the description lines
+section returned: the item id, not the key (see **Pending items** in Step 5). `{ids}` and `{removalReason}` follow the description lines
 of the pending item (`{removalReason}` is `evidence` when `removalReason` is
 `null`). When the `deferred_add` call of a section failed, or a proposal
 failed the id shape check, its proposals go under `Pending (NOT stored —
@@ -1485,8 +1546,8 @@ on the `Dimensions:` line. When no dimension file was created or modified
 
 This line exists so that plan's dimension-coverage gate can
 deterministically suppress duplicate dimension proposals on subsequent runs
-within the same PR commit window, by reading the last 100 lines via
-`learnings_log({action: "read", tailLines: 100})` for recent `harden` entries
+within the same PR commit window, by reading the newest 50 entries via
+`learnings_log({action: "read", limit: 50})` for recent `harden` entries
 whose `Dimensions:` line names the candidate dimension.
 
 The `AmbiguousOffer` line records the Step 5c outcome:
@@ -1504,26 +1565,53 @@ The `AmbiguousOffer` line records the Step 5c outcome:
 Under `--auto`, `Applied:` counts auto-accepted proposals whose write passed
 validation, and `Skipped:` counts skipped, reverted and pending proposals.
 
-`learnings_log`'s `append` action creates `.sdlc-v2/learnings/log.md` (and its
-directory) itself, main-rooted, if they don't already exist — no separate
-filesystem step is needed here.
+The `append` action writes one item file in `<ACTIVE_ROOT>/.sdlc-v2/items/`. It
+makes the directory when there is none, so no separate filesystem step is
+needed here. The next commit includes the file. Make this call before this
+skill returns to its caller: the harden step of `ship` commits after the skill
+returns, so the entry is there before that commit.
 
 **Replay run.** When `failureText` starts with `Pending rule edits:`, this
-run replays the deferred item `<id>` that follows the prefix (Step 0). This
-skill does not close the item. After the learnings entry, print one line:
+run replayed one or more deferred items (Step 0). The call above adds one
+learnings entry for the whole run. After it, decide for each item of the replay
+if it can be closed. Each line `- {action} on {surface} → {ids} — {reason}` of
+the item's `description` is one stored edit. A stored edit is done when one of
+these is true:
 
-The replayed edits are the proposals with `evidence: "failure"`. A pre-flight
-repair or a dead-reference proposal of the same run is not one of them.
+- Its proposal was applied in this run.
+- The person gave its proposal a **skip** answer.
+- No proposal was drafted for it, and the edit is on disk already (table below).
+  An earlier run applied it and ended before it closed the item. Apply nothing.
 
-- When at least one replayed edit exists, and each one was applied or got a
-  **skip** answer from the person:
-  `Every pending rule edit of <id> is applied or rejected. Close the item with /sdlc:deferred --resolve <id>.`
-- When no replayed edit exists (the id is wrong or the item is closed):
-  `Deferred item <id>: no rule edit was drafted. Check the id with /sdlc:deferred --list.`
-- Otherwise: `Deferred item <id> stays open: some rule edits still need a person.`
-  This includes an edit that went to a pending item, was reverted, or was
-  skipped by a check and not by the person (for example `stale oldText`,
-  `check error`, `write failed` or `severity downgrade`).
+The proposal of a stored edit has `evidence: "failure"`, or it has the same
+`action`, `surface` and ids as the stored line. Any other pre-flight repair or
+dead-reference proposal of the pass is not a stored edit. An answer that the
+person gave in an earlier pass of this run counts too. An edit that went to a pending item, was reverted, or was skipped by a check and
+not by the person (for example `stale oldText`, `check error`, `write failed` or
+`severity downgrade`) is not done.
+
+| Stored edit | It is on disk already when |
+|---|---|
+| `remove` | no rule or file of `{ids}` exists |
+| `merge` | the first id of `{ids}` exists, and no later id exists |
+| `repair` with the reason `preflight-finding` | no rule of `{ids}` exists |
+| any other `repair` | the rule exists, the manifest has no `preflightFindings` or `surfaces.deadReferences` entry for it, and Step 1 printed no `Dead-reference check skipped:` text |
+| any other action | never. The edit is not done |
+
+Make this check at the end of the pass, before you remove its manifest. Keep the
+result for this step. Then, for each item:
+
+| Condition | Call | Print |
+|---|---|---|
+| each stored edit of the item is done | `ship_state({action:"deferred_resolve", detail:{id:"<item id>"}})` | `Closed deferred item <id>: every pending rule edit is applied or rejected. The next commit includes the delete.` |
+| at least one stored edit is not done, or the item has no stored edit | none | `Deferred item <id> stays open: some rule edits still need a person.` |
+
+Always pass the item id to `deferred_resolve`, never the key: the call fails for
+a key that two items have. `alreadyClosed: true` is ok: an id with no file counts
+as closed, so a repeated call after an interrupt is safe. On a tool error, print
+the error, its Suggestion and
+`Deferred item <id> is still open. Its rule edits stay applied. Run the same replay again to close it.`
+Then go to the next item.
 
 `rm -f "<manifestPath>"` here if it has not already been removed by an earlier
 step (it should have been — this is a defensive final check, not a new
@@ -1603,8 +1691,8 @@ interrupt), print:
   `plugin-defect` branch (Step 6) and the `ambiguous`-with-payload branch (5c)
   route there.
 - Read the full manifest contents into the main context — Step 2 reads only
-  `failure.*` and `classification_hint`, and the Step 5 `--auto` check reads
-  only the fields that the Step 1 note names (`surface`, `ruleId`, `file`
+  `failure.*` and `classification_hint`, and the Step 5 `--auto` check and the
+  Step 7 replay check read only the fields that the Step 1 note names (`surface`, `ruleId`, `file`
   and `token` of `surfaces.deadReferences`; `surface`, `id` and `file` of
   `preflightFindings`); the orchestrator owns the rest.
 - Auto-dispatch this skill from a caller skill without explicit user selection
@@ -1624,10 +1712,12 @@ interrupt), print:
   `--auto` — stop and offer retry/cancel (or record `Reverted` under
   `--auto`) after 2 rounds, except a severity downgrade, which is skipped
   with no prompt (5a).
-- Issue sequential single-index `learnings_log` remove calls in
-  `--from-learnings` mode — each remove rewrites the file and shifts entry
-  positions. Always collect all addressed indices and issue one batch remove
-  call (1-FL.6).
+- Issue one `learnings_log` remove call for each entry in `--from-learnings`
+  mode. Collect the ids of all addressed entries and issue one call, because one
+  call gives one result to report (1-FL.6).
+- Remove a learnings entry before the last page is read (1-FL.1).
+- Close a deferred item in a replay run by its key, or while one of its stored
+  edits is not done (Step 7).
 
 ## When This Skill Is Invoked
 

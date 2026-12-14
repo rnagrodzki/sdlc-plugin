@@ -1402,7 +1402,7 @@ The `report` action SHALL assemble the end-of-run execution report without writi
 | `cliEvidence` | this branch's evidence lines since the ship start (else the run start), at most 200 |
 | `stepTimings` | ship state steps `{name, status, startedAt, duration, humanWait}` |
 | `guardrailHits` | ids from `guardrailDecisions` with `decideType` `guardrail` |
-| `linkedLearnings` | count of lines in `.sdlc-v2/learnings/log.md` containing `sdlc:run=<runId> ` |
+| `linkedLearnings` | count of failure log item groups in `.sdlc-v2/items/` of the active worktree with `run: <runId>` in one file; an item and its repeats count one time |
 | `path`, `written`, `next` | write results; `next` is empty on a read-only call |
 
 - Buckets: category `drift` → `drifts`; category `done-with-concerns` → `concerns`; other severity `error` → `errors`; other severity `warning` → `warnings`; anything else is dropped.

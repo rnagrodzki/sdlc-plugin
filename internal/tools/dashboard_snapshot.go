@@ -53,8 +53,7 @@ const (
 	// stays on the dashboard after its updatedAt. The state sweep
 	// (state.gc.ttlDays) is a separate rule.
 	dashboardPipelineWindow = 4 * 24 * time.Hour
-	// dashboardHistoryWindow is how far back the dashboard lists open waits
-	// and learnings log entries.
+	// dashboardHistoryWindow is how far back the dashboard lists open waits.
 	dashboardHistoryWindow = 24 * time.Hour
 	// dashboardReviewPrefix starts the folder name of a review run under
 	// runs/ledger/.
@@ -573,7 +572,7 @@ type DashboardDeferred struct {
 // and returns the dashboard snapshot. Roots that name the same repo (a
 // linked worktree's runs/ folder is a symlink to the main worktree's) give
 // one repo entry under the main root. now decides the stalled, pipeline
-// window and 24 h wait and learnings rules; version is copied into the
+// window and 24 h wait rules; version is copied into the
 // snapshot.
 //
 // The large append-only source files of a repo (evidence lines, runs.jsonl,

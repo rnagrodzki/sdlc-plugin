@@ -23,7 +23,7 @@ import (
 // finding (received-review's vocabulary); Reason, when present, is one of
 // history.DeferredReasons() — the same field shipStateDefer records. Line,
 // DeferredID and FixedInRun are optional: DeferredID names the row the
-// finding has in .sdlc-v2/history/deferred.json, and FixedInRun is true when
+// finding has as a deferred item file, and FixedInRun is true when
 // a fix pass of the current ship run already fixed it.
 type HardenClusterFinding struct {
 	File       string `json:"file"`

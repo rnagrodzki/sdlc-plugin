@@ -34,68 +34,6 @@ import (
 	"github.com/rnagrodzki/sdlc-plugin/internal/state"
 )
 
-// ---------------------------------------------------------------------------
-// history seam helpers — the deferred.json writes of execute_state issue-draft
-// go through the historyWriter var, so its tests substitute an in-memory writer
-// and never touch a real history directory.
-// ---------------------------------------------------------------------------
-
-// useMemHistory points historyWriter at a fresh MemWriter for one test and
-// restores the previous writer afterwards. tools tests never call
-// t.Parallel(), so swapping a package var is safe here.
-func useMemHistory(t *testing.T) *history.MemWriter {
-	t.Helper()
-	mem := &history.MemWriter{}
-	prev := historyWriter
-	historyWriter = func(string) history.Writer { return mem }
-	t.Cleanup(func() { historyWriter = prev })
-	return mem
-}
-
-// failingHistoryWriter fails every MergeOrAddDeferred with a write error
-// while leaving ListDeferred working, so the best-effort persistence path
-// can be exercised without the read failing first.
-type failingHistoryWriter struct{ history.MemWriter }
-
-// MergeOrAddDeferred fails with a write error and stores nothing.
-func (f *failingHistoryWriter) MergeOrAddDeferred(history.DeferredIssue, bool) (history.DeferredIssue, bool, error) {
-	return history.DeferredIssue{}, false, errors.New("no space left on device")
-}
-
-// useFailingHistory points historyWriter at a writer whose
-// MergeOrAddDeferred always fails, for the "persist failure is surfaced, not
-// swallowed" cases.
-func useFailingHistory(t *testing.T) {
-	t.Helper()
-	prev := historyWriter
-	historyWriter = func(string) history.Writer { return &failingHistoryWriter{} }
-	t.Cleanup(func() { historyWriter = prev })
-}
-
-// listFailingHistoryWriter fails ListDeferred and MergeOrAddDeferred with a
-// read error — an unreadable or corrupt deferred.json. A stateless defer
-// reads the list before it merges, so this covers the earlier of its two
-// failure exits.
-type listFailingHistoryWriter struct{ history.MemWriter }
-
-func (f *listFailingHistoryWriter) ListDeferred() ([]history.DeferredIssue, error) {
-	return nil, errors.New("deferred.json is not readable")
-}
-
-// MergeOrAddDeferred fails with a read error and stores nothing.
-func (f *listFailingHistoryWriter) MergeOrAddDeferred(history.DeferredIssue, bool) (history.DeferredIssue, bool, error) {
-	return history.DeferredIssue{}, false, errors.New("deferred.json is not readable")
-}
-
-// useListFailingHistory points historyWriter at a writer whose ListDeferred
-// always fails.
-func useListFailingHistory(t *testing.T) {
-	t.Helper()
-	prev := historyWriter
-	historyWriter = func(string) history.Writer { return &listFailingHistoryWriter{} }
-	t.Cleanup(func() { historyWriter = prev })
-}
-
 // fixedNow returns a now func() time.Time pinned to a stable instant, so
 // timestamp-bearing assertions don't race real wall-clock time.
 func fixedNow(t time.Time) func() time.Time {
@@ -1938,7 +1876,7 @@ func TestShipState_Defer_DescriptionCarriesReasoning(t *testing.T) {
 		t.Errorf("reason = %q, want %q", got, history.ReasonNeedsDirection)
 	}
 	// The run-scoped entry carries it too: ship's harden step reads each
-	// deferred finding's body from there, not from deferred.json.
+	// deferred finding's body from there, not from a deferred item file.
 	findings, _ := readStateData(t, path)["deferredFindings"].([]any)
 	if len(findings) != 1 {
 		t.Fatalf("deferredFindings = %v, want 1 entry", findings)
@@ -2089,22 +2027,6 @@ func TestShipState_Defer_BothWritesFailNamesBoth(t *testing.T) {
 	}
 	if !bytes.Equal(before, shipErrReadFile(t, path)) {
 		t.Error("state file changed although the write failed")
-	}
-}
-
-// TestPersistDeferred_SkipsDuplicateID verifies that persistDeferred without
-// merge by id stores one row for an id sent three times.
-func TestPersistDeferred_SkipsDuplicateID(t *testing.T) {
-	mem := useMemHistory(t)
-	issue := history.DeferredIssue{ID: "review-deferred-x-1", Description: "same", Status: "open"}
-
-	for i := 0; i < 3; i++ {
-		if _, _, err := persistDeferred(t.TempDir(), issue, false); err != nil {
-			t.Fatalf("persistDeferred call %d: %v", i, err)
-		}
-	}
-	if len(mem.Deferred) != 1 {
-		t.Errorf("entries for a re-entered write = %d, want 1", len(mem.Deferred))
 	}
 }
 
@@ -2484,30 +2406,6 @@ func TestNextDeferredKey(t *testing.T) {
 	}
 	if got := nextDeferredKey(nil, "p"); got != "p-1" {
 		t.Errorf("nextDeferredKey with no rows = %q, want p-1", got)
-	}
-}
-
-// TestDeferredHandFix pins which failures need a hand edit of deferred.json:
-// a file that does not parse and a file over the size limit, also when the
-// store wraps the error. Every other failure, and no failure, needs none.
-func TestDeferredHandFix(t *testing.T) {
-	tests := []struct {
-		name string
-		err  error
-		want string
-	}{
-		{"too large", fmt.Errorf("%w (9000000 bytes)", history.ErrDeferredTooLarge), dashboardDeleteDeferredLargeSuggestion},
-		{"parse", fmt.Errorf("%w: %w", history.ErrDeferredParse, errors.New("bad json")), dashboardDeleteDeferredParseSuggestion},
-		{"write", fmt.Errorf("%w: %w", history.ErrDeferredWrite, errors.New("disk full")), ""},
-		{"other", errors.New("no space left on device"), ""},
-		{"nil", nil, ""},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := deferredHandFix(tt.err); got != tt.want {
-				t.Errorf("deferredHandFix(%v) = %q, want %q", tt.err, got, tt.want)
-			}
-		})
 	}
 }
 
