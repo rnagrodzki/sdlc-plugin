@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
 )
@@ -333,52 +332,6 @@ func TestDashboardDeleteLearning_WritesThroughSeamWithRebuiltBytes(t *testing.T)
 	}
 	if want := learnDelHeader + "\n" + learnDelMid; string(gotData) != want {
 		t.Errorf("write data = %q, want %q", gotData, want)
-	}
-}
-
-// A row of the snapshot must be deletable with its own date and heading.
-// TestDashboardDeleteLearning_DeletesEachSnapshotRow deletes each row that the snapshot lists, one row at a time.
-func TestDashboardDeleteLearning_DeletesEachSnapshotRow(t *testing.T) {
-	root := t.TempDir()
-	path, _ := learnDelLog(t, root, learnDelOld, learnDelMid, learnDelNew)
-	now := time.Date(2026, 10, 10, 12, 0, 0, 0, time.UTC)
-
-	rows := dashLearnings(t, root, now)
-	if len(rows) != 2 {
-		t.Fatalf("snapshot rows = %d, want 2 (%+v)", len(rows), rows)
-	}
-	for _, row := range rows {
-		out, err := DashboardDeleteLearning(root, row.Date, row.Heading)
-		if err != nil {
-			t.Fatalf("delete %+v: %v", row, err)
-		}
-		if !out.Deleted {
-			t.Errorf("delete %+v: out = %+v, want Deleted", row, out)
-		}
-	}
-	if left := dashLearnings(t, root, now); len(left) != 0 {
-		t.Errorf("rows left in the snapshot: %+v", left)
-	}
-	learnDelWant(t, path, []byte(learnDelHeader+"\n"+learnDelOld))
-}
-
-// learningsRemove and DashboardDeleteLearning share learningsJoin, so the same
-// removal must give the same bytes.
-// TestLearningsJoin_RemoveAndDashboardDeleteAgree checks that learningsRemove and the dashboard delete give the same bytes.
-func TestLearningsJoin_RemoveAndDashboardDeleteAgree(t *testing.T) {
-	viaTool := t.TempDir()
-	viaDash := t.TempDir()
-	toolPath, _ := learnDelLog(t, viaTool, learnDelOld, learnDelMid, learnDelNew)
-	dashPath, _ := learnDelLog(t, viaDash, learnDelOld, learnDelMid, learnDelNew)
-
-	if _, err := learningsLog(viaTool, LearningsLogIn{Action: "remove", Indices: []int{2}}); err != nil {
-		t.Fatalf("learnings_log remove: %v", err)
-	}
-	if _, err := DashboardDeleteLearning(viaDash, "2026-10-09", "Use fsx for store writes"); err != nil {
-		t.Fatalf("DashboardDeleteLearning: %v", err)
-	}
-	if a, b := dashDelReadFile(t, toolPath), dashDelReadFile(t, dashPath); !bytes.Equal(a, b) {
-		t.Errorf("learnings_log remove gave %q, dashboard delete gave %q", a, b)
 	}
 }
 

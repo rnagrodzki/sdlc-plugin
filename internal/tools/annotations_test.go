@@ -109,13 +109,6 @@ var toolAnnotations = map[string]annotationPolicy{
 		openWorld:  false,
 		reason:     "reads .sdlc-v2/config.toml, .sdlc-v2/local.toml and the user-level config file; writes nothing",
 	},
-	"learnings_log": {
-		title:      "Manage learnings log",
-		readOnly:   true,
-		idempotent: false,
-		openWorld:  false,
-		reason:     ".sdlc-v2/learnings/log.md (gitignored, fixed path); not idempotent: append adds a new entry on every call with no duplicate check, and remove deletes by entry position",
-	},
 	"mcp_failure_record": {
 		title:      "Record MCP tool failure",
 		readOnly:   true,
@@ -153,7 +146,7 @@ var toolAnnotations = map[string]annotationPolicy{
 		reason:     "no writes at all: configmigrate.Verify, setupmeta.Sections, gitx.DefaultBranch, git remote get-url, ciScriptDrift are read-only; the managed-section os.WriteFile belongs to setup_write_sections/setup_init, not setupPrepare",
 	},
 
-	// WRITER (17 rows)
+	// WRITER (19 rows)
 	"commit_apply": {
 		title:       "Create a git commit",
 		readOnly:    false,
@@ -281,6 +274,14 @@ var toolAnnotations = map[string]annotationPolicy{
 		idempotent:  false,
 		openWorld:   false,
 		reason:      "config.WriteSection replaces a section wholesale; auto-triggers scaffoldCI on version",
+	},
+	"learnings_log": {
+		title:       "Manage learnings log",
+		readOnly:    false,
+		destructive: true,
+		idempotent:  false,
+		openWorld:   false,
+		reason:      ".sdlc-v2/items (tracked by git); append adds a file, remove deletes files",
 	},
 	"dashboard": {
 		title:       "Start, check, or stop the local dashboard",
@@ -568,8 +569,6 @@ func TestReadOnlyToolsWriteNothingTracked(t *testing.T) {
 				_ = buildExplorePack(root, root, "", "investigate the widget rendering pipeline")
 			case "instructions_resolve":
 				_, _ = instructionsResolve(root, InstructionsResolveIn{Key: "pr"})
-			case "learnings_log":
-				_, _ = learningsLog(root, LearningsLogIn{Action: "append", Entry: "## test entry\nsingle line body, no blank lines"})
 			case "mcp_failure_record":
 				_, _ = mcpFailureRecord(root, MCPFailureRecordIn{Tool: "test_tool", HTTPStatus: 401, ErrorMessage: "unauthorized access"})
 			case "ship_verify_side_effect":
