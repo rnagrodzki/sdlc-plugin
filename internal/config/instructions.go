@@ -48,8 +48,8 @@ const (
 // steps (TestInstructionKeysCoverCanonicalSteps). Both schema enums of
 // $defs.instructionsSection equal this list (TestInstructionKeysMatchSchema).
 var InstructionKeys = []string{"execute", "commit", InstructionKeyReview, InstructionKeyReceivedReview,
-	InstructionKeyCommitFixes, "verify-openspec", "archive-openspec", "harden", "pr",
-	"verify-pipeline", "await-remote-review", "learnings-commit", InstructionKeyShip}
+	InstructionKeyCommitFixes, "verify-openspec", "archive-openspec", "harden", "learnings-commit", "pr",
+	"verify-pipeline", "await-remote-review", InstructionKeyShip}
 
 // StandaloneInstructionKeys are the keys a skill may run outside a ship run.
 var StandaloneInstructionKeys = []string{"execute", "commit", InstructionKeyReview,

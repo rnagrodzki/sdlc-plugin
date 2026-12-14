@@ -84,8 +84,8 @@ var (
 
 // Options configures Serve. Every function field is required except Stop,
 // Archive, ClearCache, LearningBody, DeletePreplan, DeleteDeferred,
-// DeleteLearning, SetPreplanStatus, DeleteRuns, DismissWait, RunDetail and
-// SessionDetail. A route whose function field is nil answers 500 with a
+// DeleteLearning, SetPreplanStatus, DeleteRuns, DismissWait, RunDetail,
+// SessionDetail, ItemGet, ItemSave and ItemDelete. A route whose function field is nil answers 500 with a
 // suggestion instead of failing at start.
 type Options struct {
 	Port    int
@@ -153,12 +153,21 @@ type Options struct {
 	// SetupCreate creates the first config files of one repo (production:
 	// tools.DashboardSetupCreate). POST /api/setup-create calls it.
 	SetupCreate func(root string) (tools.DashboardSetupCreateOut, error)
+	// ItemGet returns one item with the version of its file (production:
+	// tools.DashboardItemGet). GET /api/item calls it.
+	ItemGet func(root, id string) (tools.DashboardItemOut, error)
+	// ItemSave replaces the body, and optionally the priority, of one item
+	// (production: tools.DashboardItemSave). POST /api/item-save calls it.
+	ItemSave func(root, id, version string, body, priority *string) (tools.DashboardItemSaveOut, error)
+	// ItemDelete deletes the items of a list of ids (production:
+	// tools.DashboardItemDelete). POST /api/item-delete calls it.
+	ItemDelete func(root string, ids []string) (tools.DashboardItemDeleteOut, error)
 }
 
 // WithToolRoutes returns o with every route function set to the tools
 // function that production uses: Archive, ClearCache, LearningBody, the
-// delete, status and dismiss functions, the two detail functions, and the four
-// Setup functions.
+// delete, status and dismiss functions, the two detail functions, the four
+// Setup functions, and the three item functions.
 // ClearCache calls clearCache (production: tools.ClearCache) with
 // dashboard.LogPath(), the file that receives the output of the server when it
 // runs in the background. "sdlc dashboard serve" and the browser e2e test both
@@ -182,6 +191,9 @@ func WithToolRoutes(o Options, clearCache func(root, serverLog string, now time.
 	o.SetupState = tools.DashboardSetupState
 	o.SetupSave = tools.DashboardSetupSave
 	o.SetupCreate = tools.DashboardSetupCreate
+	o.ItemGet = tools.DashboardItemGet
+	o.ItemSave = tools.DashboardItemSave
+	o.ItemDelete = tools.DashboardItemDelete
 	return o
 }
 
@@ -354,6 +366,7 @@ func newHandler(ctx context.Context, o Options, token string, pid int, startedAt
 	h.mux.HandleFunc("GET /api/session-detail", h.serveSessionDetail)
 	h.mux.HandleFunc("GET /api/setup-fields", h.serveSetupFields)
 	h.mux.HandleFunc("GET /api/setup-state", h.serveSetupState)
+	h.mux.HandleFunc("GET /api/item", h.serveItem)
 	h.mux.HandleFunc("POST /api/stop", h.serveStop)
 	h.mux.HandleFunc("POST /api/run-archive", h.serveRunArchive)
 	h.mux.HandleFunc("POST /api/cache-clear", h.serveCacheClear)
@@ -365,6 +378,8 @@ func newHandler(ctx context.Context, o Options, token string, pid int, startedAt
 	h.mux.HandleFunc("POST /api/wait-dismiss", h.serveWaitDismiss)
 	h.mux.HandleFunc("POST /api/setup-save", h.serveSetupSave)
 	h.mux.HandleFunc("POST /api/setup-create", h.serveSetupCreate)
+	h.mux.HandleFunc("POST /api/item-save", h.serveItemSave)
+	h.mux.HandleFunc("POST /api/item-delete", h.serveItemDelete)
 	return h
 }
 

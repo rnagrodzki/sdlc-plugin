@@ -22,6 +22,11 @@ import (
 // same line for a replay run.
 const deferredSkillsHardenReplayCmd = `/sdlc:harden --failure-text "Pending rule edits: <id>" --skill deferred`
 
+// deferredSkillsCommitHint is the line that the skill prints after it closes
+// an item. A close deletes the item files, and the next commit includes the
+// delete.
+const deferredSkillsCommitHint = "The item files are deleted. The next commit includes the delete."
+
 var (
 	// deferredSkillsSlashSpanRe matches an inline code span holding a
 	// /sdlc:deferred command. Submatch 1 is the text after the command name.
@@ -46,6 +51,22 @@ func deferredSkillsFlagsOf(re *regexp.Regexp, content string) []map[string]bool 
 		sets = append(sets, flagParityFlagSet(m[1]))
 	}
 	return sets
+}
+
+// deferredSkillsSection returns the text of content from the first start
+// marker up to the first end marker after it. It fails the test when either
+// marker is missing.
+func deferredSkillsSection(t *testing.T, content, start, end string) string {
+	t.Helper()
+	i := strings.Index(content, start)
+	if i < 0 {
+		t.Fatalf("cannot find the marker %q", start)
+	}
+	j := strings.Index(content[i+len(start):], end)
+	if j < 0 {
+		t.Fatalf("cannot find the marker %q after %q", end, start)
+	}
+	return content[i : i+len(start)+j]
 }
 
 func TestDeferredSkillParity(t *testing.T) {
@@ -203,6 +224,109 @@ func TestDeferredSkillParity(t *testing.T) {
 			}
 		}
 		hardenSkillsAssertOnce(t, "deferred/reference.md", reference, "`/ship` passes the finding body, so a `description` can have more than one line.")
+	})
+
+	t.Run("item_files_store_text", func(t *testing.T) {
+		// The store is the item directory of the active worktree. No text of
+		// the two skill files names the old store or gives an item a status.
+		for name, text := range map[string]string{"deferred/SKILL.md": skill, "deferred/reference.md": reference} {
+			for _, banned := range []string{
+				"deferred.json",
+				"history/deferred",
+				"`status`",
+				"`resolved`",
+				"resolved items",
+				"resolved ones",
+				"already-resolved id",
+				"as resolved",
+			} {
+				if strings.Contains(text, banned) {
+					t.Errorf("%s still holds %q, which belongs to the old store", name, banned)
+				}
+			}
+			if !strings.Contains(text, "<ACTIVE_ROOT>/.sdlc-v2/items/") {
+				t.Errorf("%s does not name <ACTIVE_ROOT>/.sdlc-v2/items/", name)
+			}
+		}
+		// The flag and the printed word stay.
+		if !strings.Contains(skill, "--resolve <id>") {
+			t.Error("deferred/SKILL.md lost the --resolve flag")
+		}
+		hardenSkillsAssertOnce(t, "deferred/SKILL.md", skill, "Resolved <id> without filing an issue.")
+	})
+
+	t.Run("call_table_matches_steps", func(t *testing.T) {
+		step2a := deferredSkillsSection(t, skill, "### 2a.", "### 2b.")
+		step2b := deferredSkillsSection(t, skill, "### 2b.", "### 2c.")
+		step2c := deferredSkillsSection(t, skill, "### 2c.", "## Rules")
+
+		// 2a: one list call, every row of the answer is open.
+		hardenSkillsAssertOnce(t, "deferred/SKILL.md 2a", step2a, `ship_state({action:"deferred_list"})`)
+		if strings.Contains(step2a, "deferred_resolve") || strings.Contains(step2a, "whose `status`") {
+			t.Error("deferred/SKILL.md 2a must only list, and must not filter by status")
+		}
+		hardenSkillsAssertOnce(t, "deferred/SKILL.md 2a", step2a, "a markdown table of all rows of `issues`")
+
+		// 2b: the first and only call is deferred_resolve, with an id or a key.
+		resolveCall := `ship_state({action:"deferred_resolve", detail:{id:"<id>"}})`
+		hardenSkillsAssertOnce(t, "deferred/SKILL.md 2b", step2b, resolveCall)
+		if strings.Contains(step2b, `ship_state({action:"deferred_list"`) {
+			t.Error("deferred/SKILL.md 2b calls deferred_list")
+		}
+		hardenSkillsAssertOnce(t, "deferred/SKILL.md 2b", step2b, "`<id>` is an item id or a key.")
+		hardenSkillsAssertOnce(t, "deferred/SKILL.md 2b", step2b, "If `alreadyClosed` is true")
+
+		// 2c: the same call as before.
+		hardenSkillsAssertOnce(t, "deferred/SKILL.md 2c", step2c, `ship_state({action:"deferred_propose_followups"})`)
+
+		// The action contracts: the list has open items only.
+		hardenSkillsAssertOnce(t, "deferred/reference.md", reference, "A closed item has no file, so an id of a closed item is unknown.")
+		hardenSkillsAssertOnce(t, "deferred/reference.md", reference, "`{ok, id, alreadyClosed, warnings, next}`")
+		hardenSkillsAssertOnce(t, "deferred/reference.md", reference, "A key that names two items is an error that lists both item ids, and nothing is deleted.")
+	})
+
+	t.Run("exit_table_texts", func(t *testing.T) {
+		step2b := deferredSkillsSection(t, skill, "### 2b.", "### 2c.")
+
+		// Exits that print a fixed text, each in the step that owns it.
+		hardenSkillsAssertOnce(t, "deferred/SKILL.md", skill, "`/sdlc:deferred [--list | --resolve <id>]`")
+		if n := strings.Count(skill, "print exactly `No deferred items open.` and stop."); n != 2 {
+			t.Errorf("deferred/SKILL.md prints No deferred items open. in %d places, want 2 (2a and 2c)", n)
+		}
+		hardenSkillsAssertOnce(t, "deferred/SKILL.md 2b", step2b, "Print `<id> is already resolved.` and stop. Nothing changed.")
+		hardenSkillsAssertOnce(t, "deferred/SKILL.md 2b", step2b, "Resolved <id> without filing an issue.")
+
+		// The commit hint follows each close: --resolve and the triage close-out.
+		hardenSkillsAssertOnce(t, "deferred/SKILL.md 2b", step2b, deferredSkillsCommitHint)
+		closeOut := deferredSkillsSection(t, reference, "### 5. Close out", "## After a stop or a failed call")
+		hardenSkillsAssertOnce(t, "deferred/reference.md close-out", closeOut, deferredSkillsCommitHint)
+		hardenSkillsAssertOnce(t, "deferred/reference.md close-out", closeOut, "Print one line with three counts: items filed, items resolved without filing, and items still open.")
+
+		// --resolve errors: two matches, an unknown key and any tool error.
+		hardenSkillsAssertOnce(t, "deferred/SKILL.md 2b", step2b, "print the tool's message and its suggestion as they are, and stop. Nothing is deleted.")
+		hardenSkillsAssertOnce(t, "deferred/SKILL.md 2b", step2b, "the error lists both item ids")
+		hardenSkillsAssertOnce(t, "deferred/SKILL.md 2b", step2b, "An unknown key: tell the user to run `/sdlc:deferred --list`")
+
+		// Triage: Skip changes nothing.
+		hardenSkillsAssertOnce(t, "deferred/reference.md", reference, "Option 3 ends the flow. Nothing changes. Every item stays open.")
+	})
+
+	t.Run("later_call_fails", func(t *testing.T) {
+		// deferred_resolve fails after the issue exists: print the link and the
+		// resolve command, keep the item open, file no second issue.
+		hardenSkillsAssertOnce(t, "deferred/reference.md", reference, "If `deferred_resolve` fails after the issue was created, say so, print the issue URL, and tell the user to run `/sdlc:deferred --resolve <id>`. Count the item as still open and go to the next item. Do not file the same issue a second time.")
+		// deferred_resolve of a later picked item fails: earlier items stay closed.
+		hardenSkillsAssertOnce(t, "deferred/reference.md", reference, "If the call returns an error, print the error, count the item as still open and go to the next item. The items closed before stay closed.")
+		// The next entry: the half-changed record shows again.
+		interrupt := deferredSkillsSection(t, reference, "## After a stop or a failed call", "## The issue text")
+		for _, want := range []string{
+			"A new run lists only the open items.",
+			"The flow makes no second issue, because it asks before each issue.",
+			"The second call deletes the root item.",
+			"prints `<id> is already resolved.` and changes nothing.",
+		} {
+			hardenSkillsAssertOnce(t, "deferred/reference.md interrupt section", interrupt, want)
+		}
 	})
 
 	t.Run("tools_and_actions_resolve", func(t *testing.T) {

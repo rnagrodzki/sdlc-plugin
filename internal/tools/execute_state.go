@@ -158,15 +158,14 @@ type DriftLogOut struct {
 	Next       string         `json:"next,omitempty"`
 }
 
-// IssueDraftOut is the output for the issue-draft action. DeferredID echoes
-// the durable deferred.json id this call recorded, and is empty when that
-// write failed. Warnings is populated only in that failure case: the draft is
+// IssueDraftOut is the output for the issue-draft action. DeferredID is the id
+// of the item file this call wrote, and is empty when that write failed. Warnings is populated only in that failure case: the draft is
 // still on the state file and the call still succeeded, but the loss must be
 // visible to the caller rather than swallowed. The field is a []string named
 // "warnings" (matching ExecWaveNarrationOut and ExecTaskNarrationOut) so the
 // Markdown renderer hoists it into its own "## Warnings" section instead of
 // burying it as a field bullet. Next always names the caller's follow-up:
-// nothing on success, the exact deferred_add recovery call on failure.
+// the next step on success, the exact deferred_add call on failure.
 type IssueDraftOut struct {
 	Added       bool     `json:"added"`
 	TotalDrafts int      `json:"totalDrafts"`
@@ -599,7 +598,7 @@ Pass "action" to select an operation. Each action uses a subset of the input fie
 - ledger_skip: Record why a review worker stopped. Requires runId, workerId, reason (stalled|missing|unstopped). runId is the run_id of the review_prepare manifest of this review run. Sets stopReason of that worker's dimension in runs/ledger/<runId>/run.meta with an atomic write (every dimension with that workerId gets it). A later call for the same worker replaces the earlier stopReason. It reads the worker file but never writes one, so ledger_status output does not change. Returns {ok, workerId, stopReason (the reason just recorded), priorStopReason (the reason it replaced; omitted when there was none), warnings (only when the worker file shows the worker already checked out: the dashboard then shows it as done and ignores the stop reason), next}. Fails with a DomainError when runId or workerId is empty or holds characters other than letters, digits, "_" and "-", when reason is not one of the 3 values, when run.meta is missing (a dry run or a run with zero waves has no run.meta; the Suggestion says to pass the run_id from the review_prepare manifest), or when workerId is not a planned dimension of the run (the Suggestion lists the planned worker ids; when run.meta holds no planned dimensions, which is the run.meta that a ledger_checkin writes without review_prepare, the Suggestion says to pass the run_id from the review_prepare manifest). Fails with a DataError when run.meta is not valid JSON, and with an InfraError when run.meta cannot be read or written. A failed call leaves run.meta as it was.
 - log-cli: Append a CLI-captured output block to the run's evidence log. Requires cliCommand. Optional: cliExitCode, cliOutput, branch, wave.
 - drift-log: Append a drift issue and evaluate the server-side stop condition. When accumulated error-severity drift issues exceed the threshold (max(minErrorFloor, ceil(maxErrorRate * totalTasks))), returns {halt:true}. Requires driftSeverity (error|warning|info), driftSummary. Optional: driftDetail, wave, taskId, branch.
-- issue-draft: Append a pending GH issue draft to the state file's pendingIssueDrafts list (append-only — never goes through the context action, never overwrites). The draft title is also recorded durably in .sdlc-v2/history/deferred.json (source "execute-drift", id "execute-drift-<timestamp>-<N>") so it survives state-file GC — no follow-up deferred_add is needed unless warnings is returned. Requires issueDraftTitle, issueDraftBody. Optional: issueDraftLabels, taskId, branch. Returns {added:true, totalDrafts:N, deferredId (the id just written to deferred.json), next}, plus warnings[] when the deferred.json write failed: the call still succeeds, deferredId is omitted, and next names the exact ship_state action=deferred_add recovery call. Do not retry issue-draft to recover — it appends a second draft under a new id.
+- issue-draft: Append a pending GH issue draft to the state file's pendingIssueDrafts list (append-only — never goes through the context action, never overwrites). The draft title is also written as one item file to .sdlc-v2/items/ of the active worktree (source "execute-drift"), so it survives the removal of the state file. Requires issueDraftTitle, issueDraftBody. Optional: issueDraftLabels, taskId, branch. Returns {added:true, totalDrafts:N, deferredId (the item id), next}, plus warnings[] when the item write failed: the call still succeeds, deferredId is absent, and next names the ship_state action=deferred_add call that writes the item. Do not call issue-draft again: it adds a second draft. Errors: the classes of today for a bad input or a run state that cannot be read or written. An item write is never one.
 - decide: Record a guardrail decision (append-only — never goes through the context action, never overwrites; distinct from ship state's own "decide" action, which writes a differently-shaped {step, decision} entry under a different key). Appends {decideType, id, decision, reason} to the state file's guardrailDecisions list. Requires decideType (must be "guardrail"; any other value fails with a DomainError), decideId. Optional: decideDecision (override|harden|cancel|fix; any other value fails with a DomainError), decideReason, branch. Returns {ok:true, action:"decide", next:"..."}.
 - report: Assemble the end-of-run execution report (KD-11). With write omitted or false, this is read-only (never writes state or any file). Gated by config automation.report: {enabled:false} returns {skipped:true, written:false} immediately and nothing else — regardless of write. Otherwise returns {branch, runId, planPath, startedAt, duration, format, waves[{number, status, startedAt, completedAt, duration, tasks[{id, name, status, complexity, risk, filesChanged}], committedSha}], totalTasks, completedTasks, failedTasks, skippedTasks, drifts, errors, warnings, concerns, pendingIssueDrafts, deferredFindings, decisions, path, written, next}. deferredFindings comes from the branch's ship state and leaves out each entry with fixedInRun:true (a finding that the ship fix pass fixed); it is absent when no entry is left. format is "json" or "md" (default) from config, or overridden by the format input field. write:true persists the report under <main worktree>/.sdlc-v2/reports/<runId>-report.<ext> and sets path/written on the response instead of leaving the caller to construct that path itself. For format=json, write:true alone is enough — the tool recomputes and writes the full struct. For format=md, write:true additionally requires body (the caller's own rendered markdown) — the tool persists that exact text rather than rendering it again. Optional: branch, write, format, body.
 - instructions-next — Requires: none. Reads the execute state of this run. On the first call, seeds the execute list from the [instructions] config, then starts the next pending record. Also optional: branch. A record left running is marked failed first ("result not recorded, not run again"). Returns summary, instruction (the record {key, number, source, text, normalQuestions, criticalQuestions, onQuestionNotAllowed, status, outcome, startedAt, endedAt}, or (none) when no record is pending), remaining, failedRunning (the numbers of the records that were still running and that this call marked failed; (none) when none) and next: "Do instruction execute #<n>, then call instruction-record." for a record, "No open instruction for execute. Call cleanup." for (none), "No instructions for execute. Call cleanup." when the execute list is empty. Only a standalone execute run calls it; ship passes --no-instructions on its dispatch.
@@ -1278,12 +1277,12 @@ func execActionDriftLog(root, workDir string, in ExecuteStateIn, now func() time
 // step 10b later reads the accumulated list for one batch
 // approval question under --auto.
 //
-// The draft is also written to .sdlc-v2/history/deferred.json here, at
-// creation (KD-1). data["pendingIssueDrafts"] lives on the run-scoped state
-// file that GC sweeps, so a draft that only ever existed there was lost
-// whenever the ship skill did not reach step 10b — the reported bug. The
-// durable write is best-effort: it never fails the call, but a failure is
-// named in the returned Warning.
+// The draft title is also written as one item file to .sdlc-v2/items/ of the
+// active worktree (workDir) here, at creation (KD-1). data["pendingIssueDrafts"]
+// lives on the run-scoped state file that GC sweeps, so a draft that only ever
+// existed there was lost whenever the ship skill did not reach step 10b — the
+// reported bug. The item write is best-effort: it never fails the call, but a
+// failure is named in the returned Warnings.
 func execActionIssueDraft(root, workDir string, in ExecuteStateIn, now func() time.Time) (any, error) {
 	if strings.TrimSpace(in.IssueDraftTitle) == "" {
 		return nil, &mcpserver.DomainError{Msg: "issueDraftTitle is required", Suggestion: "Provide an issueDraftTitle for the GitHub issue."}
@@ -1304,7 +1303,7 @@ func execActionIssueDraft(root, workDir string, in ExecuteStateIn, now func() ti
 		return nil, err
 	}
 
-	// One timestamp for both stores, so the deferred.json id and the draft's
+	// One timestamp for both stores, so the key of the item and the draft's
 	// own timestamp field always agree.
 	draftTimestamp := now().UTC().Format(time.RFC3339)
 
@@ -1335,41 +1334,56 @@ func execActionIssueDraft(root, workDir string, in ExecuteStateIn, now func() ti
 		total = len(raw)
 	}
 
-	// total is this draft's 1-based position in pendingIssueDrafts. The
-	// timestamp keeps the id collision-free across separate execute runs on
-	// the same branch, where the position restarts at 1; the position
-	// disambiguates two drafts recorded within the same second.
-	issue := history.DeferredIssue{
-		ID:          history.SourceExecuteDrift + "-" + draftTimestamp + "-" + strconv.Itoa(total),
-		Created:     draftTimestamp,
-		Source:      history.SourceExecuteDrift,
-		Priority:    history.PriorityMedium,
-		Description: in.IssueDraftTitle, // title only — DeferredIssue has no body field
-		Status:      history.StatusOpen,
+	out := IssueDraftOut{Added: true, TotalDrafts: total}
+	key, created, listWarnings, itemErr := execWriteDraftItem(workDir, in.IssueDraftTitle, draftTimestamp, now())
+	out.Warnings = append(out.Warnings, listWarnings...)
+	if itemErr != nil {
+		// The draft is on the run state only, so the caller gets the call that
+		// writes the item.
+		warning, next := itemNotWritten(itemErr, key, in.IssueDraftTitle, true)
+		out.Warnings = append(out.Warnings, warning)
+		out.Next = next
+		return out, nil
 	}
-	out := IssueDraftOut{
-		Added:       true,
-		TotalDrafts: total,
-		Next:        "The draft is recorded durably in " + paths.DataDir + "/history/deferred.json. Nothing more is needed for this draft.",
-	}
-	stored, _, persistErr := persistDeferred(root, issue, false)
-	if persistErr == nil {
-		out.DeferredID = stored.ID
-	} else {
-		// The durable copy was lost, so the echoed id points at nothing.
-		out.DeferredID = ""
-		out.Warnings = append(out.Warnings, deferredPersistWarning(persistErr, issue.ID, issue.Description))
-		recordStep := "Record it durably with ship_state action=deferred_add"
-		if fix := deferredHandFixStep(persistErr); fix != "" {
-			// deferred_add fails with the same error until the file is fixed.
-			recordStep = fix + " After that, record it durably with ship_state action=deferred_add"
-		}
-		out.Next = fmt.Sprintf(
-			"The draft is on the run state file only. %s (detail.id=%s, detail.description=%s)."+
-				" Do NOT retry issue-draft: it appends a duplicate draft with a new id.",
-			recordStep, issue.ID, issue.Description)
+	out.Warnings = append(out.Warnings, created.Warnings...)
+	out.DeferredID = created.GroupID
+	out.Next = "Item file written. Continue the wave."
+	if !created.New {
+		out.Next = deferredNoNewTextNext
 	}
 	return out, nil
+}
+
+// execWriteDraftItem writes the title of a draft as one deferred item of source
+// execute-drift in workDir. The key is execute-drift-<timestamp>-<n>, with the
+// smallest n that no item file uses, so two drafts in one second stay two items.
+// A directory that cannot be listed counts as a failed write. key is set also
+// when the write fails: it is the input of the deferred_add call that recovers.
+func execWriteDraftItem(workDir, title, timestamp string, at time.Time) (key string, created items.Created, warnings []string, err error) {
+	deferredKeyMu.Lock()
+	defer deferredKeyMu.Unlock()
+
+	groups, warnings, err := items.List(workDir, items.KindDeferred)
+	rows := groupRows(groups)
+	for _, g := range groups {
+		// A repeat file keeps the key of its own call, and a row shows only the
+		// key of the root.
+		for _, r := range g.Repeats {
+			rows = append(rows, history.DeferredIssue{Key: r.Key})
+		}
+	}
+	key = nextDeferredKey(rows, history.SourceExecuteDrift+"-"+timestamp)
+	if err != nil {
+		return key, items.Created{}, warnings, err
+	}
+	created, err = addDeferredItem(workDir, history.DeferredIssue{
+		Key:         key,
+		Created:     timestamp,
+		Source:      history.SourceExecuteDrift,
+		Priority:    history.PriorityMedium,
+		Description: title, // title only: the item has no body of the draft
+	}, at)
+	return key, created, warnings, err
 }
 
 // ---------------------------------------------------------------------------

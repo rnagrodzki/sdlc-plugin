@@ -1,20 +1,19 @@
 package tools
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rnagrodzki/sdlc-plugin/internal/history"
+	"github.com/rnagrodzki/sdlc-plugin/internal/items"
 	"github.com/rnagrodzki/sdlc-plugin/internal/mcpserver"
 	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
 )
-
-// deferredParseFixStep is dashboardDeleteDeferredParseSuggestion without its
-// closing "then retry": the persist warnings and next texts splice it in
-// before the deferred_add call (deferredHandFixStep).
-const deferredParseFixStep = "Fix the JSON syntax in .sdlc-v2/history/deferred.json by hand."
 
 // ---------------------------------------------------------------------------
 // issue-draft action
@@ -163,251 +162,175 @@ func TestExecState_IssueDraft_AccumulatesAcrossCalls(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// issue-draft: durable persistence to .sdlc-v2/history/deferred.json (KD-1)
+// issue-draft: item file in .sdlc-v2/items/ (KD-1)
 // ---------------------------------------------------------------------------
 
-func TestExecState_IssueDraft_PersistsToDeferredHistory(t *testing.T) {
-	root := t.TempDir()
-	writeFile(t, filepath.Join(root, paths.DataDir, "config.toml"), "")
-	createExecState(t, root, "feat/drafts", map[string]any{"branch": "feat/drafts"})
-	mem := useMemHistory(t)
-
+// issueDraftOnce calls issue-draft for title at the fixed clock and returns the
+// output. The call must succeed: an item write that fails is no error.
+func issueDraftOnce(t *testing.T, root, title string) IssueDraftOut {
+	t.Helper()
 	result, err := executeState(root, root, ExecuteStateIn{
 		Action:          "issue-draft",
 		Branch:          "feat/drafts",
-		IssueDraftTitle: "Fix flaky test",
+		IssueDraftTitle: title,
 		IssueDraftBody:  "The test fails intermittently.",
 		TaskID:          "7",
 	}, fixedClock(testNow))
 	if err != nil {
-		t.Fatalf("issue-draft: %v", err)
+		t.Fatalf("issue-draft %q: %v", title, err)
 	}
-
-	if len(mem.Deferred) != 1 {
-		t.Fatalf("deferred.json entries = %d, want 1", len(mem.Deferred))
-	}
-	ts := testNow.UTC().Format("2006-01-02T15:04:05Z07:00")
-	want := history.DeferredIssue{
-		ID:          "execute-drift-" + ts + "-1",
-		Created:     ts,
-		Source:      "execute-drift",
-		Priority:    "medium",
-		Description: "Fix flaky test", // title only — DeferredIssue has no body field
-		Status:      "open",
-	}
-	if mem.Deferred[0] != want {
-		t.Errorf("deferred entry =\n %+v\nwant\n %+v", mem.Deferred[0], want)
-	}
-
-	// The response echoes the id it just wrote, so the caller can name the
-	// entry in a later deferred operation without reconstructing the format.
 	out, ok := result.(IssueDraftOut)
 	if !ok {
 		t.Fatalf("expected IssueDraftOut, got %T", result)
 	}
-	if out.DeferredID != want.ID {
-		t.Errorf("DeferredID = %q, want %q", out.DeferredID, want.ID)
+	return out
+}
+
+// issueDraftFixture makes a root with an execute run state on feat/drafts.
+func issueDraftFixture(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, paths.DataDir, "config.toml"), "")
+	createExecState(t, root, "feat/drafts", map[string]any{"branch": "feat/drafts"})
+	return root
+}
+
+// issueDraftKey is the key of the nth draft that the fixed clock records.
+func issueDraftKey(n int) string {
+	return fmt.Sprintf("execute-drift-%s-%d", testNow.UTC().Format(time.RFC3339), n)
+}
+
+// Condition: the item write works. One item file of source execute-drift is
+// written, and deferredId is its id.
+func TestExecState_IssueDraft_WritesItemFile(t *testing.T) {
+	root := issueDraftFixture(t)
+
+	out := issueDraftOnce(t, root, "Fix flaky test")
+
+	names := itemFileNames(t, root)
+	if len(names) != 1 {
+		t.Fatalf("item files = %v, want 1", names)
+	}
+	if want := strings.TrimSuffix(names[0], ".md"); out.DeferredID != want {
+		t.Errorf("DeferredID = %q, want the item id %q", out.DeferredID, want)
+	}
+	it, err := items.Get(root, out.DeferredID)
+	if err != nil {
+		t.Fatalf("read the item: %v", err)
+	}
+	want := items.Item{
+		ID:       out.DeferredID,
+		Kind:     items.KindDeferred,
+		Key:      issueDraftKey(1),
+		Created:  testNow.UTC().Format(time.RFC3339),
+		Source:   history.SourceExecuteDrift,
+		Priority: history.PriorityMedium,
+		Body:     "Fix flaky test",
+	}
+	if it.Item.ID != want.ID || it.Item.Kind != want.Kind || it.Item.Key != want.Key || it.Item.Created != want.Created ||
+		it.Item.Source != want.Source || it.Item.Priority != want.Priority || it.Item.Body != want.Body {
+		t.Errorf("item =\n %+v\nwant\n %+v", it.Item, want)
 	}
 	if len(out.Warnings) != 0 {
 		t.Errorf("Warnings = %v, want none", out.Warnings)
 	}
-	if !strings.Contains(out.Next, "durably") {
-		t.Errorf("Next = %q, want it to say the draft is recorded durably", out.Next)
-	}
-	if strings.Contains(out.Next, "deferred_add") {
-		t.Errorf("Next = %q, want no recovery call on the success path", out.Next)
-	}
-}
-
-// Two drafts recorded at the same instant must land as two entries with
-// distinct ids — the 1-based position disambiguates them.
-func TestExecState_IssueDraft_SameTimestampDistinctIDs(t *testing.T) {
-	root := t.TempDir()
-	writeFile(t, filepath.Join(root, paths.DataDir, "config.toml"), "")
-	createExecState(t, root, "feat/drafts", map[string]any{"branch": "feat/drafts"})
-	mem := useMemHistory(t)
-
-	for _, title := range []string{"first issue", "second issue"} {
-		if _, err := executeState(root, root, ExecuteStateIn{
-			Action:          "issue-draft",
-			Branch:          "feat/drafts",
-			IssueDraftTitle: title,
-			IssueDraftBody:  "body for " + title,
-		}, fixedClock(testNow)); err != nil {
-			t.Fatalf("issue-draft %q: %v", title, err)
-		}
-	}
-
-	if len(mem.Deferred) != 2 {
-		t.Fatalf("deferred.json entries = %d, want 2", len(mem.Deferred))
-	}
-	if mem.Deferred[0].ID == mem.Deferred[1].ID {
-		t.Errorf("both entries share id %q, want distinct ids", mem.Deferred[0].ID)
-	}
-	if !strings.HasSuffix(mem.Deferred[0].ID, "-1") || !strings.HasSuffix(mem.Deferred[1].ID, "-2") {
-		t.Errorf("ids = %q, %q; want 1-based position suffixes -1 and -2",
-			mem.Deferred[0].ID, mem.Deferred[1].ID)
-	}
-}
-
-// The same-id guard inside persistDeferred is pinned by
-// TestPersistDeferred_SkipsDuplicateID in ship_state_test.go. It is not
-// reachable from issue-draft: every call appends a draft and derives the id
-// from the new 1-based position, so two calls always mean two distinct ids
-// (TestExecState_IssueDraft_SameTimestampDistinctIDs pins that).
-
-func TestExecState_IssueDraft_PersistFailureWarnsButSucceeds(t *testing.T) {
-	root := t.TempDir()
-	writeFile(t, filepath.Join(root, paths.DataDir, "config.toml"), "")
-	createExecState(t, root, "feat/drafts", map[string]any{"branch": "feat/drafts"})
-	useFailingHistory(t)
-
-	result, err := executeState(root, root, ExecuteStateIn{
-		Action:          "issue-draft",
-		Branch:          "feat/drafts",
-		IssueDraftTitle: "Fix flaky test",
-		IssueDraftBody:  "The test fails intermittently.",
-	}, fixedClock(testNow))
-	if err != nil {
-		t.Fatalf("issue-draft must not fail when deferred.json is unwritable: %v", err)
-	}
-
-	out, ok := result.(IssueDraftOut)
-	if !ok {
-		t.Fatalf("expected IssueDraftOut, got %T", result)
+	if out.Next != "Item file written. Continue the wave." {
+		t.Errorf("Next = %q, want the success text", out.Next)
 	}
 	if !out.Added || out.TotalDrafts != 1 {
 		t.Errorf("out = %+v, want Added=true TotalDrafts=1", out)
 	}
-	// Nothing durable was written, so no id may be echoed.
+	if _, err := os.Stat(filepath.Join(root, paths.DataDir, "history", "deferred.json")); !os.IsNotExist(err) {
+		t.Errorf("deferred.json exists (err %v), want it not written", err)
+	}
+}
+
+// Two drafts recorded at the same instant stay two items: the key gets the
+// smallest free number.
+func TestExecState_IssueDraft_SameTimestampTwoItems(t *testing.T) {
+	root := issueDraftFixture(t)
+
+	first := issueDraftOnce(t, root, "first issue")
+	second := issueDraftOnce(t, root, "second issue")
+
+	if first.DeferredID == "" || second.DeferredID == "" || first.DeferredID == second.DeferredID {
+		t.Fatalf("ids = %q, %q; want two distinct ids", first.DeferredID, second.DeferredID)
+	}
+	for id, key := range map[string]string{first.DeferredID: issueDraftKey(1), second.DeferredID: issueDraftKey(2)} {
+		it, err := items.Get(root, id)
+		if err != nil {
+			t.Fatalf("read item %s: %v", id, err)
+		}
+		if it.Item.Key != key {
+			t.Errorf("item %s key = %q, want %q", id, it.Item.Key, key)
+		}
+	}
+	if names := itemFileNames(t, root); len(names) != 2 {
+		t.Errorf("item files = %v, want 2", names)
+	}
+}
+
+// Condition: the item write fails. A regular file at .sdlc-v2/items fails the
+// list and the write. The call succeeds, the draft stays in the run state, and
+// both texts of itemNotWritten are in the output.
+func TestExecState_IssueDraft_ItemWriteFailureWarnsButSucceeds(t *testing.T) {
+	root := issueDraftFixture(t)
+	blockItemDir(t, root)
+
+	out := issueDraftOnce(t, root, "Fix flaky test")
+
+	if !out.Added || out.TotalDrafts != 1 {
+		t.Errorf("out = %+v, want Added=true TotalDrafts=1", out)
+	}
 	if out.DeferredID != "" {
-		t.Errorf("DeferredID = %q, want empty when the persist failed", out.DeferredID)
+		t.Errorf("DeferredID = %q, want empty: nothing was stored", out.DeferredID)
 	}
-	if len(out.Warnings) != 1 {
-		t.Fatalf("Warnings = %v, want exactly one", out.Warnings)
+	wantWarning, wantNext := itemNotWritten(errors.New("items: read failed"), issueDraftKey(1), "Fix flaky test", true)
+	if len(out.Warnings) != 1 || !strings.HasPrefix(out.Warnings[0], "Item file not written: ") ||
+		!strings.HasSuffix(out.Warnings[0], "The run state holds the item until the cleanup of the run.") {
+		t.Errorf("Warnings = %q, want one like %q", out.Warnings, wantWarning)
 	}
-	warning := out.Warnings[0]
-	if !strings.Contains(warning, "deferred.json") || !strings.Contains(warning, "no space left on device") {
-		t.Errorf("warning = %q, want it to name the deferred.json write failure", warning)
+	if out.Next != wantNext {
+		t.Errorf("Next = %q, want %q", out.Next, wantNext)
 	}
-	// The recovery must be actionable: the exact call, the exact id, and an
-	// explicit "do not retry" (a retry appends a duplicate draft).
-	wantID := "execute-drift-" + testNow.UTC().Format("2006-01-02T15:04:05Z07:00") + "-1"
-	for _, want := range []string{"ship_state action=deferred_add", "detail.id=" + wantID, "detail.description=Fix flaky test", "Do NOT retry issue-draft"} {
+	for _, want := range []string{"ship_state with action deferred_add", "detail.id " + issueDraftKey(1), "detail.description Fix flaky test", "Do not repeat the first call"} {
 		if !strings.Contains(out.Next, want) {
 			t.Errorf("Next = %q, want it to contain %q", out.Next, want)
 		}
 	}
-
-	// The run-scoped write still happened — only the durable one was lost.
+	// The run-scoped write still happened: only the item is missing.
 	data := readExecState(t, root, "feat/drafts")
 	if drafts, _ := data["pendingIssueDrafts"].([]any); len(drafts) != 1 {
 		t.Errorf("pendingIssueDrafts = %v, want 1 entry", drafts)
 	}
-}
-
-// renamingHistoryWriter stores every row under another id than the one it was
-// sent, as the merge does when it adds a row <id>-<n> or merges into an older
-// row. It proves that issue-draft echoes the id the store returns.
-type renamingHistoryWriter struct{ history.MemWriter }
-
-// MergeOrAddDeferred stores issue under the id "stored-" plus its id and
-// returns the stored row.
-func (r *renamingHistoryWriter) MergeOrAddDeferred(issue history.DeferredIssue, _ bool) (history.DeferredIssue, bool, error) {
-	issue.ID = "stored-" + issue.ID
-	if err := r.AddDeferred(issue); err != nil {
-		return history.DeferredIssue{}, false, err
-	}
-	return issue, false, nil
-}
-
-// TestExecState_IssueDraft_DeferredIDIsTheStoredID verifies that issue-draft
-// echoes the id of the row the store returns, not the id it sent.
-func TestExecState_IssueDraft_DeferredIDIsTheStoredID(t *testing.T) {
-	root := t.TempDir()
-	writeFile(t, filepath.Join(root, paths.DataDir, "config.toml"), "")
-	createExecState(t, root, "feat/drafts", map[string]any{"branch": "feat/drafts"})
-	prev := historyWriter
-	historyWriter = func(string) history.Writer { return &renamingHistoryWriter{} }
-	t.Cleanup(func() { historyWriter = prev })
-
-	result, err := executeState(root, root, ExecuteStateIn{
-		Action:          "issue-draft",
-		Branch:          "feat/drafts",
-		IssueDraftTitle: "Fix flaky test",
-		IssueDraftBody:  "The test fails intermittently.",
-	}, fixedClock(testNow))
-	if err != nil {
-		t.Fatalf("issue-draft: %v", err)
-	}
-	out := result.(IssueDraftOut)
-	wantID := "stored-execute-drift-" + testNow.UTC().Format("2006-01-02T15:04:05Z07:00") + "-1"
-	if out.DeferredID != wantID {
-		t.Errorf("DeferredID = %q, want the id the store returned, %q", out.DeferredID, wantID)
+	if got, _ := os.ReadFile(items.Dir(root)); string(got) != "not a directory" {
+		t.Errorf("the file at the item directory path = %q, want it unchanged", got)
 	}
 }
 
-// With the real store, the echoed id names the row on disk.
-func TestExecState_IssueDraft_DeferredIDNamesRowInFile(t *testing.T) {
-	root := t.TempDir()
-	writeFile(t, filepath.Join(root, paths.DataDir, "config.toml"), "")
-	createExecState(t, root, "feat/drafts", map[string]any{"branch": "feat/drafts"})
+// Condition: the item directory is full. The result is the same as a failed
+// write, and next starts with the recovery of the full directory.
+func TestExecState_IssueDraft_FullItemDirectory(t *testing.T) {
+	root := issueDraftFixture(t)
+	fillItemDir(t, root)
 
-	result, err := executeState(root, root, ExecuteStateIn{
-		Action:          "issue-draft",
-		Branch:          "feat/drafts",
-		IssueDraftTitle: "Fix flaky test",
-		IssueDraftBody:  "The test fails intermittently.",
-	}, fixedClock(testNow))
-	if err != nil {
-		t.Fatalf("issue-draft: %v", err)
-	}
-	out := result.(IssueDraftOut)
-	rows, err := history.NewFileWriter(historyDir(root)).ListDeferred()
-	if err != nil {
-		t.Fatalf("read deferred.json: %v", err)
-	}
-	if len(rows) != 1 || out.DeferredID == "" || rows[0].ID != out.DeferredID {
-		t.Errorf("DeferredID = %q, rows = %+v, want one row with that id", out.DeferredID, rows)
-	}
-}
+	out := issueDraftOnce(t, root, "Fix flaky test")
 
-// A deferred.json that does not parse loses the durable copy: no id is echoed.
-func TestExecState_IssueDraft_UnparsableStoreGivesNoDeferredID(t *testing.T) {
-	root := t.TempDir()
-	writeFile(t, filepath.Join(root, paths.DataDir, "config.toml"), "")
-	createExecState(t, root, "feat/drafts", map[string]any{"branch": "feat/drafts"})
-	storePath := filepath.Join(historyDir(root), "deferred.json")
-	writeFile(t, storePath, "{garbage")
-
-	result, err := executeState(root, root, ExecuteStateIn{
-		Action:          "issue-draft",
-		Branch:          "feat/drafts",
-		IssueDraftTitle: "Fix flaky test",
-		IssueDraftBody:  "The test fails intermittently.",
-	}, fixedClock(testNow))
-	if err != nil {
-		t.Fatalf("issue-draft must not fail when deferred.json does not parse: %v", err)
-	}
-	out := result.(IssueDraftOut)
 	if out.DeferredID != "" {
-		t.Errorf("DeferredID = %q, want empty when the store could not be read", out.DeferredID)
+		t.Errorf("DeferredID = %q, want empty", out.DeferredID)
 	}
-	if len(out.Warnings) != 1 || !strings.Contains(out.Warnings[0], "does not parse") {
-		t.Errorf("Warnings = %v, want one that names the parse failure", out.Warnings)
+	if len(out.Warnings) != 1 || !strings.HasPrefix(out.Warnings[0], "Item file not written: ") {
+		t.Errorf("Warnings = %q, want one for the failed write", out.Warnings)
 	}
-	// deferred_add fails on the same file, so both texts name the hand edit
-	// before the deferred_add call.
-	if len(out.Warnings) == 1 && !strings.Contains(out.Warnings[0], deferredParseFixStep+" After that, recover it with ship_state action=deferred_add") {
-		t.Errorf("Warnings[0] = %q, want the hand edit before the deferred_add call", out.Warnings[0])
+	if !strings.HasPrefix(out.Next, itemsFullRecovery+" Call ship_state with action deferred_add") {
+		t.Errorf("Next = %q, want the recovery first", out.Next)
 	}
-	for _, want := range []string{deferredParseFixStep + " After that, record it durably with ship_state action=deferred_add", "Do NOT retry issue-draft"} {
-		if !strings.Contains(out.Next, want) {
-			t.Errorf("Next = %q, want it to contain %q", out.Next, want)
-		}
+	if got := len(itemFileNames(t, root)); got != items.MaxFiles {
+		t.Errorf("item files = %d, want %d: no file added", got, items.MaxFiles)
 	}
-	if got, _ := os.ReadFile(storePath); string(got) != "{garbage" {
-		t.Errorf("deferred.json = %q, want it unchanged", got)
+	data := readExecState(t, root, "feat/drafts")
+	if drafts, _ := data["pendingIssueDrafts"].([]any); len(drafts) != 1 {
+		t.Errorf("pendingIssueDrafts = %v, want 1 entry", drafts)
 	}
 }
 

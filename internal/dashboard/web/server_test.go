@@ -478,6 +478,9 @@ func TestHandler_HostCheck(t *testing.T) {
 		{"GET", "/api/setup-state?repo=%2Frepo%2Fa"},
 		{"POST", "/api/setup-save"},
 		{"POST", "/api/setup-create"},
+		{"GET", "/api/item?repo=%2Frepo%2Fa&id=20261213T101500Z-3f9a1c"},
+		{"POST", "/api/item-save"},
+		{"POST", "/api/item-delete"},
 		{"GET", "/api/learning?repo=%2Frepo%2Fa&date=2026-10-08&heading=x"},
 		{"GET", "/nope"},
 	}
@@ -554,6 +557,13 @@ func TestHandler_Routes(t *testing.T) {
 		{"PUT", "/api/setup-save", 405},
 		{"GET", "/api/setup-create", 405},
 		{"PUT", "/api/setup-create", 405},
+		{"POST", "/api/item", 405},
+		{"PUT", "/api/item", 405},
+		{"DELETE", "/api/item", 405},
+		{"GET", "/api/item-save", 405},
+		{"PUT", "/api/item-save", 405},
+		{"GET", "/api/item-delete", 405},
+		{"PUT", "/api/item-delete", 405},
 	}
 	for _, tc := range cases {
 		if rec := do(h, tc.method, tc.path, testHost, nil); rec.Code != tc.want {
@@ -2243,6 +2253,9 @@ func TestHandler_NilActionFields(t *testing.T) {
 		{"setup state", do(h, "GET", "/api/setup-state?repo=%2Frepo%2Fa", testHost, nil), "Setup state is not available on this server"},
 		{"setup save", postJSON(h, "/api/setup-save", `{"repo":"/repo/a","changes":[]}`, mutationHeader()), "Setup save is not available on this server"},
 		{"setup create", postJSON(h, "/api/setup-create", `{"repo":"/repo/a"}`, mutationHeader()), "Setup create is not available on this server"},
+		{"item", do(h, "GET", "/api/item?repo=%2Frepo%2Fa&id=20261213T101500Z-3f9a1c", testHost, nil), "Item is not available on this server"},
+		{"item save", postJSON(h, "/api/item-save", `{"repo":"/repo/a","id":"x","version":"v","body":"b"}`, mutationHeader()), "Item save is not available on this server"},
+		{"item delete", postJSON(h, "/api/item-delete", `{"repo":"/repo/a","ids":["x"]}`, mutationHeader()), "Item delete is not available on this server"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2261,7 +2274,7 @@ func TestHandler_NilActionFields(t *testing.T) {
 	for _, path := range []string{"/api/run-archive", "/api/cache-clear",
 		"/api/preplan-delete", "/api/deferred-delete", "/api/learning-delete",
 		"/api/preplan-status", "/api/history-delete", "/api/wait-dismiss",
-		"/api/setup-save", "/api/setup-create"} {
+		"/api/setup-save", "/api/setup-create", "/api/item-save", "/api/item-delete"} {
 		header := mutationHeader()
 		delete(header, tokenHeader)
 		wantAPIError(t, postJSON(h, path, `{"repo":"/repo/a","runId":"run-1"}`, header), 403, "FORBIDDEN_TOKEN")

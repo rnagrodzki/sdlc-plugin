@@ -430,7 +430,7 @@
       "description": "Follow-up instructions that ship, and the standalone skills, run after a step. Each key is a ship step name, or \"ship\" for the end of a ship run. The section merges over 3 files: the team list (.sdlc-v2/config.toml) comes first. The project local list (.sdlc-v2/local.toml) follows when that file sets the key, else the user-level list. An empty project local list hides the user-level list. At most 50 instructions for each key in each file after text expansion, and at most 4000 characters for each text. See docs/instructions.md.",
       "additionalProperties": false,
       "propertyNames": {
-        "enum": ["execute", "commit", "review", "received-review", "commit-fixes", "verify-openspec", "archive-openspec", "harden", "pr", "verify-pipeline", "await-remote-review", "learnings-commit", "ship"]
+        "enum": ["execute", "commit", "review", "received-review", "commit-fixes", "verify-openspec", "archive-openspec", "harden", "learnings-commit", "pr", "verify-pipeline", "await-remote-review", "ship"]
       },
       "patternProperties": {
         ".*": {

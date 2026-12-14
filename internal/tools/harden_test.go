@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/rnagrodzki/sdlc-plugin/internal/hardensurfaces"
+	"github.com/rnagrodzki/sdlc-plugin/internal/items"
 	"github.com/rnagrodzki/sdlc-plugin/internal/mcpserver"
 	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
 	"github.com/rnagrodzki/sdlc-plugin/internal/state"
@@ -1670,4 +1671,89 @@ func TestHardenPrepare_ScratchCreateFailure(t *testing.T) {
 		assertScratchInfraError(t, err, "create temp dir: "+sentinel.Error(),
 			"Check disk space and write permission on .sdlc-v2/scratch/ of the main worktree, then retry prepare_orchestrator with mode harden.", sentinel)
 	})
+}
+
+// seedLearning writes one failure log entry as an item file. The body ends in a
+// "Rule:" lesson, which the statistics mine as a pattern.
+func seedLearning(t *testing.T, root string, n int, rule string) {
+	t.Helper()
+	key := fmt.Sprintf("## 2026-12-%02d — ship: failure %d", n, n)
+	_, err := items.Create(root, items.Item{
+		Kind: items.KindLearning,
+		Key:  key,
+		Body: key + "\nWhat failed. Rule: " + rule,
+	}, time.Date(2026, 12, n, 10, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestComputeSkillRecommendations_FromItems pins the recommendations for a set
+// of failure log entries: a pattern under the minimum count gives none, and the
+// priority follows the count.
+func TestComputeSkillRecommendations_FromItems(t *testing.T) {
+	root := t.TempDir()
+	for n := 1; n <= 6; n++ {
+		seedLearning(t, root, n, "run the verify command first")
+	}
+	for n := 7; n <= 9; n++ {
+		seedLearning(t, root, n, "pin the plan file")
+	}
+	for n := 10; n <= 11; n++ {
+		seedLearning(t, root, n, "seen two times only")
+	}
+
+	errs := []surfaceLoadError{}
+	got := computeSkillRecommendations(root, &errs)
+	if len(errs) != 0 {
+		t.Fatalf("load errors: %+v", errs)
+	}
+	want := []SkillRecommendation{
+		{
+			Suggested:    "skill or guardrail addressing: run the verify command first",
+			Reason:       "Recurring learnings pattern seen 6 times (last seen 2026-12-06)",
+			PatternCount: 6,
+			Priority:     "high",
+		},
+		{
+			Suggested:    "skill or guardrail addressing: pin the plan file",
+			Reason:       "Recurring learnings pattern seen 3 times (last seen 2026-12-09)",
+			PatternCount: 3,
+			Priority:     "low",
+		},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("recommendations =\n%+v\nwant\n%+v", got, want)
+	}
+}
+
+func TestComputeSkillRecommendations_NoItemsGivesEmptyList(t *testing.T) {
+	errs := []surfaceLoadError{}
+	got := computeSkillRecommendations(t.TempDir(), &errs)
+	if got == nil || len(got) != 0 || len(errs) != 0 {
+		t.Errorf("got %#v, errs %+v, want an empty non-nil list and no error", got, errs)
+	}
+}
+
+// TestHardenPrepare_SkillRecommendationsComeFromContentRoot pins that the
+// failure log entries are read in the active worktree, where the item files are.
+func TestHardenPrepare_SkillRecommendationsComeFromContentRoot(t *testing.T) {
+	root := t.TempDir()
+	redirectTempDir(t, root)
+	contentRoot := t.TempDir()
+	for n := 1; n <= 3; n++ {
+		seedLearning(t, contentRoot, n, "check the branch before commit")
+	}
+
+	out, err := hardenPrepare(root, contentRoot, HardenPrepareIn{
+		FailureText:     "boom",
+		Skill:           "ship",
+		SkipConfigCheck: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.SkillRecommendationCount != 1 {
+		t.Errorf("SkillRecommendationCount = %d, want 1", out.SkillRecommendationCount)
+	}
 }

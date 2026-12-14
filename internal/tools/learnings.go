@@ -579,39 +579,6 @@ func learningsItemStats(worktreeRoot string) (LearningsLogOut, error) {
 	}), nil
 }
 
-// learningsStats computes the statistics of the old text log at path. Never
-// errors on a missing or empty log.
-func learningsStats(path, rel string) (LearningsLogOut, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			stats := learningsCount(nil)
-			return LearningsLogOut{OK: true, Action: "stats", Path: rel, Exists: false, Stats: &stats}, nil
-		}
-		return LearningsLogOut{}, &mcpserver.InfraError{
-			Msg:        fmt.Sprintf("read learnings log: %s", err.Error()),
-			Suggestion: "Check read permission on " + rel + " and that it is a regular file, then retry action=\"stats\".",
-			Cause:      err,
-		}
-	}
-
-	_, blocks := learningsSplitEntries(string(data))
-	entries := make([]learningsStatEntry, 0, len(blocks))
-	for _, raw := range blocks {
-		text := strings.TrimSpace(raw)
-		entries = append(entries, learningsStatEntry{
-			category: learningsEntryCategory(text),
-			skill:    learningsEntrySkill(text),
-			texts:    []string{text},
-		})
-	}
-	stats := learningsCount(entries)
-	if info, statErr := os.Stat(path); statErr == nil {
-		stats.LastUpdated = info.ModTime().UTC().Format(time.RFC3339)
-	}
-	return LearningsLogOut{OK: true, Action: "stats", Path: rel, Exists: true, Stats: &stats}, nil
-}
-
 // ---------------------------------------------------------------------------
 // Registration
 // ---------------------------------------------------------------------------

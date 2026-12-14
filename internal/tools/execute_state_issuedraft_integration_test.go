@@ -13,6 +13,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/rnagrodzki/sdlc-plugin/internal/history"
+	"github.com/rnagrodzki/sdlc-plugin/internal/items"
 	"github.com/rnagrodzki/sdlc-plugin/internal/mcpserver"
 	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
 )
@@ -67,12 +68,12 @@ func issueDraftIntegrationRepo(t *testing.T, branch string) string {
 	return dir
 }
 
-// TestIntegration_ExecuteStateIssueDraft_RecordsDraftAndDeferredRow calls the
+// TestIntegration_ExecuteStateIssueDraft_RecordsDraftAndItemFile calls the
 // registered execute_state issue-draft action twice. Each call must append the
-// draft to the run state file and store one open execute-drift row in
-// deferred.json. The output echoes the id of the stored row, and the second
-// call gets another id.
-func TestIntegration_ExecuteStateIssueDraft_RecordsDraftAndDeferredRow(t *testing.T) {
+// draft to the run state file and write one item file of source execute-drift
+// to .sdlc-v2/items/ of the active worktree. The output names the id of the
+// item, and the second call gets another id.
+func TestIntegration_ExecuteStateIssueDraft_RecordsDraftAndItemFile(t *testing.T) {
 	dir := issueDraftIntegrationRepo(t, "feat/drafts-int")
 	call := func(title string) string {
 		t.Helper()
@@ -89,33 +90,49 @@ func TestIntegration_ExecuteStateIssueDraft_RecordsDraftAndDeferredRow(t *testin
 	}
 
 	first := call("Fix flaky test")
-	rows := readDeferredFile(t, dir)
-	if len(rows) != 1 {
-		t.Fatalf("rows after the first draft = %+v, want 1", rows)
+	names := itemFileNames(t, dir)
+	if len(names) != 1 {
+		t.Fatalf("item files after the first draft = %v, want 1", names)
 	}
-	row := rows[0]
-	if row.Source != history.SourceExecuteDrift || row.Status != history.StatusOpen || row.Description != "Fix flaky test" || !strings.HasSuffix(row.ID, "-1") {
-		t.Errorf("row = %+v, want an open %s row for the title with an id ending in -1", row, history.SourceExecuteDrift)
+	firstID := strings.TrimSuffix(names[0], ".md")
+	it, err := items.Get(dir, firstID)
+	if err != nil {
+		t.Fatalf("read the first item: %v", err)
 	}
-	for _, want := range []string{"# execute_state — ok", "- added: true", "- totalDrafts: 1", "Nothing more is needed for this draft."} {
+	if it.Item.Source != history.SourceExecuteDrift || it.Item.Kind != items.KindDeferred || it.Item.Body != "Fix flaky test" || !strings.HasSuffix(it.Item.Key, "-1") {
+		t.Errorf("item = %+v, want a deferred %s item for the title with a key ending in -1", it.Item, history.SourceExecuteDrift)
+	}
+	for _, want := range []string{"# execute_state — ok", "- added: true", "- totalDrafts: 1", "Item file written. Continue the wave."} {
 		if !strings.Contains(first, want) {
 			t.Errorf("first output missing %q:\n%s", want, first)
 		}
 	}
-	if !slices.Contains(strings.Split(first, "\n"), "- deferredId: "+row.ID) {
-		t.Errorf("first output has no line that echoes the stored id %q:\n%s", row.ID, first)
+	if !slices.Contains(strings.Split(first, "\n"), "- deferredId: "+firstID) {
+		t.Errorf("first output has no line that names the item id %q:\n%s", firstID, first)
 	}
 
 	second := call("Remove dead code")
-	rows = readDeferredFile(t, dir)
-	if len(rows) != 2 || rows[1].Description != "Remove dead code" || rows[1].ID == rows[0].ID || !strings.HasSuffix(rows[1].ID, "-2") {
-		t.Fatalf("rows after the second draft = %+v, want a second row with its own id ending in -2", rows)
+	names = itemFileNames(t, dir)
+	if len(names) != 2 {
+		t.Fatalf("item files after the second draft = %v, want 2", names)
+	}
+	// Two items of one second sort by a random suffix: the second is the other one.
+	secondID := strings.TrimSuffix(names[1], ".md")
+	if secondID == firstID {
+		secondID = strings.TrimSuffix(names[0], ".md")
+	}
+	it, err = items.Get(dir, secondID)
+	if err != nil {
+		t.Fatalf("read the second item: %v", err)
+	}
+	if secondID == firstID || it.Item.Body != "Remove dead code" || !strings.HasPrefix(it.Item.Key, "execute-drift-") {
+		t.Errorf("second item = %+v, want its own id, the title and an execute-drift key", it.Item)
 	}
 	if !strings.Contains(second, "- totalDrafts: 2") {
 		t.Errorf("second output missing the draft count:\n%s", second)
 	}
-	if !slices.Contains(strings.Split(second, "\n"), "- deferredId: "+rows[1].ID) {
-		t.Errorf("second output has no line that echoes the stored id %q:\n%s", rows[1].ID, second)
+	if !slices.Contains(strings.Split(second, "\n"), "- deferredId: "+secondID) {
+		t.Errorf("second output has no line that names the item id %q:\n%s", secondID, second)
 	}
 
 	drafts, _ := readExecState(t, dir, "feat/drafts-int")["pendingIssueDrafts"].([]any)
@@ -127,15 +144,14 @@ func TestIntegration_ExecuteStateIssueDraft_RecordsDraftAndDeferredRow(t *testin
 	}
 }
 
-// TestIntegration_ExecuteStateIssueDraft_UnusableStore calls the registered
-// execute_state issue-draft action while deferred.json does not parse. The
-// draft is still recorded on the run state file. The output echoes no
-// deferredId, carries the warning, and names the hand edit before the
-// deferred_add call. deferred.json is not changed.
-func TestIntegration_ExecuteStateIssueDraft_UnusableStore(t *testing.T) {
+// TestIntegration_ExecuteStateIssueDraft_UnusableItemDir calls the registered
+// execute_state issue-draft action while a regular file is at .sdlc-v2/items.
+// The draft is still recorded on the run state file. The output names no
+// deferredId, carries the warning, and names the deferred_add call. The file
+// at .sdlc-v2/items is not changed.
+func TestIntegration_ExecuteStateIssueDraft_UnusableItemDir(t *testing.T) {
 	dir := issueDraftIntegrationRepo(t, "feat/drafts-bad")
-	storePath := filepath.Join(dir, paths.DataDir, "history", "deferred.json")
-	writeFile(t, storePath, "{garbage")
+	blockItemDir(t, dir)
 
 	res, text := callRegisteredExecuteState(t, map[string]any{
 		"action":          "issue-draft",
@@ -144,23 +160,24 @@ func TestIntegration_ExecuteStateIssueDraft_UnusableStore(t *testing.T) {
 		"issueDraftBody":  "The test fails intermittently.",
 	})
 	if res.IsError {
-		t.Fatalf("issue-draft must not fail when deferred.json does not parse:\n%s", text)
+		t.Fatalf("issue-draft must not fail when the item write fails:\n%s", text)
 	}
 	for _, want := range []string{
 		"- added: true",
-		"WARNING: could not persist this item",
-		deferredParseFixStep + " After that, record it durably with ship_state action=deferred_add",
-		"Do NOT retry issue-draft",
+		"Item file not written: ",
+		"The run state holds the item until the cleanup of the run.",
+		"Call ship_state with action deferred_add, detail.id execute-drift-",
+		"Do not repeat the first call.",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("output missing %q:\n%s", want, text)
 		}
 	}
 	if strings.Contains(text, "deferredId") {
-		t.Errorf("output echoes a deferredId although nothing was stored:\n%s", text)
+		t.Errorf("output names a deferredId although nothing was stored:\n%s", text)
 	}
-	if got, _ := os.ReadFile(storePath); string(got) != "{garbage" {
-		t.Errorf("deferred.json = %q, want it unchanged", got)
+	if got, _ := os.ReadFile(items.Dir(dir)); string(got) != "not a directory" {
+		t.Errorf("the file at the item directory path = %q, want it unchanged", got)
 	}
 	if drafts, _ := readExecState(t, dir, "feat/drafts-bad")["pendingIssueDrafts"].([]any); len(drafts) != 1 {
 		t.Errorf("pendingIssueDrafts = %v, want the draft on the run state file", drafts)
