@@ -64,20 +64,21 @@ outcomes.
 
 **The skill writes the records when the verdicts are final.** It does not
 write a record at the moment it first reaches a verdict. A verdict can still
-change later in the run, and the deferred file is append-only, so an early
-write would leave a stale entry. One exception: under `--auto`, an unclear
+change later in the run, and this skill never closes an item, so an early
+write would leave an item that is not true any more. One exception: under `--auto`, an unclear
 comment is recorded at Step 2, because it leaves the run there.
 
 **Recording is best-effort, with a fallback.** The primary write attaches the
 finding to the current `/sdlc:ship` run. When the branch has no ship state, for
 example in a standalone run, or when the write cannot be persisted, the skill
-writes straight to the deferred file. Only when both writes fail does the
+writes the item file only, with no run entry. Only when both writes fail does the
 ledger name the finding `UNACCOUNTED`. The skill never drops a finding
 silently.
 
 **A reply claims tracking only when it is true.** The reply to a recorded
 finding says that the finding is tracked as a deferred follow-up. The skill
-leaves that sentence out when the record failed.
+leaves that sentence out when the record failed. After the pull request, with
+no changed file, the reply names the run report.
 
 ## A finding that is already deferred
 
@@ -98,8 +99,8 @@ state. Two other calls also set the matching row:
 
 - `ship_state` `healing_record` with `kind:"fixed"` sets the row to `fixed`.
 - `ship_state` action `defer` sets the row to `deferred` and copies the
-  deferred id onto it. It does this only when its `deferred.json` write
-  succeeded. A `failed` row stays `failed`.
+  deferred id onto it. It does this only when its item write succeeded, or
+  when the result has `itemHeld: true`. A `failed` row stays `failed`.
 
 Each of these calls changes a row only when exactly one row matches the
 finding. It never creates a row. So when the skill skips a `fix-progress`

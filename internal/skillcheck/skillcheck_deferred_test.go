@@ -148,7 +148,7 @@ func TestDeferredSkillParity(t *testing.T) {
 		branch := "If the item's `source` is `harden-pending`, do not draft an issue. Do not run `gh issue create`."
 		hardenSkillsAssertOnce(t, "deferred/reference.md", reference, branch)
 		hardenSkillsAssertOnce(t, "deferred/reference.md", reference, cmd)
-		hardenSkillsAssertOnce(t, "deferred/reference.md", reference, "Then resolve it: /sdlc:deferred --resolve <id>")
+		hardenSkillsAssertOnce(t, "deferred/reference.md", reference, "The harden run closes the item when it applies or skips each rule edit.")
 		hardenSkillsAssertOnce(t, "deferred/reference.md", reference, "Count the item as still open. Do not call `deferred_resolve`.")
 		if b, d := strings.Index(reference, branch), strings.Index(reference, "1. **Draft.**"); b < 0 || d < 0 || b > d {
 			t.Errorf("deferred/reference.md: the harden-pending branch (offset %d) must come before the Draft item (offset %d)", b, d)
@@ -170,7 +170,7 @@ func TestDeferredSkillParity(t *testing.T) {
 			pendingBranch,
 			"Resolving it closes the item and loses the rule edits.",
 			"Print the same two lines as item 0 of section 3.",
-			"The second line tells the user to resolve the item after the harden run. Leave the item open and go to the next item.",
+			"The second line tells the user that the harden run closes the item. Leave the item open and go to the next item.",
 			genericResolve,
 		} {
 			hardenSkillsAssertOnce(t, "deferred/reference.md option 2", option2, want)

@@ -204,6 +204,34 @@ func TestPRReleaseSection(t *testing.T) {
 	}
 }
 
+// TestStepEffectsCoverCanonicalSteps checks that each canonical step has an
+// effect text.
+func TestStepEffectsCoverCanonicalSteps(t *testing.T) {
+	for _, step := range CanonicalSteps {
+		if stepEffects[step] == "" {
+			t.Errorf("no effect text for canonical step %q", step)
+		}
+	}
+}
+
+// TestLogStepEffectDoesNotDenyCommit pins the effect text of the log step.
+// The step commits the item files, so no text may say that it makes no commit.
+func TestLogStepEffectDoesNotDenyCommit(t *testing.T) {
+	text := stepEffects["learnings-commit"]
+	if text == "" {
+		t.Fatal("no effect text for step learnings-commit")
+	}
+	lower := strings.ToLower(text)
+	for _, denial := range []string{"no git commit", "no commit", "not commit", "does not commit", "without a commit"} {
+		if strings.Contains(lower, denial) {
+			t.Errorf("effect text %q denies a git commit (matches %q)", text, denial)
+		}
+	}
+	if !strings.Contains(lower, "commit") {
+		t.Errorf("effect text %q does not say that the step commits", text)
+	}
+}
+
 // TestAutomationSection verifies the "automation" section descriptor: its
 // storage location, consuming skills, and the presence/shape of all 7
 // automationFields entries (mode, report.enabled, report.format,

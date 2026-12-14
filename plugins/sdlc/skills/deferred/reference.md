@@ -74,7 +74,7 @@ Fetch the full text first, and only for the picked items. Call `ship_state({acti
 
    ```text
    <id> holds rule edits that need a person. Run: /sdlc:harden --failure-text "Pending rule edits: <id>" --skill deferred
-   Then resolve it: /sdlc:deferred --resolve <id>
+   The harden run closes the item when it applies or skips each rule edit.
    ```
 
    Count the item as still open. Do not call `deferred_resolve`. Go to the next item.
@@ -101,7 +101,7 @@ If `deferred_resolve` fails after the issue was created, say so, print the issue
 
 Take the picked items one at a time. For each item:
 
-- **Pending rule edits.** If the item's `source` is `harden-pending`, do not call `deferred_resolve`. Resolving it closes the item and loses the rule edits. Print the same two lines as item 0 of section 3. The second line tells the user to resolve the item after the harden run. Leave the item open and go to the next item.
+- **Pending rule edits.** If the item's `source` is `harden-pending`, do not call `deferred_resolve`. Resolving it closes the item and loses the rule edits. Print the same two lines as item 0 of section 3. The second line tells the user that the harden run closes the item. Leave the item open and go to the next item.
 - **Any other item.** Call `ship_state({action:"deferred_resolve", detail:{id:"<id>"}})`. Make no draft and no `gh` call. The pick in step 2 is the user's decision, so ask nothing more. If the call returns an error, print the error, count the item as still open and go to the next item. The items closed before stay closed.
 
 ### 5. Close out

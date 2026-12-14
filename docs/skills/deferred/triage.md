@@ -91,7 +91,7 @@ Sometimes the issue exists but the skill cannot resolve the item. Then the skill
 
 ## Pending rule edits
 
-An item with the source `harden-pending` holds rule edits that `/sdlc:harden --auto` stored for a person. Triage never files such an item, and `Resolve without filing` does not close it, because that would lose the rule edits. For both choices the skill prints the `/sdlc:harden` command that applies the edits and the `--resolve` command that closes the item afterward. See [Pending rule edits are not filed](../deferred.md#more-examples).
+An item with the source `harden-pending` holds rule edits that `/sdlc:harden --auto` stored for a person. Triage never files such an item, and `Resolve without filing` does not close it, because that would lose the rule edits. For both choices the skill prints the `/sdlc:harden` command that applies the edits. The replay run deletes the item file when you apply or skip each edit. See [Pending rule edits are not filed](../deferred.md#more-examples).
 
 ## The same triage in `/sdlc:ship`
 

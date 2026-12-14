@@ -25,7 +25,7 @@ export const pillars = [
     title: 'Each failure makes the next run stricter',
     lead: 'A lesson from one run becomes a rule for the later runs.',
     points: [
-      'Each run logs its lessons.',
+      'The log step of ship commits the lessons of a run before the pull request, for the whole team.',
       'A failure becomes a guardrail for a class of failures, not for one file.',
       'The next plan loads the new guardrails.',
       'A lesson that recurs 3 times becomes a skill recommendation.',

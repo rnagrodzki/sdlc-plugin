@@ -80,10 +80,10 @@ The skill prints `Resolved <id> without filing an issue.` Then it prints that th
 
 ```text
 <id> holds rule edits that need a person. Run: /sdlc:harden --failure-text "Pending rule edits: <id>" --skill deferred
-Then resolve it: /sdlc:deferred --resolve <id>
+The harden run closes the item when it applies or skips each rule edit.
 ```
 
-The first command applies the rule edits with your approval. The item stays open until you run the second command.
+The first command applies the rule edits with your approval. When you apply or skip each edit, the replay deletes the item file. Otherwise the item stays open, and you run the same command again.
 The choice to resolve without filing also leaves such an item open and prints the same command.
 
 ## Reference

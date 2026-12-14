@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { related, nodeFor, skillNodeNames } from './selection.mjs';
 import { parseSteps, parseTableUnder } from './steps-table.mjs';
 
-const shipSteps = ['execute', 'commit', 'review', 'harden', 'pr', 'learnings-commit'];
+const shipSteps = ['execute', 'commit', 'review', 'harden', 'learnings-commit', 'pr'];
 const handovers = [
   { From: 'preplan', To: 'plan' }, // 0
   { From: 'plan', To: 'ship' }, // 1
@@ -45,7 +45,7 @@ test('ship label: every ship step; rows whose From or To is ship', () => {
 
 test('harden lane: the lane, the last ship step and skill:plan; rows of harden', () => {
   assert.deepEqual(related('lane:harden', data), {
-    nodes: ['lane:harden', 'step:learnings-commit', 'skill:plan'],
+    nodes: ['lane:harden', 'step:pr', 'skill:plan'],
     rows: [3, 6],
   });
 });
@@ -71,7 +71,7 @@ test('unknown id, or an id with no known prefix: no nodes and no rows', () => {
 
 test('clash: step:harden and lane:harden return different nodes', () => {
   assert.notDeepEqual(related('step:harden', data).nodes, related('lane:harden', data).nodes);
-  assert.deepEqual(related('step:harden', data).nodes, ['step:review', 'step:harden', 'step:pr']);
+  assert.deepEqual(related('step:harden', data).nodes, ['step:review', 'step:harden', 'step:learnings-commit']);
 });
 
 // One test for each row of the `related` edge-case table.
@@ -79,8 +79,8 @@ test('edge: step:execute (the first ship step) has no step before it', () => {
   assert.deepEqual(related('step:execute', data).nodes, ['step:execute', 'step:commit']);
 });
 
-test('edge: step:learnings-commit (the last ship step) has no step after it', () => {
-  assert.deepEqual(related('step:learnings-commit', data).nodes, ['step:pr', 'step:learnings-commit']);
+test('edge: step:pr (the last ship step) has no step after it', () => {
+  assert.deepEqual(related('step:pr', data).nodes, ['step:learnings-commit', 'step:pr']);
 });
 
 test('edge: step:nope, a known prefix with an unknown name', () => {
