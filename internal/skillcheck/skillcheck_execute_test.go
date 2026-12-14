@@ -285,6 +285,48 @@ func TestExecuteSkillsNoRemovedSymbols(t *testing.T) {
 	}
 }
 
+// executeSkillsOldItemStoreRe matches the old item stores and the blanket stage
+// that the item files replaced.
+var executeSkillsOldItemStoreRe = regexp.MustCompile(`deferred\.json|learnings/log|git add -A`)
+
+// TestExecuteAndDashboardSkillsNameItemFiles pins the item-file texts: execute
+// names .sdlc-v2/items/ for drafts and log entries and says a wave commit skips
+// them, the dashboard table lists edit, delete of one and delete of many with
+// "The page makes no commit.", and neither skill names an old store.
+func TestExecuteAndDashboardSkillsNameItemFiles(t *testing.T) {
+	repoRoot := executeSkillsRepoRoot(t)
+	for _, path := range executeSkillsFiles(t, repoRoot) {
+		if loc := executeSkillsOldItemStoreRe.FindString(executeSkillsReadFile(t, path)); loc != "" {
+			t.Errorf("%s: names the old store or stage %q", path, loc)
+		}
+	}
+	execText := executeSkillsReadFile(t, filepath.Join(repoRoot, "skills", "execute", "SKILL.md"))
+	for _, want := range []string{
+		"never append to a file in `.sdlc-v2/items/` of the active worktree directly",
+		"`<ACTIVE_ROOT>/.sdlc-v2/items/`",
+		"A wave commit skips it",
+		"item files in `.sdlc-v2/items/` left out",
+	} {
+		if !strings.Contains(execText, want) {
+			t.Errorf("skills/execute/SKILL.md: missing %q", want)
+		}
+	}
+	dashText := dashboardSkillsText(t)
+	if loc := executeSkillsOldItemStoreRe.FindString(dashText); loc != "" {
+		t.Errorf("skills/dashboard/SKILL.md: names the old store %q", loc)
+	}
+	for _, want := range []string{
+		"| Edit the text or priority of an item |",
+		"| Delete one item ",
+		"| Delete many items |",
+		"The page makes no commit.",
+	} {
+		if !strings.Contains(dashText, want) {
+			t.Errorf("skills/dashboard/SKILL.md: missing %q", want)
+		}
+	}
+}
+
 // executeSkillsSkillCallRe matches a Skill-tool call written as
 // Skill("<name>", ...) and captures the skill name.
 var executeSkillsSkillCallRe = regexp.MustCompile(`Skill\("([^"]+)"`)

@@ -181,7 +181,7 @@ var worktreeSkillsDescriptiveNoAction = map[string]worktreeSkillsException{
 var worktreeSkillsProhibitionMisses = map[string]worktreeSkillsException{
 	"skills/execute/SKILL.md:424": {
 		contains: "never append to",
-		reason:   `"never append to .sdlc-v2/learnings/log.md directly" -- prohibited verb is "append" (not in the read|write|glob alternation), and "write" appears earlier in the same line (in "a later write would land outside it"), before "never"`,
+		reason:   `"never append to a file in .sdlc-v2/items/ of the active worktree directly" -- prohibited verb is "append" (not in the read|write|glob alternation), and "write" appears earlier in the same line (in "a later write would land outside it"), before "never"`,
 	},
 	"skills/setup/setup-dimensions.md:192": {
 		contains: "Write` to a `.sdlc-v2/` path",

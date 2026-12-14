@@ -20,8 +20,9 @@ The page can also change files. It has no undo for any change. When the user ask
 | Archive a run | moves the run files to `.sdlc-v2/run-archive/` and deletes its working files | The moved files stay in `.sdlc-v2/run-archive/` |
 | Clear cache | deletes rotated evidence files older than 30 minutes, reports of runs that no longer exist, and the `sdlc-*` folders of `.sdlc-v2/scratch/` older than 24 hours, except `sdlc-explore-*` folders (the `gc` sweep of state removes those). It also empties the server log | None |
 | Delete a preplan topic file | deletes `.sdlc-v2/preplan/<slug>.md` | None |
-| Delete a deferred item | rewrites `.sdlc-v2/history/deferred.json` | Add the item again with `ship_state` `deferred_add` |
-| Delete a learning | rewrites `.sdlc-v2/learnings/log.md` | Add the entry again with `learnings_log` `append` |
+| Edit the text or priority of an item | rewrites one item file in `.sdlc-v2/items/` of the main worktree. The page makes no commit. | Edit the item again on the page |
+| Delete one item (a deferred item or a learning) | deletes the item files of its group in `.sdlc-v2/items/` of the main worktree. The page makes no commit. | Restore the files with `git restore` when a commit holds them |
+| Delete many items | deletes the item files of each selected group in `.sdlc-v2/items/` of the main worktree. The page makes no commit. A file that the server cannot delete stays, and the page shows the cause | Restore the files with `git restore` when a commit holds them |
 | Set a preplan status | rewrites the `**Status:**` line of `.sdlc-v2/preplan/<slug>.md` | Set the old status again on the page |
 | Delete History rows | rewrites `.sdlc-v2/history/runs.jsonl` | None |
 | Dismiss a wait | deletes one record in `.sdlc-v2/evidence/attention/` | None needed. The session still waits for its answer |

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/rnagrodzki/sdlc-plugin/internal/fsx"
 	"github.com/rnagrodzki/sdlc-plugin/internal/mcpserver"
 	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
 )
@@ -22,8 +23,9 @@ type DashboardDeleteOut struct {
 // Seams for injected read and write failures. Tests replace them to force a
 // remove error, a read error or a write error without a broken filesystem.
 var (
-	dashboardDeleteRemove   = os.Remove
-	dashboardDeleteReadFile = os.ReadFile
+	dashboardDeleteRemove     = os.Remove
+	dashboardDeleteReadFile   = os.ReadFile
+	dashboardDeleteWriteBytes = fsx.AtomicWriteBytes
 )
 
 // dashboardDeleteReadMax is the size limit, in bytes, of a file that a
