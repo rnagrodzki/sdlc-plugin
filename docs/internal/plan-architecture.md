@@ -380,13 +380,13 @@ The `final: true` flag enables PF9 (Verification Scorecard) and PF10
 
 | Aspect | Detail |
 |--------|--------|
-| **Tools called** | `plan_mark({marker: "done", runId})`, which returns the `timing` report that Step 7 prints (see [Step 7 timing report](#step-7-timing-report)); `learnings_log({action: "append"})` |
+| **Tools called** | `plan_mark({marker: "done", runId})`, which returns the `timing` report that Step 7 prints (see [Step 7 timing report](#step-7-timing-report)); `learnings_log({action: "append"})` (writes one item file) |
 | **Subagents** | None |
 | **Plan sections written** | None (Scorecard already written in Step 5) |
 | **Failure modes** | None |
 
-The orchestrator logs learnings and hands off the finalized plan to the user
-or to the `/execute` skill. The Verification Scorecard was already written
+The orchestrator writes one failure log entry and hands off the finalized plan to the user
+or to the `/execute` skill. The next commit in the worktree includes the entry. The Verification Scorecard was already written
 during Step 5's lens-merge iterations. When the plan file header has an
 `**OpenSpec-Staging:**` line, the hand-off menu also offers `openspec-save`
 (`/sdlc:openspec-save --plan <path>`). It saves the change as its own PR first.

@@ -83,9 +83,8 @@ var (
 )
 
 // Options configures Serve. Every function field is required except Stop,
-// Archive, ClearCache, LearningBody, DeletePreplan, DeleteDeferred,
-// DeleteLearning, SetPreplanStatus, DeleteRuns, DismissWait, RunDetail,
-// SessionDetail, ItemGet, ItemSave and ItemDelete. A route whose function field is nil answers 500 with a
+// Archive, ClearCache, DeletePreplan, SetPreplanStatus, DeleteRuns,
+// DismissWait, RunDetail, SessionDetail, ItemGet, ItemSave and ItemDelete. A route whose function field is nil answers 500 with a
 // suggestion instead of failing at start.
 type Options struct {
 	Port    int
@@ -113,18 +112,9 @@ type Options struct {
 	// a closure over tools.ClearCache with the server log path).
 	// POST /api/cache-clear calls it.
 	ClearCache func(root string, now time.Time) (tools.ClearCacheOut, error)
-	// LearningBody returns the text of one learning entry (production:
-	// tools.DashboardLearningBody). GET /api/learning calls it.
-	LearningBody func(root, date, heading string) (tools.DashboardLearningBodyOut, error)
 	// DeletePreplan deletes one preplan topic file (production:
 	// tools.DashboardDeletePreplan). POST /api/preplan-delete calls it.
 	DeletePreplan func(root, slug string) (tools.DashboardDeleteOut, error)
-	// DeleteDeferred deletes one deferred item (production:
-	// tools.DashboardDeleteDeferred). POST /api/deferred-delete calls it.
-	DeleteDeferred func(root, id string) (tools.DashboardDeleteOut, error)
-	// DeleteLearning deletes one learning entry (production:
-	// tools.DashboardDeleteLearning). POST /api/learning-delete calls it.
-	DeleteLearning func(root, date, heading string) (tools.DashboardDeleteOut, error)
 	// SetPreplanStatus sets the Status line of one preplan topic file
 	// (production: tools.DashboardSetPreplanStatus). POST /api/preplan-status
 	// calls it.
@@ -165,7 +155,7 @@ type Options struct {
 }
 
 // WithToolRoutes returns o with every route function set to the tools
-// function that production uses: Archive, ClearCache, LearningBody, the
+// function that production uses: Archive, ClearCache, the
 // delete, status and dismiss functions, the two detail functions, the four
 // Setup functions, and the three item functions.
 // ClearCache calls clearCache (production: tools.ClearCache) with
@@ -178,10 +168,7 @@ func WithToolRoutes(o Options, clearCache func(root, serverLog string, now time.
 	o.ClearCache = func(root string, now time.Time) (tools.ClearCacheOut, error) {
 		return clearCache(root, logPath, now)
 	}
-	o.LearningBody = tools.DashboardLearningBody
 	o.DeletePreplan = tools.DashboardDeletePreplan
-	o.DeleteDeferred = tools.DashboardDeleteDeferred
-	o.DeleteLearning = tools.DashboardDeleteLearning
 	o.SetPreplanStatus = tools.DashboardSetPreplanStatus
 	o.DeleteRuns = tools.DashboardDeleteRuns
 	o.DismissWait = tools.DashboardDismissWait
@@ -361,7 +348,6 @@ func newHandler(ctx context.Context, o Options, token string, pid int, startedAt
 	h.mux.HandleFunc("GET /api/snapshot", h.serveSnapshot)
 	h.mux.HandleFunc("GET /api/events", h.serveEvents)
 	h.mux.HandleFunc("GET /api/health", h.serveHealth)
-	h.mux.HandleFunc("GET /api/learning", h.serveLearning)
 	h.mux.HandleFunc("GET /api/run-detail", h.serveRunDetail)
 	h.mux.HandleFunc("GET /api/session-detail", h.serveSessionDetail)
 	h.mux.HandleFunc("GET /api/setup-fields", h.serveSetupFields)
@@ -371,8 +357,6 @@ func newHandler(ctx context.Context, o Options, token string, pid int, startedAt
 	h.mux.HandleFunc("POST /api/run-archive", h.serveRunArchive)
 	h.mux.HandleFunc("POST /api/cache-clear", h.serveCacheClear)
 	h.mux.HandleFunc("POST /api/preplan-delete", h.servePreplanDelete)
-	h.mux.HandleFunc("POST /api/deferred-delete", h.serveDeferredDelete)
-	h.mux.HandleFunc("POST /api/learning-delete", h.serveLearningDelete)
 	h.mux.HandleFunc("POST /api/preplan-status", h.servePreplanStatus)
 	h.mux.HandleFunc("POST /api/history-delete", h.serveHistoryDelete)
 	h.mux.HandleFunc("POST /api/wait-dismiss", h.serveWaitDismiss)
@@ -554,8 +538,6 @@ const (
 	codeRepoNotFound = "REPO_NOT_FOUND"
 	// codeClearFailed is the code of a failed cache clear.
 	codeClearFailed = "CLEAR_FAILED"
-	// codeLearningReadFailed is the code of a failed read of a learning body.
-	codeLearningReadFailed = "LEARNING_READ_FAILED"
 	// codeDetailReadFailed is the code of a failed read of a run or session
 	// detail.
 	codeDetailReadFailed = "DETAIL_READ_FAILED"
@@ -598,19 +580,6 @@ type clearRequest struct {
 type preplanDeleteRequest struct {
 	Repo string `json:"repo"`
 	Slug string `json:"slug"`
-}
-
-// deferredDeleteRequest is the JSON body of POST /api/deferred-delete.
-type deferredDeleteRequest struct {
-	Repo string `json:"repo"`
-	ID   string `json:"id"`
-}
-
-// learningDeleteRequest is the JSON body of POST /api/learning-delete.
-type learningDeleteRequest struct {
-	Repo    string `json:"repo"`
-	Date    string `json:"date"`
-	Heading string `json:"heading"`
 }
 
 // preplanStatusRequest is the JSON body of POST /api/preplan-status.
@@ -763,24 +732,6 @@ func (h *handler) servePreplanDelete(w http.ResponseWriter, r *http.Request) {
 		func(root string, req preplanDeleteRequest) (any, error) { return h.o.DeletePreplan(root, req.Slug) })
 }
 
-// serveDeferredDelete deletes one deferred item of a registered repo
-// (serveWrite). An item that is already gone is a 200 with alreadyGone.
-func (h *handler) serveDeferredDelete(w http.ResponseWriter, r *http.Request) {
-	serveWrite(h, w, r, "Deferred delete", h.o.DeleteDeferred != nil,
-		func(req deferredDeleteRequest) string { return req.Repo },
-		func(root string, req deferredDeleteRequest) (any, error) { return h.o.DeleteDeferred(root, req.ID) })
-}
-
-// serveLearningDelete deletes one learning entry of a registered repo
-// (serveWrite). An entry that is already gone is a 200 with alreadyGone.
-func (h *handler) serveLearningDelete(w http.ResponseWriter, r *http.Request) {
-	serveWrite(h, w, r, "Learning delete", h.o.DeleteLearning != nil,
-		func(req learningDeleteRequest) string { return req.Repo },
-		func(root string, req learningDeleteRequest) (any, error) {
-			return h.o.DeleteLearning(root, req.Date, req.Heading)
-		})
-}
-
 // servePreplanStatus sets the Status line of one preplan topic file of a
 // registered repo (serveWrite).
 func (h *handler) servePreplanStatus(w http.ResponseWriter, r *http.Request) {
@@ -810,32 +761,6 @@ func (h *handler) serveWaitDismiss(w http.ResponseWriter, r *http.Request) {
 		})
 }
 
-// serveLearning returns the body of one learning entry of a registered repo.
-// It only reads, so it needs no token, like the snapshot route.
-func (h *handler) serveLearning(w http.ResponseWriter, r *http.Request) {
-	if h.o.LearningBody == nil {
-		writeNotConfigured(w, "Learning body")
-		return
-	}
-	q := r.URL.Query()
-	date, heading := q.Get("date"), q.Get("heading")
-	if date == "" || heading == "" {
-		writeBadRequest(w, "Date and heading are required")
-		return
-	}
-	root, ok := h.displayRoot(w, now(), q.Get("repo"))
-	if !ok {
-		return
-	}
-	out, err := h.o.LearningBody(root, date, heading)
-	if err != nil {
-		fmt.Fprintf(stderr, "sdlc dashboard: learning body: %v\n", err)
-		writeAPIError(w, http.StatusInternalServerError, codeLearningReadFailed, err.Error(), suggestReadLog)
-		return
-	}
-	writeJSON(w, http.StatusOK, out)
-}
-
 // serveRunDetail returns the full steps and issues of one run of a registered
 // repo (serveDetail).
 func (h *handler) serveRunDetail(w http.ResponseWriter, r *http.Request) {
@@ -849,7 +774,7 @@ func (h *handler) serveSessionDetail(w http.ResponseWriter, r *http.Request) {
 }
 
 // serveDetail is the body of a detail route. It only reads, so it needs no
-// token, like the learning route. name names the route in the not-configured
+// token, like the item route. name names the route in the not-configured
 // error and, in lower case, in the server log. A nil call writes the
 // not-configured error. The query fields pass detailQuery, then call gets the
 // root, the id and the time of the request. An error of call writes the 500
@@ -978,8 +903,8 @@ func writeArchiveError(w http.ResponseWriter, err error) {
 	writeAPIError(w, status, code, message, suggestion)
 }
 
-// writeDeleteError maps an error of Options.DeletePreplan, DeleteDeferred,
-// DeleteLearning, SetPreplanStatus, DeleteRuns or DismissWait to a status and
+// writeDeleteError maps an error of Options.DeletePreplan,
+// SetPreplanStatus, DeleteRuns or DismissWait to a status and
 // a code. A DomainError is a 400 with code BAD_REQUEST. A DataError, an
 // InfraError and any other error is a 500 with code DELETE_FAILED; it is also
 // written to the server log, and a missing Suggestion becomes suggestReadLog.

@@ -85,8 +85,8 @@ func TestForbidMark3LabsMCPGo(t *testing.T) {
 }
 
 // TestDashboardOptions pins the wiring of "sdlc dashboard serve": the archive,
-// learning, three delete, preplan status, History delete, wait dismiss, run
-// detail and session detail routes call the tools functions, and the cache
+// preplan delete, preplan status, History delete, wait dismiss, run detail,
+// session detail and three item routes call the tools functions, and the cache
 // clear route passes the root, the time and dashboard.LogPath() to the clear
 // function.
 func TestDashboardOptions(t *testing.T) {
@@ -107,17 +107,8 @@ func TestDashboardOptions(t *testing.T) {
 	if o.Archive == nil || reflect.ValueOf(o.Archive).Pointer() != reflect.ValueOf(tools.ArchiveRun).Pointer() {
 		t.Error("Archive is not tools.ArchiveRun")
 	}
-	if o.LearningBody == nil || reflect.ValueOf(o.LearningBody).Pointer() != reflect.ValueOf(tools.DashboardLearningBody).Pointer() {
-		t.Error("LearningBody is not tools.DashboardLearningBody")
-	}
 	if o.DeletePreplan == nil || reflect.ValueOf(o.DeletePreplan).Pointer() != reflect.ValueOf(tools.DashboardDeletePreplan).Pointer() {
 		t.Error("DeletePreplan is not tools.DashboardDeletePreplan")
-	}
-	if o.DeleteDeferred == nil || reflect.ValueOf(o.DeleteDeferred).Pointer() != reflect.ValueOf(tools.DashboardDeleteDeferred).Pointer() {
-		t.Error("DeleteDeferred is not tools.DashboardDeleteDeferred")
-	}
-	if o.DeleteLearning == nil || reflect.ValueOf(o.DeleteLearning).Pointer() != reflect.ValueOf(tools.DashboardDeleteLearning).Pointer() {
-		t.Error("DeleteLearning is not tools.DashboardDeleteLearning")
 	}
 	if o.SetPreplanStatus == nil || reflect.ValueOf(o.SetPreplanStatus).Pointer() != reflect.ValueOf(tools.DashboardSetPreplanStatus).Pointer() {
 		t.Error("SetPreplanStatus is not tools.DashboardSetPreplanStatus")
@@ -133,6 +124,15 @@ func TestDashboardOptions(t *testing.T) {
 	}
 	if o.SessionDetail == nil || reflect.ValueOf(o.SessionDetail).Pointer() != reflect.ValueOf(tools.DashboardSessionDetail).Pointer() {
 		t.Error("SessionDetail is not tools.DashboardSessionDetail")
+	}
+	if o.ItemGet == nil || reflect.ValueOf(o.ItemGet).Pointer() != reflect.ValueOf(tools.DashboardItemGet).Pointer() {
+		t.Error("ItemGet is not tools.DashboardItemGet")
+	}
+	if o.ItemSave == nil || reflect.ValueOf(o.ItemSave).Pointer() != reflect.ValueOf(tools.DashboardItemSave).Pointer() {
+		t.Error("ItemSave is not tools.DashboardItemSave")
+	}
+	if o.ItemDelete == nil || reflect.ValueOf(o.ItemDelete).Pointer() != reflect.ValueOf(tools.DashboardItemDelete).Pointer() {
+		t.Error("ItemDelete is not tools.DashboardItemDelete")
 	}
 	if o.ClearCache == nil {
 		t.Fatal("ClearCache is nil")
