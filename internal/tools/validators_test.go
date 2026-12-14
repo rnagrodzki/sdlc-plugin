@@ -13,6 +13,7 @@ import (
 
 	"github.com/rnagrodzki/sdlc-plugin/internal/commstyle"
 	"github.com/rnagrodzki/sdlc-plugin/internal/discovery"
+	"github.com/rnagrodzki/sdlc-plugin/internal/items"
 	"github.com/rnagrodzki/sdlc-plugin/internal/mcpserver"
 	"github.com/rnagrodzki/sdlc-plugin/internal/openspec"
 	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
@@ -2228,7 +2229,7 @@ func TestLinksValidateFileNotFound(t *testing.T) {
 func TestMcpFailureRecordClassifiesAndRecords(t *testing.T) {
 	root := t.TempDir()
 
-	out, err := mcpFailureRecord(root, MCPFailureRecordIn{
+	out, err := mcpFailureRecord(root, root, MCPFailureRecordIn{
 		Tool:         "test_tool",
 		HTTPStatus:   401,
 		ErrorMessage: "unauthorized access",
@@ -2245,41 +2246,131 @@ func TestMcpFailureRecordClassifiesAndRecords(t *testing.T) {
 	if out.SessionID == "" {
 		t.Errorf("SessionID should not be empty")
 	}
+	if out.Warnings == nil || len(out.Warnings) != 0 {
+		t.Errorf("Warnings = %#v, want an empty list that is not nil", out.Warnings)
+	}
+	if want := "Item file written. The next commit_apply commits it."; out.Next != want {
+		t.Errorf("Next = %q, want %q", out.Next, want)
+	}
 
-	logPath := filepath.Join(root, paths.DataDir, "learnings", "log.md")
-	data, err := os.ReadFile(logPath)
+	files := itemFileNames(t, root)
+	if len(files) != 1 {
+		t.Fatalf("item files = %v, want one", files)
+	}
+	if out.ID != strings.TrimSuffix(files[0], ".md") {
+		t.Errorf("ID = %q, want the id of %s", out.ID, files[0])
+	}
+	data, err := os.ReadFile(filepath.Join(items.Dir(root), files[0]))
 	if err != nil {
-		t.Fatalf("read log.md: %v", err)
+		t.Fatalf("read the item file: %v", err)
 	}
 	if !strings.Contains(string(data), " — mcp-failure[auth]: test_tool\n") {
-		t.Errorf("log.md missing expected heading, got: %s", data)
+		t.Errorf("item file missing expected heading, got: %s", data)
 	}
 	if strings.Contains(string(data), "jira") {
 		t.Errorf("heading for the non-Jira tool test_tool must not mention jira, got: %s", data)
 	}
-
-	firstLen := len(data)
-
-	// Second identical call on the same day must be a dedup no-op.
-	if _, err := mcpFailureRecord(root, MCPFailureRecordIn{
-		Tool:         "test_tool",
-		HTTPStatus:   401,
-		ErrorMessage: "unauthorized access",
-	}); err != nil {
-		t.Fatalf("mcpFailureRecord (2nd): %v", err)
+	if _, err := os.Stat(filepath.Join(root, paths.DataDir, "learnings", "log.md")); err == nil {
+		t.Errorf("the tool must not write the old learnings log")
 	}
-	data2, err := os.ReadFile(logPath)
+}
+
+// TestMcpFailureRecordSecondCallWritesNothing pins that the same class and tool
+// on the same day give no second file, also when the error text differs.
+func TestMcpFailureRecordSecondCallWritesNothing(t *testing.T) {
+	root := t.TempDir()
+	first, err := mcpFailureRecord(root, root, MCPFailureRecordIn{Tool: "test_tool", HTTPStatus: 401, ErrorMessage: "unauthorized access"})
 	if err != nil {
-		t.Fatalf("read log.md (2nd): %v", err)
+		t.Fatalf("first call: %v", err)
 	}
-	if len(data2) != firstLen {
-		t.Errorf("expected idempotent no-op on duplicate failure, log.md grew from %d to %d bytes", firstLen, len(data2))
+	second, err := mcpFailureRecord(root, root, MCPFailureRecordIn{Tool: "test_tool", HTTPStatus: 401, ErrorMessage: "token expired"})
+	if err != nil {
+		t.Fatalf("second call: %v", err)
+	}
+	if second.Recorded {
+		t.Errorf("Recorded = true on the second call, want false")
+	}
+	if second.ID != first.ID {
+		t.Errorf("ID = %q, want the id of the first item %q", second.ID, first.ID)
+	}
+	wantWarning := "Item " + first.ID + " holds a failure of this tool and class from today. The new error text is not stored."
+	if len(second.Warnings) != 1 || second.Warnings[0] != wantWarning {
+		t.Errorf("Warnings = %q, want [%q]", second.Warnings, wantWarning)
+	}
+	if want := "Continue. Do not repeat the call."; second.Next != want {
+		t.Errorf("Next = %q, want %q", second.Next, want)
+	}
+	files := itemFileNames(t, root)
+	if len(files) != 1 {
+		t.Fatalf("item files = %v, want one", files)
+	}
+	data, err := os.ReadFile(filepath.Join(items.Dir(root), files[0]))
+	if err != nil {
+		t.Fatalf("read the item file: %v", err)
+	}
+	if strings.Contains(string(data), "token expired") {
+		t.Errorf("the second error text must not be stored, got: %s", data)
+	}
+}
+
+// TestMcpFailureRecordWritesToTheActiveWorktree pins that the item goes to the
+// active worktree and not to the main one.
+func TestMcpFailureRecordWritesToTheActiveWorktree(t *testing.T) {
+	main := t.TempDir()
+	initGitFixture(t, main)
+	gitCommit(t, main, "init")
+	linked := filepath.Join(t.TempDir(), "wt")
+	runGit(t, main, "worktree", "add", "-b", "feat/linked", linked)
+
+	out, err := mcpFailureRecord(main, linked, MCPFailureRecordIn{Tool: "test_tool", HTTPStatus: 401, ErrorMessage: "unauthorized access"})
+	if err != nil {
+		t.Fatalf("mcpFailureRecord: %v", err)
+	}
+	if !out.Recorded {
+		t.Errorf("Recorded = false, want true")
+	}
+	if files := itemFileNames(t, linked); len(files) != 1 {
+		t.Errorf("item files of the linked worktree = %v, want one", files)
+	}
+	if files := itemFileNames(t, main); len(files) != 0 {
+		t.Errorf("item files of the main worktree = %v, want none", files)
+	}
+}
+
+// TestMcpFailureRecordFailedWriteIsInfra pins that a regular file at the item
+// directory gives the InfraError of itemsError.
+func TestMcpFailureRecordFailedWriteIsInfra(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, items.Dir(root), "a file, not a directory")
+	_, err := mcpFailureRecord(root, root, MCPFailureRecordIn{Tool: "test_tool", HTTPStatus: 401, ErrorMessage: "unauthorized access"})
+	text, _ := requireShipErr(t, err, shipErrInfra)
+	if want := "Check the access rights of .sdlc-v2/items, then try again."; !strings.Contains(text, want) {
+		t.Errorf("error text = %q, want it to contain %q", text, want)
+	}
+}
+
+// TestMCPFailureRecord_IsItsOwnEntry pins that a failure item counts as one
+// entry of its own next to an entry of learnings_log append.
+func TestMCPFailureRecord_IsItsOwnEntry(t *testing.T) {
+	root := t.TempDir()
+	if _, err := learningsLog(root, LearningsLogIn{Action: "append", Entry: "## 2026-09-10 — execute: lesson\nRule: verify twice"}); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+	if _, err := mcpFailureRecord(root, root, MCPFailureRecordIn{Tool: "test_tool", HTTPStatus: 401, ErrorMessage: "unauthorized access"}); err != nil {
+		t.Fatalf("mcpFailureRecord: %v", err)
+	}
+	out, err := learningsLog(root, LearningsLogIn{Action: "stats"})
+	if err != nil {
+		t.Fatalf("stats: %v", err)
+	}
+	if out.Stats == nil || out.Stats.TotalEntries != 2 {
+		t.Errorf("stats = %+v, want 2 entries", out.Stats)
 	}
 }
 
 func TestMcpFailureRecordRequiresTool(t *testing.T) {
 	root := t.TempDir()
-	_, err := mcpFailureRecord(root, MCPFailureRecordIn{})
+	_, err := mcpFailureRecord(root, root, MCPFailureRecordIn{})
 	if err == nil {
 		t.Fatal("expected error when tool is empty")
 	}

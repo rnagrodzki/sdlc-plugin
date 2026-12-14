@@ -180,10 +180,14 @@ func TestShipPrepare_StepScaffold_AllCanonicalSteps(t *testing.T) {
 		t.Fatalf("unmarshal state file: %v", err)
 	}
 
-	wantNames := []string{
-		"execute", "commit", "review", "received-review", "verify-openspec",
-		"archive-openspec", "harden", "pr", "verify-pipeline",
-		"await-remote-review", "learnings-commit",
+	// received-review is seeded right after review; every other name keeps
+	// its CanonicalSteps position.
+	var wantNames []string
+	for _, name := range shipmeta.CanonicalSteps {
+		wantNames = append(wantNames, name)
+		if name == "review" {
+			wantNames = append(wantNames, "received-review")
+		}
 	}
 	want := shipSeedReceivedReview(shipmeta.InitialShipStepsFromConfig(shipmeta.CanonicalSteps))
 	steps, ok := data["steps"].([]any)
@@ -1149,7 +1153,7 @@ func TestShipPrepare_StepTableDefaults(t *testing.T) {
 	if len(out.Errors) != 0 {
 		t.Fatalf("Errors = %v, want empty", out.Errors)
 	}
-	want := []string{"execute", "commit", "review", "archive-openspec", "harden", "pr", "learnings-commit"}
+	want := shipmeta.OrderSteps([]string{"learnings-commit", "pr", "harden", "archive-openspec", "review", "commit", "execute"})
 	got, _ := out.Flags["steps"].([]string)
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("Flags[steps] = %v, want %v", out.Flags["steps"], want)

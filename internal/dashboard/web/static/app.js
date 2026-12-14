@@ -180,6 +180,10 @@ function focusKeyOf(node) {
   if (node.hasAttribute('data-hist-outcome')) return 'hist-outcome\n' + node.getAttribute('data-hist-outcome');
   if (node.hasAttribute('data-hist-sort')) return 'hist-sort\n' + node.getAttribute('data-hist-sort');
   if (node.hasAttribute('data-act-priority')) return 'act-priority\n' + node.getAttribute('data-act-priority');
+  if (node.hasAttribute('data-act-severity')) return 'act-severity\n' + node.getAttribute('data-act-severity');
+  if (node.hasAttribute('data-item-pick')) return 'item-pick\n' + node.getAttribute('data-item-pick');
+  if (node.hasAttribute('data-item-pick-all')) return 'item-pick-all\n' + node.getAttribute('data-item-pick-all');
+  if (node.hasAttribute('data-item-delete')) return 'item-delete\n' + node.getAttribute('data-item-delete');
   if (node.hasAttribute('data-pp-status')) return 'pp-status\n' + node.getAttribute('data-pp-status');
   if (node.hasAttribute('data-pp-sort')) return 'pp-sort\n' + node.getAttribute('data-pp-sort');
   if (node.hasAttribute('data-q-pipe')) {
@@ -190,7 +194,9 @@ function focusKeyOf(node) {
   if (node.hasAttribute('data-hist-delete')) return 'hist-delete';
   if (node.hasAttribute('data-pp-set')) return 'pp-set\n' + node.getAttribute('data-repo') + '\n' + node.getAttribute('data-pp-set');
   if (node.hasAttribute('data-kind')) {
-    return 'delete\n' + node.getAttribute('data-kind') + '\n' + node.getAttribute('data-repo') + '\n' + node.getAttribute('data-label');
+    // Two items can have the same label, so the id of an item goes first.
+    return 'delete\n' + node.getAttribute('data-kind') + '\n' + node.getAttribute('data-repo') + '\n' +
+      (node.getAttribute('data-id') || node.getAttribute('data-label'));
   }
   if (node.hasAttribute('data-station')) return prefix + 'station\n' + node.getAttribute('data-station');
   if (node.classList.contains('fold-btn')) return prefix + 'fold';
@@ -209,7 +215,7 @@ function restoreFocus() {
   if (active && active !== document.body && document.contains(active)) return;
   var candidates = document.querySelectorAll(
     '[data-root], [data-station], .fold-btn, [data-section] > summary, [data-detail], [data-archive], ' +
-      '[data-wait-dismiss], [data-hist-outcome], [data-hist-sort], [data-act-priority], [data-pp-status], [data-pp-sort], [data-pp-set], [data-q-pipe], [data-hist-pick], [data-hist-pick-all], [data-hist-delete], [data-kind]'
+      '[data-wait-dismiss], [data-hist-outcome], [data-hist-sort], [data-act-priority], [data-act-severity], [data-item-pick], [data-item-pick-all], [data-item-delete], [data-pp-status], [data-pp-sort], [data-pp-set], [data-q-pipe], [data-hist-pick], [data-hist-pick-all], [data-hist-delete], [data-kind]'
   );
   for (var i = 0; i < candidates.length; i++) {
     if (focusKeyOf(candidates[i]) === ui.focusKey) {
@@ -468,6 +474,11 @@ function render(snapshot, reason) {
 
   // A filter change calls render too, so the title follows the filter.
   syncTitle(repos, scope);
+  // An item that is not shown any more leaves the selection, also while another tab is open.
+  var shown = view.activityRows(repos, scope, ui);
+  ui.itemPicked = view.prunePicked(ui.itemPicked, shown.deferred.concat(shown.learnings).map(function (row) {
+    return row.key;
+  }));
   replaceChildren(byId('totals'), draw.headerTotals(document, view, repos));
   replaceChildren(byId('filter-chips'), draw.filterChips(document, view, view.repoChips(repos), scope, ui.thread));
 
@@ -535,6 +546,7 @@ function applyScope(root) {
     ui.scope.add(root);
   }
   view.saveRepoFilter(storage(), ui.scope);
+  ui.itemPicked = {}; // a change of the scope clears the selection of the Activity tab
   render(ui.lastSnapshot);
 }
 
@@ -929,6 +941,12 @@ function archiveRun(button) {
 function deleteItem(button) {
   var target = view.deleteKeyFromDataset(button.dataset);
   if (!target) return;
+  if (target.kind === 'item') {
+    var key = view.itemPickKey(target.repo, target.key.ids[0]);
+    return deleteItems(button, shownItems('deferred').concat(shownItems('learnings')).filter(function (row) {
+      return row.key === key;
+    }));
+  }
   confirmAction({
     prompts: [view.deletePrompt(target)],
     label: 'Delete',
@@ -939,6 +957,41 @@ function deleteItem(button) {
         var outcome = view.deleteResultText(result.status, result.body);
         return outcome.ok ? null : outcome.text;
       });
+    },
+  });
+}
+
+// The rows that an item box of the Activity tab shows ('deferred' | 'learnings').
+function shownItems(box) {
+  var repos = (ui.lastSnapshot && ui.lastSnapshot.repos) || [];
+  return view.activityRows(repos, activeScope(repos), ui)[box];
+}
+
+// Deletes the items of rows (entries of view.activityRows): one confirm
+// question, then one POST for each repo, one after another (view.deleteItemsRun).
+// On success the rows go away with the next snapshot. On a failure the dialog
+// shows what was deleted and each error.
+function deleteItems(button, rows) {
+  if (rows.length === 0) return;
+  var items = rows.map(function (row) {
+    return { repo: row.repo.root, id: row.item.id, inGit: row.item.inGit };
+  });
+  confirmAction({
+    prompts: [view.deleteItemsQuestion(items)],
+    label: 'Delete',
+    returnKey: focusKeyOf(button),
+    run: function () {
+      var token = pageToken();
+      return view
+        .deleteItemsRun(view.deleteBatches(items, view.DELETE_BATCH_MAX), function (batch) {
+          return post(view.deleteRequest(token, 'item', batch.repo, { ids: batch.ids }));
+        })
+        .then(function (text) {
+          // The select boxes clear at once, also when no file changed.
+          ui.itemPicked = view.setPicked(ui.itemPicked, rows.map(function (row) { return row.key; }), false);
+          render(ui.lastSnapshot);
+          return text;
+        });
     },
   });
 }
@@ -1168,15 +1221,40 @@ function init() {
     }
     render(ui.lastSnapshot);
   });
-  // A priority chip filters the Open deferred list. A chip has no
-  // data-detail, so the stage listener opens no viewer for it.
+  // A priority chip and a severity chip filter the Open deferred list, and a
+  // change of a filter clears the selection. A select box changes the selection
+  // and `Delete selected` asks to delete it. These controls have no data-detail,
+  // so the stage listener opens no viewer for them.
   // A bin button (data-kind) asks to delete its item.
   tabs.activity.panel.addEventListener('click', function (event) {
     var del = event.target.closest('[data-kind]');
     if (del) return deleteItem(del);
-    var chip = event.target.closest('[data-act-priority]');
-    if (!chip) return;
-    ui.deferredPriority = chip.getAttribute('data-act-priority');
+    var delPicked = event.target.closest('[data-item-delete]');
+    if (delPicked) {
+      return deleteItems(delPicked, shownItems(delPicked.getAttribute('data-item-delete')).filter(function (row) {
+        return ui.itemPicked[row.key] === true;
+      }));
+    }
+    var pick = event.target.closest('[data-item-pick]');
+    var pickAll = event.target.closest('[data-item-pick-all]');
+    var priority = event.target.closest('[data-act-priority]');
+    var severity = event.target.closest('[data-act-severity]');
+    if (pick) {
+      ui.itemPicked = view.setPicked(ui.itemPicked, [pick.getAttribute('data-item-pick')], pick.checked);
+    } else if (pickAll) {
+      var keys = shownItems(pickAll.getAttribute('data-item-pick-all')).map(function (row) {
+        return row.key;
+      });
+      ui.itemPicked = view.setPicked(ui.itemPicked, keys, pickAll.checked);
+    } else if (priority) {
+      ui.deferredPriority = priority.getAttribute('data-act-priority');
+      ui.itemPicked = {};
+    } else if (severity) {
+      ui.deferredSeverity = severity.getAttribute('data-act-severity');
+      ui.itemPicked = {};
+    } else {
+      return;
+    }
     render(ui.lastSnapshot);
   });
   // A status chip filters the Preplans table. A sort header sorts it

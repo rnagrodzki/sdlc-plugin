@@ -1466,7 +1466,7 @@ func assertFlagSetRejected(t *testing.T, answerJSON string, want ...string) {
 func TestSetupWriteSections_FlagSetUnknownName(t *testing.T) {
 	assertFlagSetRejected(t, `["hardn"]`,
 		`ship.steps answer has an unknown step "hardn".`,
-		"Use only these names: execute, commit, review, verify-openspec, archive-openspec, harden, pr, verify-pipeline, await-remote-review, learnings-commit.")
+		"Use only these names: "+strings.Join(shipmeta.CanonicalSteps, ", ")+".")
 }
 
 // TestSetupWriteSections_FlagSetNonBool verifies that a table value that is

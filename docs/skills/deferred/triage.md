@@ -14,9 +14,23 @@ Triage starts with `/sdlc:deferred` and no flag. The [overview](../deferred.md#e
    - After a change, the skill shows the full text again and asks again.
    - A skipped item stays open.
 
-`Resolve without filing` asks nothing after question 2. Your pick is the decision.
+`Resolve without filing` asks nothing after question 2. Your pick is the decision. It deletes the files of each picked item.
 
-Triage always asks. It has no auto mode. At the end, the skill prints one line with three counts: items filed, items resolved without filing, and items still open.
+Triage always asks. It has no auto mode. At the end, the skill prints one line with three counts: items filed, items resolved without filing, and items still open. It also prints that the next commit includes the delete.
+
+### How a run ends
+
+| Route | State after it | Output |
+|---|---|---|
+| `--resolve <id>`, one match | The item files are deleted. | `Resolved <id> without filing an issue.` and the hint that the next commit includes the delete. |
+| `--resolve <id>`, an id with no file | Nothing changed. | `<id> is already resolved.` |
+| `--resolve <key>`, two matches | Nothing is deleted. | The error of the tool with both item ids. Run `--resolve` again with one item id. |
+| `--resolve`, an unknown key or a tool error | Nothing is deleted. | The error and its suggestion. Run `--list` to see the open items. |
+| Triage, `Skip` | Nothing changed. | Nothing more. |
+| Triage, done or stopped | Each handled item has no file. The other items stay open. | The line with three counts and the commit hint. |
+| Triage, interrupted | Each closed item has no file. | A new run lists the open items only. |
+
+When the skill fails after it filed an issue, the item stays open. The skill prints the issue link and the resolve command. When a later item fails, the skill prints the error, counts that item as open and goes on with the next item. A group whose repeats are deleted but whose root item is open shows again in the list. A second resolve deletes the root item.
 
 ## The issue text
 
@@ -29,7 +43,7 @@ Triage always asks. It has no auto mode. At the end, the skill prints one line w
 
 **Fetch:** the first list holds short items only. After you pick, the skill fetches the full text of the picked items. One call takes 1 to 50 ids, so the skill splits a larger pick into calls of 50 ids or fewer. The body carries the whole description.
 
-- The tool refuses a call with more than 50 ids, an empty list, a blank id or an id that is not in the backlog. It reads nothing and writes nothing then.
+- The tool refuses a call with more than 50 ids, an empty list, a blank id or an id or a key with no open item. It reads nothing and writes nothing then.
 - One error names every unknown id.
 
 **Body:** built from the recorded fields. A line whose field is empty is left out.

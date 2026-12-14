@@ -10,17 +10,15 @@
 //     the caller's session.  The function is read-only; it never generates
 //     the marker file.
 //
-//   - KD6 (dedup scope): Record checks for an exact heading-line match
-//     (date + class + tool) inside the target log file, per call.  Two
-//     different errors for the same tool + class on the same calendar day
-//     (UTC) collapse to a single entry.  This is "per-call dedup."
+//   - KD6 (dedup scope): internal/items.RecordFailure writes the failure as an
+//     item file and gives one item for each day (UTC), class and tool. Two
+//     different errors for the same tool and class on the same day collapse to
+//     a single item.
 //
-//   - Classify and Signal are additive exports beyond the contract's named
-//     list (Record, ResolveSessionID, Failure) because AC1 requires fixture
-//     parity and Task 30's mcp_failure_record tool will consume them.
+//   - Classify and Signal are additive exports: the mcp_failure_record tool
+//     consumes them.
 //
-//   - Legacy .claude/learnings/ fallback is dropped; the contract pins the
-//     canonical path .sdlc-v2/learnings/log.md.
+//   - Legacy .claude/learnings/ fallback is dropped.
 package telemetry
 
 import (
@@ -30,7 +28,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
 )
@@ -38,14 +35,6 @@ import (
 // ---------------------------------------------------------------------------
 // Constants
 // ---------------------------------------------------------------------------
-
-// LearningsLogHeader is the first line of .sdlc-v2/learnings/log.md. It is a
-// copy of the learnings_log tool's header (internal/tools imports this
-// package, so it cannot be imported from there); a test in internal/tools
-// pins that the two stay equal. learnings_log reads the file's first
-// blank-line-separated block as the header, so Record writes this header
-// when it is the first writer of the file.
-const LearningsLogHeader = "# SDLC Execution Learnings\n"
 
 // Classes is the closed set of failure classes (R26).
 var Classes = []string{
@@ -178,94 +167,6 @@ func redact(s string) string {
 	})
 	r = emailRe.ReplaceAllString(r, "[email:REDACTED]")
 	return r
-}
-
-// Record appends a structured failure block to .sdlc-v2/learnings/log.md under
-// root.  It creates parent directories as needed, and writes
-// LearningsLogHeader before the block when the log is missing or empty.
-//
-// Idempotency (KD6): if a heading line with the same date, class, and tool
-// already exists in the log, the call is a no-op and returns nil.  Two
-// different errors for the same tool+class on the same UTC day therefore
-// collapse to one entry.
-func Record(root string, f Failure) error {
-	today := time.Now().UTC().Format("2006-01-02")
-	cls := f.Class
-	if cls == "" {
-		cls = "unknown"
-	}
-	tool := redact(f.Tool)
-	site := redact(f.Site)
-	project := redact(f.Project)
-
-	errMsg := redact(strings.ReplaceAll(f.Error, "\n", " "))
-	if len(errMsg) > 300 {
-		errMsg = errMsg[:300]
-	}
-
-	recovered := f.Recovered
-	if recovered == "" {
-		recovered = "no"
-	}
-
-	logPath := filepath.Join(root, paths.DataDir, paths.LearningsSubdir, "log.md")
-	dir := filepath.Dir(logPath)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return fmt.Errorf("telemetry: mkdir %s: %w", dir, err)
-	}
-
-	// Heading uses the em dash (U+2014) matching JS source. It names only the
-	// failing tool: any skill records failures here, not just the jira skill,
-	// so the heading must not hard-code a source.
-	heading := fmt.Sprintf("## %s — mcp-failure[%s]: %s", today, cls, tool)
-
-	// Idempotency: skip if heading line already present.
-	existing, _ := os.ReadFile(logPath)
-	if len(existing) > 0 && strings.Contains(string(existing), heading+"\n") {
-		return nil
-	}
-
-	block := strings.Join([]string{
-		heading,
-		"tool: " + tool,
-		"site: " + site,
-		"project: " + project,
-		"error: " + errMsg,
-		"recovered: " + recovered,
-		"",
-	}, "\n")
-
-	file, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	if err != nil {
-		return fmt.Errorf("telemetry: open %s: %w", logPath, err)
-	}
-	defer file.Close()
-
-	if _, err := file.WriteString(blockSeparator(existing) + block); err != nil {
-		return fmt.Errorf("telemetry: write %s: %w", logPath, err)
-	}
-	return nil
-}
-
-// blockSeparator returns what must go between the existing log content and a
-// new block so that exactly one blank line separates them. learnings_log
-// splits entries on blank lines, so without it the block would merge into the
-// previous entry. A missing or empty log gets the learnings_log header and a
-// blank line first — otherwise learnings_log would read the block itself as
-// the header and never count it. A log that already ends in a blank line
-// needs nothing more.
-func blockSeparator(existing []byte) string {
-	s := string(existing)
-	switch {
-	case s == "":
-		return LearningsLogHeader + "\n"
-	case strings.HasSuffix(s, "\n\n"):
-		return ""
-	case strings.HasSuffix(s, "\n"):
-		return "\n"
-	default:
-		return "\n\n"
-	}
 }
 
 // ---------------------------------------------------------------------------

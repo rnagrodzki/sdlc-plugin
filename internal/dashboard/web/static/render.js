@@ -19,7 +19,7 @@
     'none-in-scope': 'No pipelines for the selected repos.',
     'no-thread-run': 'No run of this thread yet.',
     'no-deferred': 'No open deferred items.',
-    'no-learnings': 'No learnings today.',
+    'no-learnings': 'No learnings.',
     'no-history': 'No finished runs for the selected repos.',
     'no-history-outcome': 'No runs match this filter',
     'no-deferred-priority': 'No deferred items match this filter',
@@ -2004,22 +2004,55 @@
     return button;
   }
 
-  // An Activity row with its bin button. The row is a button that opens the
-  // detail viewer, and a button cannot hold a button, so the bin sits next to
-  // the row in div.act-item. A row with an empty key has no bin.
-  function activityItem(doc, view, row, repo, kind, item) {
-    var ds = kind === 'deferred'
-      ? { kind: 'deferred', repo: repo.root || '', id: item.id || '', label: item.id || '' }
-      : { kind: 'learning', repo: repo.root || '', date: item.date || '', heading: item.heading || '', label: item.heading || '' };
+  // An Activity row between its select box and its bin button. The row is a
+  // button that opens the detail viewer, and a button cannot hold a control, so
+  // both sit next to the row in div.act-item. A row with an empty key has
+  // neither of them.
+  //   row: an entry of view.activityRows; name: 'deferred item' | 'learning'
+  function activityItem(doc, view, button, row, name, label, picked) {
+    var box = null;
+    if (row.key) {
+      box = el(doc, 'input', 'act-pick');
+      box.setAttribute('type', 'checkbox');
+      box.setAttribute('data-item-pick', row.key);
+      box.setAttribute('aria-label', 'Select ' + name + ' ' + label);
+      box.checked = picked[row.key] === true;
+    }
     var del = deleteButton(
       doc,
       view,
       'act-del',
-      kind === 'deferred' ? 'Delete deferred item' : 'Delete learning',
-      kind === 'deferred' ? 'Delete this deferred item for good' : 'Delete this learning for good',
-      ds
+      'Delete ' + name,
+      'Delete this ' + name + ' for good',
+      { kind: 'item', repo: row.repo.root || '', id: row.item.id || '', label: label }
     );
-    return append(el(doc, 'div', 'act-item'), [row, del]);
+    return append(el(doc, 'div', 'act-item' + (box && box.checked ? ' picked' : '')), [box, button, del]);
+  }
+
+  // The selection controls of one item box: `select all shown`, the count of
+  // the selected rows and `Delete selected`. keys are the itemPickKey values of
+  // the rows shown. box is 'deferred' | 'learnings'.
+  function itemTools(doc, box, keys, picked) {
+    var pickedCount = keys.filter(function (key) {
+      return picked[key] === true;
+    }).length;
+    var all = el(doc, 'input', 'act-pick');
+    all.setAttribute('type', 'checkbox');
+    all.setAttribute('data-item-pick-all', box);
+    all.checked = pickedCount > 0 && pickedCount === keys.length;
+    all.indeterminate = pickedCount > 0 && pickedCount < keys.length;
+    var label = append(el(doc, 'label', 'act-all'), [all, el(doc, 'span', '', 'select all shown')]);
+
+    var countText = pickedCount === 0 ? 'Select rows to delete them' : pickedCount + ' selected';
+    var count = el(doc, 'span', 'act-picked' + (pickedCount ? ' on' : ''), countText);
+    count.setAttribute('aria-live', 'polite');
+
+    var del = el(doc, 'button', 'stop-btn act-delete', 'Delete selected');
+    del.setAttribute('type', 'button');
+    del.setAttribute('data-item-delete', box);
+    del.setAttribute('title', 'Delete the selected items for good');
+    if (pickedCount === 0) del.disabled = true;
+    return append(el(doc, 'div', 'act-tools'), [label, count, del]);
   }
 
   function metaLine(parts) {
@@ -2040,13 +2073,15 @@
    * @param {Object<string, number>} counts chip name -> count, in chip order
    * @param {string} chosen the chosen chip name
    * @param {function(string): (Element|null)} mark the mark before the name of a chip
+   * @param {string} [title] a visible name in front of the chips, for a panel with two rows
    * @returns {Element} div.chips
    */
-  function chipRow(doc, cls, label, attr, counts, chosen, mark) {
+  function chipRow(doc, cls, label, attr, counts, chosen, mark, title) {
     if (!Object.prototype.hasOwnProperty.call(counts, chosen)) counts[chosen] = 0;
     var bar = el(doc, 'div', cls + ' chips');
     bar.setAttribute('role', 'group');
     bar.setAttribute('aria-label', label);
+    if (title) bar.appendChild(el(doc, 'span', 'chips-name', title));
     Object.keys(counts).forEach(function (name) {
       var chip = el(doc, 'button', 'chip');
       chip.setAttribute('type', 'button');
@@ -2112,66 +2147,71 @@
   }
 
   /**
-   * The Activity tab: `Open deferred (n)` first, then `Learnings today (n)`,
-   * both over the repos in scope, then the Preplans box (preplanSummaryPanel),
-   * which spans the whole grid row. A row of priority chips (all, high,
-   * medium, low) filters the deferred list; the row is hidden when no
-   * deferred item is in scope. Each deferred and learning row is a button
-   * with a data-detail key (view.detailKey) that opens the item in the detail
-   * viewer, in a div.act-item next to its bin button (deleteButton). The rows
-   * of the Preplans box are read only.
+   * The Activity tab: `Open deferred (n)` first, then `Learnings (n)`, both
+   * over the repos in scope, then the Preplans box (preplanSummaryPanel),
+   * which spans the whole grid row. A row of priority chips and a row of
+   * severity chips filter the deferred list; an item must match both. The
+   * count of a chip is the count of rows that the list shows after a click on
+   * that chip. Both chip rows are hidden when no deferred item is in scope.
+   * Each item box has selection controls (itemTools) when it shows a row that
+   * can be selected. Each deferred and learning row is a button with a
+   * data-detail key (view.detailKey) that opens the item in the detail viewer,
+   * in a div.act-item between its select box and its bin button
+   * (activityItem). The rows of the Preplans box are read only.
    * @param {Document} doc
    * @param {object} view
    * @param {Array} repos
    * @param {Set<string>} scope
-   * @param {{deferredPriority: string}} [ui] the page state; view.defaultUi() when absent
-   * @returns {Element} div.act-grid with three boxes: Open deferred, Learnings today, Preplans
+   * @param {{deferredPriority: string, deferredSeverity: string, itemPicked: Object<string, boolean>}} [ui]
+   *   the page state; view.defaultUi() when absent
+   * @returns {Element} div.act-grid with three boxes: Open deferred, Learnings, Preplans
    */
   function activityPanel(doc, view, repos, scope, ui) {
     ui = ui || view.defaultUi();
     var priority = ui.deferredPriority || 'all';
-    var allDeferred = [];
-    var deferred = [];
-    var learnings = [];
-    (repos || []).forEach(function (repo) {
-      if (!view.inScope(scope, repo.root)) return;
-      (repo.deferred || []).forEach(function (item) {
-        allDeferred.push(item);
-        if (priority !== 'all' && item.priority !== priority) return;
-        var deferredRow = activityRow(
+    var severity = ui.deferredSeverity || 'all';
+    var picked = ui.itemPicked || {};
+    var shown = view.activityRows(repos, scope, ui);
+    var allDeferred = view.activityRows(repos, scope, view.defaultUi()).deferred.map(function (row) {
+      return row.item;
+    });
+
+    // The selection controls and the list of one item box.
+    function fillBox(panel, box, rows, draw) {
+      var keys = rows
+        .map(function (row) {
+          return row.key;
+        })
+        .filter(Boolean);
+      if (keys.length > 0) panel.appendChild(itemTools(doc, box, keys, picked));
+      panel.appendChild(append(el(doc, 'div', 'list'), rows.map(draw)));
+    }
+
+    var deferredPanel = listPanel(doc, 'Open deferred', shown.deferred.length);
+    if (allDeferred.length > 0) {
+      var dot = function (name) {
+        return el(doc, 'span', 'chip-dot sev-' + name);
+      };
+      append(deferredPanel, [
+        chipRow(doc, 'act-filter', 'Filter deferred items by priority', 'data-act-priority',
+          view.priorityCounts(view.filterDeferred(allDeferred, 'all', severity)), priority, dot, 'priority'),
+        chipRow(doc, 'act-filter', 'Filter deferred items by severity', 'data-act-severity',
+          view.severityCounts(view.filterDeferred(allDeferred, priority, 'all')), severity, dot, 'severity'),
+      ]);
+    }
+    if (shown.deferred.length > 0) {
+      fillBox(deferredPanel, 'deferred', shown.deferred, function (row) {
+        var item = row.item;
+        var button = activityRow(
           doc,
           view,
           el(doc, 'span', 'sev sev-' + item.priority, item.priority),
           item.description,
-          metaLine([repo.name, item.id]),
+          metaLine([row.repo.name, item.id]),
           view.detailKey('deferred', item)
         );
-        deferred.push(activityItem(doc, view, deferredRow, repo, 'deferred', item));
+        return activityItem(doc, view, button, row, 'deferred item', item.id || '', picked);
       });
-      (repo.learnings || []).forEach(function (item) {
-        var learningRow = activityRow(
-          doc,
-          view,
-          el(doc, 'span', 'sev', 'learning'),
-          item.heading,
-          metaLine([repo.name, item.branch]),
-          view.detailKey('learning', item)
-        );
-        learnings.push(activityItem(doc, view, learningRow, repo, 'learning', item));
-      });
-    });
-
-    var deferredPanel = listPanel(doc, 'Open deferred', deferred.length);
-    if (allDeferred.length > 0) {
-      deferredPanel.appendChild(
-        chipRow(doc, 'act-filter', 'Filter deferred items by priority', 'data-act-priority',
-          view.priorityCounts(allDeferred), priority, function (name) {
-            return el(doc, 'span', 'chip-dot sev-' + name);
-          })
-      );
-    }
-    if (deferred.length > 0) {
-      deferredPanel.appendChild(append(el(doc, 'div', 'list'), deferred));
       var hint = el(doc, 'p', 'hint', 'Triage these with ');
       hint.appendChild(el(doc, 'code', '', '/sdlc:deferred'));
       deferredPanel.appendChild(hint);
@@ -2179,10 +2219,23 @@
       deferredPanel.appendChild(emptyState(doc, allDeferred.length > 0 ? 'no-deferred-priority' : 'no-deferred'));
     }
 
-    var learningsPanel = listPanel(doc, 'Learnings today', learnings.length);
-    learningsPanel.appendChild(
-      learnings.length > 0 ? append(el(doc, 'div', 'list'), learnings) : emptyState(doc, 'no-learnings')
-    );
+    var learningsPanel = listPanel(doc, 'Learnings', shown.learnings.length);
+    if (shown.learnings.length > 0) {
+      fillBox(learningsPanel, 'learnings', shown.learnings, function (row) {
+        var item = row.item;
+        var button = activityRow(
+          doc,
+          view,
+          el(doc, 'span', 'sev', 'learning'),
+          item.heading,
+          metaLine([row.repo.name, item.branch]),
+          view.detailKey('learning', item)
+        );
+        return activityItem(doc, view, button, row, 'learning', item.heading || '', picked);
+      });
+    } else {
+      learningsPanel.appendChild(emptyState(doc, 'no-learnings'));
+    }
 
     var preplanBox = preplanSummaryPanel(doc, view, repos, scope);
     return append(el(doc, 'div', 'act-grid'), [deferredPanel, learningsPanel, preplanBox]);

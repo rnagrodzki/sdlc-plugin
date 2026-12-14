@@ -76,14 +76,6 @@ func TestVersionFields_PreReleasePolicyMatchesSchema(t *testing.T) {
 // particular, "version" must stay absent — it was deliberately removed
 // (folded into other steps) and must not resurface as a selectable step.
 func TestCanonicalSteps_Contents(t *testing.T) {
-	want := []string{
-		"execute", "commit", "review", "verify-openspec", "archive-openspec",
-		"harden", "pr", "verify-pipeline", "await-remote-review",
-		"learnings-commit",
-	}
-	if !reflect.DeepEqual(CanonicalSteps, want) {
-		t.Errorf("CanonicalSteps:\n  got:  %v\n  want: %v", CanonicalSteps, want)
-	}
 	if !reflect.DeepEqual(CanonicalSteps, shipmeta.CanonicalSteps) {
 		t.Errorf("CanonicalSteps differs from shipmeta.CanonicalSteps:\n  got:  %v\n  want: %v", CanonicalSteps, shipmeta.CanonicalSteps)
 	}
@@ -109,11 +101,7 @@ func TestShipFields_StepsOptionsMatchCanonicalSteps(t *testing.T) {
 	for i := range ShipFields {
 		byName[ShipFields[i].Name] = &ShipFields[i]
 	}
-	wantOrder := []string{
-		"execute", "commit", "review", "verify-openspec", "archive-openspec",
-		"harden", "pr", "verify-pipeline", "await-remote-review",
-		"learnings-commit",
-	}
+	wantOrder := shipmeta.CanonicalSteps
 	for _, name := range []string{"steps", "quick"} {
 		f := byName[name]
 		if f == nil {

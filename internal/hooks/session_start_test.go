@@ -16,6 +16,7 @@ import (
 	"github.com/rnagrodzki/sdlc-plugin/internal/items"
 	"github.com/rnagrodzki/sdlc-plugin/internal/openspec"
 	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
+	"github.com/rnagrodzki/sdlc-plugin/internal/shipmeta"
 	"github.com/rnagrodzki/sdlc-plugin/internal/state"
 )
 
@@ -3018,8 +3019,12 @@ func TestShipConfigPhase_StepTableDefaults(t *testing.T) {
 	mustMkdirAll(t, filepath.Dir(localPath))
 	mustWriteFile(t, localPath, "[ship]\nsteps = { harden = true }\n")
 
+	wantSteps, err := json.Marshal(shipmeta.OrderSteps([]string{"learnings-commit", "pr", "harden", "archive-openspec", "review", "commit", "execute"}))
+	if err != nil {
+		t.Fatal(err)
+	}
 	assertLines(t, shipConfigPhase(), []string{
-		`Ship config: steps ["execute","commit","review","archive-openspec","harden","pr","learnings-commit"]`,
+		"Ship config: steps " + string(wantSteps),
 	})
 }
 

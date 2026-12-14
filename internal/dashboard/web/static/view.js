@@ -499,13 +499,12 @@
     return { ok: false, text: errorText(body, 'Archive failed (HTTP ' + status + ').') };
   }
 
-  // --- Delete of a preplan, a deferred item, or a learning ------------------
+  // --- Delete of a preplan or an item ---------------------------------------
 
   // The route of each delete kind.
   var DELETE_URLS = {
     preplan: '/api/preplan-delete',
-    deferred: '/api/deferred-delete',
-    learning: '/api/learning-delete',
+    item: '/api/item-delete',
   };
 
   var DELETE_NETWORK_TEXT = 'The request did not reach the dashboard. Check that it runs, then retry.';
@@ -519,20 +518,22 @@
   function deleteKeyFields(kind, key) {
     if (!key || typeof key !== 'object') return null;
     if (kind === 'preplan') return nonEmpty(key.slug) ? { slug: key.slug } : null;
-    if (kind === 'deferred') return nonEmpty(key.id) ? { id: key.id } : null;
-    if (kind === 'learning') {
-      return nonEmpty(key.date) && nonEmpty(key.heading) ? { date: key.date, heading: key.heading } : null;
+    // The key of a request has a list. The dataset of a bin button has one id.
+    if (kind === 'item') {
+      if (Array.isArray(key.ids)) return key.ids.length > 0 && key.ids.every(nonEmpty) ? { ids: key.ids } : null;
+      return nonEmpty(key.id) ? { ids: [key.id] } : null;
     }
     return null;
   }
 
   /**
-   * The request that deletes one preplan topic file, deferred item, or
-   * learning. Use it as `fetch(req.url, req)`.
+   * The request that deletes one preplan topic file, or the items of a list
+   * of ids. An item is a deferred item or a learning. Use it as
+   * `fetch(req.url, req)`.
    * @param {string} token the server's X-Sdlc-Token for this start
-   * @param {string} kind 'preplan' | 'deferred' | 'learning'
+   * @param {string} kind 'preplan' | 'item'
    * @param {string} repo repo root
-   * @param {object} key {slug} | {id} | {date, heading}, as deleteKeyFromDataset gives
+   * @param {object} key {slug} | {ids}, as deleteKeyFromDataset gives
    * @returns {{method: string, url: string, headers: object, body: string}|null}
    *   null when token or repo is '', the kind is unknown, or a key field is ''
    */
@@ -551,7 +552,7 @@
    * The delete target of a clicked bin button: the only map from a row to a
    * delete key.
    * @param {object} ds the dataset of the button: kind, repo, label, and the
-   *   key fields of the kind (slug, path, status | id | date, heading)
+   *   key fields of the kind (slug, path, status | id)
    * @returns {{kind: string, repo: string, key: object, label: string,
    *   path?: string, status?: string}|null} null for an unknown kind, an empty
    *   repo, or an empty key field
@@ -571,32 +572,21 @@
         status: nonEmpty(ds.status) ? ds.status : '',
       };
     }
-    if (ds.kind === 'deferred') return { kind: 'deferred', repo: ds.repo, key: key, label: label || key.id };
-    return { kind: 'learning', repo: ds.repo, key: key, label: label || key.heading };
+    return { kind: 'item', repo: ds.repo, key: key, label: label || key.ids[0] };
   }
 
   /**
-   * The question of the confirm dialog before a delete. '\n' is a line break.
+   * The question of the confirm dialog before the delete of a preplan. '\n' is
+   * a line break. The question before the delete of items is deleteItemsQuestion.
    * @param {{kind: string, label: string, path?: string, status?: string}} target
    *   the result of deleteKeyFromDataset
-   * @returns {string} '' for a null target or an unknown kind
+   * @returns {string} '' for a null target or a kind that is not 'preplan'
    */
   function deletePrompt(target) {
-    if (!target) return '';
-    if (target.kind === 'preplan') {
-      var text = 'Delete preplan "' + target.label + '"?\nThis deletes the topic file: ' + (target.path || '') +
-        '\nYou cannot undo this.';
-      return target.status === 'in progress' ? text + '\nA preplan session can still use this topic file.' : text;
-    }
-    if (target.kind === 'deferred') {
-      return 'Delete deferred item ' + target.label +
-        '?\nThis removes the item for good. It is not resolved, it is gone.\nYou cannot undo this.';
-    }
-    if (target.kind === 'learning') {
-      return 'Delete learning "' + target.label + '"?\nThis removes the entry from the learnings log for good.' +
-        '\nYou cannot undo this.';
-    }
-    return '';
+    if (!target || target.kind !== 'preplan') return '';
+    var text = 'Delete preplan "' + target.label + '"?\nThis deletes the topic file: ' + (target.path || '') +
+      '\nYou cannot undo this.';
+    return target.status === 'in progress' ? text + '\nA preplan session can still use this topic file.' : text;
   }
 
   /**
@@ -613,6 +603,128 @@
     var message = err && nonEmpty(err.message) ? err.message : 'Delete failed (HTTP ' + status + ').';
     var suggestion = err && nonEmpty(err.suggestion) ? err.suggestion : '';
     return { ok: false, text: suggestion ? message + ' ' + suggestion : message };
+  }
+
+  // --- Selection and delete of items on the Activity tab --------------------
+
+  // The most ids of one POST /api/item-delete. It is the limit of the server
+  // (items.MaxIDs), which refuses a longer list.
+  var DELETE_BATCH_MAX = 500;
+
+  /**
+   * The key of an item in the selection, and the value of data-item-pick.
+   * @param {string} repoRoot
+   * @param {string} id the item id
+   * @returns {string} '' when the repo root or the id is empty: the row has no select box
+   */
+  function itemPickKey(repoRoot, id) {
+    return nonEmpty(repoRoot) && nonEmpty(id) ? repoRoot + '\n' + id : '';
+  }
+
+  /**
+   * The selection without each key that is not shown. An item that left the
+   * snapshot, or that a filter hides, is not shown.
+   * @param {Object<string, boolean>} picked key -> selected
+   * @param {Array<string>} shownKeys
+   * @returns {Object<string, boolean>} a new object that holds only true values
+   */
+  function prunePicked(picked, shownKeys) {
+    var kept = {};
+    (shownKeys || []).forEach(function (key) {
+      if (key && picked && picked[key] === true) kept[key] = true;
+    });
+    return kept;
+  }
+
+  /**
+   * The selection after a click on a select box. The other keys keep their value.
+   * @param {Object<string, boolean>} picked key -> selected
+   * @param {Array<string>} keys one key for a row, the keys of the shown rows for `select all shown`
+   * @param {boolean} on
+   * @returns {Object<string, boolean>} a new object
+   */
+  function setPicked(picked, keys, on) {
+    var next = Object.assign({}, picked);
+    keys.forEach(function (key) {
+      if (on) next[key] = true;
+      else delete next[key];
+    });
+    return next;
+  }
+
+  /**
+   * The question of the confirm dialog before a delete of items. It names the
+   * items that are not in git, because git cannot restore them.
+   * @param {Array<{inGit?: boolean}>} items an item with no inGit counts as not in git
+   * @returns {string}
+   */
+  function deleteItemsQuestion(items) {
+    var count = items.length;
+    var lost = items.filter(function (item) {
+      return item.inGit !== true;
+    }).length;
+    var question = 'Delete ' + count + (count === 1 ? ' item?' : ' items?');
+    if (lost === 0) return question;
+    if (lost > 1) return question + ' ' + lost + ' are not in git yet, so you cannot restore them.';
+    return question + ' ' + (count === 1 ? 'It' : '1') + ' is not in git yet, so you cannot restore it.';
+  }
+
+  /**
+   * The delete requests of a list of items.
+   * @param {Array<{repo: string, id: string}>} items
+   * @param {number} size the most ids of one batch
+   * @returns {Array<{repo: string, ids: Array<string>}>} one repo for each
+   *   batch, the repos in the order of their first item
+   */
+  function deleteBatches(items, size) {
+    var byRepo = new Map();
+    items.forEach(function (item) {
+      if (!byRepo.has(item.repo)) byRepo.set(item.repo, []);
+      byRepo.get(item.repo).push(item.id);
+    });
+    var batches = [];
+    byRepo.forEach(function (ids, repo) {
+      for (var i = 0; i < ids.length; i += size) batches.push({ repo: repo, ids: ids.slice(i, i + size) });
+    });
+    return batches;
+  }
+
+  /**
+   * Sends the batches one after another. It stops at the first batch that
+   * fails: the request has an error, or its answer names an item in `failed`
+   * (the server answers 200 then).
+   * @param {Array<{repo: string, ids: Array<string>}>} batches the result of deleteBatches
+   * @param {function({repo: string, ids: Array<string>}): Promise<{status: number, body: *}>} post
+   *   sends one batch
+   * @returns {Promise<string|null>} null when every batch is done, else the
+   *   text for the dialog: the deleted items, each error, and the count of the
+   *   items of the batches that were not sent. '\n' is a line break.
+   */
+  function deleteItemsRun(batches, post) {
+    var deleted = 0;
+    function report(index, errors) {
+      var unsent = batches.slice(index + 1).reduce(function (sum, batch) {
+        return sum + batch.ids.length;
+      }, 0);
+      var lines = ['Deleted ' + deleted + (deleted === 1 ? ' item.' : ' items.'), batches[index].repo + ':'].concat(errors);
+      if (unsent > 0) lines.push('The delete stopped. It did not try ' + unsent + ' more' + (unsent === 1 ? ' item.' : ' items.'));
+      return lines.join('\n');
+    }
+    function next(index) {
+      if (index >= batches.length) return Promise.resolve(null);
+      return post(batches[index]).then(function (result) {
+        var outcome = deleteResultText(result.status, result.body);
+        if (!outcome.ok) return report(index, [outcome.text]);
+        var body = result.body || {};
+        deleted += body.deleted || 0;
+        var failed = body.failed || [];
+        if (failed.length === 0) return next(index + 1);
+        return report(index, failed.map(function (entry) {
+          return entry.id + ': ' + entry.error;
+        }));
+      });
+    }
+    return next(0);
   }
 
   // --- Status menu and History delete ---------------------------------------
@@ -1848,10 +1960,20 @@
   /**
    * The filter and sort state of a new page. A data refresh keeps the state;
    * a page load starts from here again.
-   * @returns {{historyOutcome: string, historySort: null, preplanStatus: string, preplanSort: null, deferredPriority: string}}
+   * @returns {{historyOutcome: string, historySort: null, preplanStatus: string, preplanSort: null, deferredPriority: string, deferredSeverity: string,
+   *   itemPicked: Object<string, boolean>}} itemPicked is the selection of the
+   *   Activity tab: itemPickKey -> true
    */
   function defaultUi() {
-    return { historyOutcome: 'all', historySort: null, preplanStatus: 'all', preplanSort: null, deferredPriority: 'all' };
+    return {
+      historyOutcome: 'all',
+      historySort: null,
+      preplanStatus: 'all',
+      preplanSort: null,
+      deferredPriority: 'all',
+      deferredSeverity: 'all',
+      itemPicked: {},
+    };
   }
 
   /**
@@ -2236,6 +2358,72 @@
     return counts;
   }
 
+  // The chips of the severity filter of the deferred list, in order.
+  var SEVERITY_CHIPS = ['all', 'high', 'medium', 'low', 'info', 'none'];
+
+  /**
+   * The severity chip that an item counts under. `critical` has no chip of its
+   * own and counts under `high`.
+   * @param {string} [severity]
+   * @returns {string} an entry of SEVERITY_CHIPS that is not 'all'; 'none' for '' or an unknown severity
+   */
+  function severityChipOf(severity) {
+    if (severity === 'critical') return 'high';
+    return severity !== 'all' && SEVERITY_CHIPS.indexOf(severity) !== -1 ? severity : 'none';
+  }
+
+  /**
+   * The deferred items that match both filters.
+   * @param {Array<{priority?: string, severity?: string}>} rows
+   * @param {string} priority a priority, or 'all'
+   * @param {string} severity an entry of SEVERITY_CHIPS
+   * @returns {Array}
+   */
+  function filterDeferred(rows, priority, severity) {
+    return (rows || []).filter(function (item) {
+      return (priority === 'all' || item.priority === priority) &&
+        (severity === 'all' || severityChipOf(item.severity) === severity);
+    });
+  }
+
+  /**
+   * The count of each severity chip of the Open deferred list.
+   * @param {Array<{severity?: string}>} deferred
+   * @returns {{all: number, high: number, medium: number, low: number, info: number, none: number}}
+   */
+  function severityCounts(deferred) {
+    var counts = {};
+    SEVERITY_CHIPS.forEach(function (name) {
+      counts[name] = filterDeferred(deferred, 'all', name).length;
+    });
+    return counts;
+  }
+
+  /**
+   * The rows that the two item boxes of the Activity tab show: the items of
+   * the repos in scope, and for `deferred` only those that match both filters.
+   * The page draws these rows, and a selection can hold only these rows.
+   * @param {Array} repos
+   * @param {Set<string>} scope
+   * @param {{deferredPriority: string, deferredSeverity: string}} ui
+   * @returns {{deferred: Array<{repo: object, item: object, key: string}>,
+   *   learnings: Array<{repo: object, item: object, key: string}>}} key is the itemPickKey
+   */
+  function activityRows(repos, scope, ui) {
+    var rows = { deferred: [], learnings: [] };
+    (repos || []).forEach(function (repo) {
+      if (!inScope(scope, repo.root)) return;
+      function add(box, items) {
+        items.forEach(function (item) {
+          rows[box].push({ repo: repo, item: item, key: itemPickKey(repo.root, item.id) });
+        });
+      }
+      add('deferred', filterDeferred(repo.deferred, ui.deferredPriority || 'all', ui.deferredSeverity || 'all'));
+      add('learnings', repo.learnings || []);
+    });
+    return rows;
+  }
+
   var view = {
     TAB_KEY: TAB_KEY,
     REPO_FILTER_KEY: REPO_FILTER_KEY,
@@ -2274,6 +2462,13 @@
     deleteKeyFromDataset: deleteKeyFromDataset,
     deletePrompt: deletePrompt,
     deleteResultText: deleteResultText,
+    DELETE_BATCH_MAX: DELETE_BATCH_MAX,
+    itemPickKey: itemPickKey,
+    prunePicked: prunePicked,
+    setPicked: setPicked,
+    deleteItemsQuestion: deleteItemsQuestion,
+    deleteBatches: deleteBatches,
+    deleteItemsRun: deleteItemsRun,
     preplanStatusRequest: preplanStatusRequest,
     historyDeleteRequest: historyDeleteRequest,
     waitDismissRequest: waitDismissRequest,
@@ -2347,6 +2542,11 @@
     preplanSummaryLine: preplanSummaryLine,
     PREPLAN_UNREAD_LABELS: PREPLAN_UNREAD_LABELS,
     priorityCounts: priorityCounts,
+    SEVERITY_CHIPS: SEVERITY_CHIPS,
+    severityChipOf: severityChipOf,
+    severityCounts: severityCounts,
+    filterDeferred: filterDeferred,
+    activityRows: activityRows,
     guardedPost: guardedPost,
   };
 

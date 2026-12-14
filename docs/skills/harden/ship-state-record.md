@@ -30,7 +30,7 @@ record before it.
 | `held[]` | One entry for each proposal that the run left for a person: `surface`, `action`, `targetFile`, `reason`, `deferredId?`. At most 100 entries |
 | `held[].targetFile` | The target file of the proposal, or `(path rejected)` when the path is not a file of its surface. A held proposal was never written, so `/sdlc:harden` checks its path only for this record |
 | `held[].reason` | `pending-stored`, `pending-not-stored` or `not-processed` |
-| `held[].deferredId?` | The id of the deferred item. Only `pending-stored` has it |
+| `held[].deferredId?` | The item id of the deferred item, not its key. Only `pending-stored` has it |
 | `recordedAt` | The time of the call |
 
 `/sdlc:harden` keeps the written TOML of a repaired or `consolidate` guardrail
@@ -68,6 +68,27 @@ update the Copilot mirror of a review dimension.
 | interactive | a halt | `not-processed` for each proposal after the halted one | stops. No learnings entry |
 | interactive | you chose **cancel** at the `Apply this proposal?` prompt | `[]` | stops. No learnings entry |
 | any | the orchestrator drafted no proposal, or a `plugin-defect` result with no repair proposal | `[]`. The proposal loop did not run | the learnings entry. A `plugin-defect` result writes the record in its `error-report` route first |
+
+The table below shows the state of the items after each exit of a run. A
+pending item is the deferred item that holds the held rule edits of one rule
+section.
+
+| Exit | State of the items after it | Learnings entry | Next step |
+|---|---|---|---|
+| Step 0 error | Nothing changed. | no | End. |
+| `--auto`, normal path | One pending item for each rule section with held proposals. | yes | The `error-report` route for a plugin defect, else the learnings entry. |
+| `--auto`, halt | The pending items written before the halt stay. | no | End. |
+| Interactive, normal path | A replayed item is closed when its proposals are applied or rejected. | yes | The `error-report` route for a plugin defect, else the learnings entry. |
+| Interactive, halt | The replayed item stays open. | no | End. |
+| Interactive, **cancel** | The replayed item and each failure log entry stay open. | no | End. |
+| Stall or interrupt | Applied edits stay on disk. The item stays open. | no | A new run finds the rule already there. |
+
+The learnings entry is one item file. The next commit in the worktree includes
+it, and `/sdlc:harden` writes it before the harden commit of `/sdlc:ship`.
+A replay that finds its rule text on disk applies nothing and closes the item.
+A failed close after the rule edits leaves the item open. The next replay
+closes it. When the item of a pending proposal cannot be stored, the proposal
+is listed under `Pending (NOT stored …)`.
 
 The proposal that caused a halt has no `held` entry:
 

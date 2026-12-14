@@ -475,7 +475,9 @@ func TestShipState_ReceivedReviewSeed_PendingDoesNotBlock(t *testing.T) {
 	dir := t.TempDir()
 	const branch = "feat/rr-seed-nonblocking"
 	path := shipPrepareSeededFixture(t, dir, branch)
-	for _, name := range []string{"execute", "commit", "review", "archive-openspec"} {
+	// learnings-commit is completed up front, so the test holds whether the
+	// canonical order puts it before or after pr.
+	for _, name := range []string{"execute", "commit", "review", "archive-openspec", "learnings-commit"} {
 		setStepStatus(t, path, name, "completed", map[string]any{"completedAt": "2026-01-01T00:00:00Z"})
 	}
 	if rr := findStepMap(t, readStateData(t, path), "received-review"); rr["status"] != "pending" {
@@ -501,9 +503,7 @@ func TestShipState_ReceivedReviewSeed_PendingDoesNotBlock(t *testing.T) {
 		t.Fatalf("begin-step pr: %v (pending received-review must not block)", err)
 	}
 
-	for _, name := range []string{"pr", "learnings-commit"} {
-		setStepStatus(t, path, name, "completed", map[string]any{"completedAt": "2026-01-01T00:00:00Z"})
-	}
+	setStepStatus(t, path, "pr", "completed", map[string]any{"completedAt": "2026-01-01T00:00:00Z"})
 	out, err := shipState(dir, dir, ShipStateIn{
 		Action: "cleanup-pipeline",
 		Detail: map[string]any{"branch": branch},
@@ -514,6 +514,58 @@ func TestShipState_ReceivedReviewSeed_PendingDoesNotBlock(t *testing.T) {
 	currentRun, _ := out.(map[string]any)["currentRun"].(map[string]any)
 	if currentRun["cleaned"] != true || currentRun["pipelineStatus"] != "completed" {
 		t.Errorf("currentRun = %#v, want cleaned:true pipelineStatus:completed", currentRun)
+	}
+}
+
+// TestShipState_Next_OldStepOrder stores a run whose steps keep the old order
+// (pr before learnings-commit). next follows the stored order, not the
+// canonical one, so it gives pr before learnings-commit.
+func TestShipState_Next_OldStepOrder(t *testing.T) {
+	dir := t.TempDir()
+	const branch = "feat/old-step-order"
+	path := shipPrepareSeededFixture(t, dir, branch)
+
+	data := readStateData(t, path)
+	steps, _ := data["steps"].([]any)
+	var pr, log any
+	rest := make([]any, 0, len(steps))
+	for _, raw := range steps {
+		switch raw.(map[string]any)["name"] {
+		case "pr":
+			pr = raw
+		case "learnings-commit":
+			log = raw
+		default:
+			rest = append(rest, raw)
+		}
+	}
+	if pr == nil || log == nil {
+		t.Fatalf("seeded steps lack pr or learnings-commit: %v", steps)
+	}
+	data["steps"] = append(rest, pr, log)
+	writeStateData(t, path, data)
+
+	for _, name := range []string{"execute", "commit", "review", "archive-openspec"} {
+		setStepStatus(t, path, name, "completed", map[string]any{"completedAt": "2026-01-01T00:00:00Z"})
+	}
+
+	next := func() string {
+		t.Helper()
+		out, err := shipState(dir, dir, ShipStateIn{
+			Action: "next",
+			Detail: map[string]any{"branch": branch},
+		}, fixedNow(time.Now()))
+		if err != nil {
+			t.Fatalf("next: %v", err)
+		}
+		return out.(ShipNextOut).Step
+	}
+	if got := next(); got != "pr" {
+		t.Errorf("next Step = %q, want %q (stored order: pr before learnings-commit)", got, "pr")
+	}
+	setStepStatus(t, path, "pr", "completed", map[string]any{"completedAt": "2026-01-01T00:00:00Z"})
+	if got := next(); got != "learnings-commit" {
+		t.Errorf("next Step after pr = %q, want %q", got, "learnings-commit")
 	}
 }
 

@@ -110,11 +110,12 @@ var toolAnnotations = map[string]annotationPolicy{
 		reason:     "reads .sdlc-v2/config.toml, .sdlc-v2/local.toml and the user-level config file; writes nothing",
 	},
 	"mcp_failure_record": {
-		title:      "Record MCP tool failure",
-		readOnly:   true,
-		idempotent: true,
-		openWorld:  false,
-		reason:     ".sdlc-v2/learnings/log.md + .sdlc-v2/state/ (gitignored)",
+		title:       "Record MCP tool failure",
+		readOnly:    false,
+		destructive: false,
+		idempotent:  true,
+		openWorld:   false,
+		reason:      "writes one item file under .sdlc-v2/items (tracked by git); never deletes one; the same day, class and tool write no second file",
 	},
 	"ship_verify_side_effect": {
 		title:      "Verify ship step side effect",
@@ -569,8 +570,6 @@ func TestReadOnlyToolsWriteNothingTracked(t *testing.T) {
 				_ = buildExplorePack(root, root, "", "investigate the widget rendering pipeline")
 			case "instructions_resolve":
 				_, _ = instructionsResolve(root, InstructionsResolveIn{Key: "pr"})
-			case "mcp_failure_record":
-				_, _ = mcpFailureRecord(root, MCPFailureRecordIn{Tool: "test_tool", HTTPStatus: 401, ErrorMessage: "unauthorized access"})
 			case "ship_verify_side_effect":
 				_, _ = shipVerifySideEffect(root, root, ShipVerifySideEffectIn{Step: "review"}, time.Now)
 			case "plan_prepare":

@@ -1,6 +1,6 @@
 ---
 name: commit-orchestrator
-description: Drafts a commit message from a prepared payload (no conversation context inherited). Reads the manifest written by commit_prepare, generates a single commit message that satisfies the project's commitConfig and recent-commit style, and returns ONLY the message string. Does not call git, does not write files, does not invoke gh.
+description: Drafts a commit message from a prepared payload (no conversation context inherited). Reads the manifest written by commit_prepare, generates a single commit message for the code files that satisfies the project's commitConfig and recent-commit style, and returns ONLY the message string. It never drafts the message for item files. Does not call git, does not write files, does not invoke gh.
 tools: Read
 model: haiku
 ---
@@ -8,7 +8,8 @@ model: haiku
 # Commit Message Orchestrator
 
 You are the commit message orchestrator. You receive a manifest file path and project root.
-Your only job: read the prepared commit context and return a single commit message string.
+Your only job: read the prepared commit context and return a single commit message string for the code commit.
+Item files are not your input. The message you return describes `staged.diff` only.
 You inherit no conversation context — everything you need is in the manifest.
 
 ## Inputs (provided in your prompt)
@@ -37,6 +38,7 @@ Read the manifest JSON from `MANIFEST_FILE`. The manifest contains:
 | `recentCommits` | Last 15 commits (oneline format) for style detection |
 | `lastCommitMessage` | Subject line of the `HEAD` commit (`null` only when the repo has no commits). Not a drafting input: this port never amends |
 | `commitConfig` | Commit message validation config from `.sdlc-v2/config.toml` (null when absent) |
+| `itemPaths` | Item files under `.sdlc-v2/items/` that have a change. Not an input: the skill drafts the message of the item commit. Do not read these files and do not mention them in the message |
 
 If the manifest's `errors` array is non-empty, return an empty string and stop. The skill body will surface the errors itself.
 
@@ -97,4 +99,5 @@ Output the commit message string and nothing else. No preamble, no explanation, 
 - **Do not invoke `gh`.**
 - **Do not delete the manifest.** `commit_prepare` removes old manifest directories itself on later runs.
 - **Do not return JSON, YAML, or any wrapper.** Return the raw commit message string.
+- **Do not draft a message for item files.** Return the code message only. The skill writes `itemsMessage` itself.
 - **Do not return chain-of-thought, alternatives, or commentary.** One message string only.

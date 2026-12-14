@@ -1201,10 +1201,19 @@ details[open] > summary .chev { transform: rotate(90deg); }
 .sort-arrow { font-size: 9px; color: var(--rail); }
 .sort-btn.on .sort-arrow { color: var(--scan-cyan); }
 
-/* ---------- Activity tab: priority filter and Delete icons ---------- */
+/* ---------- Activity tab: filters, selection and Delete icons ---------- */
 
 .act-filter { margin: -4px 0 12px; }
 .act-filter .chip { display: inline-flex; align-items: center; gap: 6px; }
+/* The name in front of each chip row keeps the two rows apart. */
+.act-filter .chips-name { align-self: center; width: 56px; font-size: 12px; color: var(--rail); }
+.act-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; margin: 0 0 12px; }
+.act-all { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--rail); cursor: pointer; }
+.act-all:hover { color: var(--ivory); }
+.act-picked { font-family: var(--font-mono); font-size: 12px; color: var(--rail); }
+.act-picked.on { color: var(--ivory); }
+.act-tools .act-delete { margin-left: auto; }
+.act-pick { flex: 0 0 auto; width: 14px; height: 14px; margin: 0; accent-color: var(--scan-cyan); cursor: pointer; }
 .chip-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--rail); }
 .chip-dot.sev-high, .chip-dot.sev-critical { background: var(--signal-red); }
 .chip-dot.sev-medium { background: var(--signal-amber); }
@@ -1217,6 +1226,9 @@ details[open] > summary .chev { transform: rotate(90deg); }
 .act-item:first-child { border-top: none; }
 .act-item .act-row { flex: 1; min-width: 0; padding: 10px 0; border-top: none; }
 .act-item:first-child .act-row { padding-top: 0; }
+.act-item .act-pick { margin-top: 13px; }
+.act-item:first-child .act-pick { margin-top: 3px; }
+.act-item.picked { background: rgba(94,200,229,0.06); }
 /* The icon sits on the badge line, dim until the row is under the pointer or has focus. */
 .act-item .act-del { flex: 0 0 auto; margin-top: 6px; color: var(--rail); opacity: 0.6; }
 .act-item:first-child .act-del { margin-top: -4px; }

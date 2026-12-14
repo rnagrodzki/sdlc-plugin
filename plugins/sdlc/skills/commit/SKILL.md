@@ -1,6 +1,6 @@
 ---
 name: commit
-description: "Use this skill when committing changes, creating a git commit, or generating a commit message. Analyzes the staged diff and recent commit history to generate a message matching the project's style, then commits after user confirmation. Commits tracked changes (modified and deleted files, except those under the .sdlc-v2 data directory) together with whatever is already staged; never stages untracked files, never stashes, never amends. At least one file must be staged first. Arguments: [--scope <scope>] [--type <type>] [--auto] [--force-default-branch] [--push] [--no-instructions]. Use --auto to skip interactive approval. Use --push to push the branch after the commit (best effort). Use --no-instructions to skip the commit instructions of the config. Triggers on: commit changes, create commit, write commit message, git commit, smart commit, commit staged, stage and commit."
+description: "Use this skill when committing changes, creating a git commit, or generating a commit message. Analyzes the staged diff and recent commit history to generate a message matching the project's style, then commits after user confirmation. Commits tracked changes (modified and deleted files, except those under the .sdlc-v2 data directory) together with whatever is already staged; commits the item files of the .sdlc-v2 data directory in a second commit; never stages untracked files, never stashes, never amends. At least one file must be staged first, unless only item files changed. Arguments: [--scope <scope>] [--type <type>] [--auto] [--force-default-branch] [--push] [--no-instructions]. Use --auto to skip interactive approval. Use --push to push the branch after the commit (best effort). Use --no-instructions to skip the commit instructions of the config. Triggers on: commit changes, create commit, write commit message, git commit, smart commit, commit staged, stage and commit."
 user-invocable: true
 argument-hint: "[--scope <scope>] [--type <type>] [--auto] [--force-default-branch] [--push] [--no-instructions]"
 model: haiku
@@ -33,6 +33,10 @@ Concretely:
 - `--auto` still works, but purely as your own interpretation of the skill's invocation
   arguments. `commit_prepare` takes no auto input and always returns `flags.auto: false`
   in this port — ignore that field.
+- Item files are the files under `.sdlc-v2/items/`. `commit_prepare` lists them in `itemPaths`.
+  `commit_apply` commits them in a second commit, the item commit, after the code commit. The
+  skill drafts the message of that commit itself (Step 5) and sends it as `itemsMessage`.
+  When only item files changed, the skill sends `itemsOnly: true` and no `message`.
 - `--push` and `--no-instructions` are read from your own invocation arguments, like `--auto`.
   They are independent of each other and of `--auto`. `--push` with `--force-default-branch`:
   the second flag is a no-op, and the push still skips the default branch with a warning.
@@ -96,6 +100,32 @@ config-migration surface to fold into a separate `migration` notice; `commit_pre
 **If `COMMIT_CONTEXT.warnings` is non-empty**, show the warnings to the user before
 continuing.
 
+**Routes.** The state after `commit_prepare` picks one route. Each route has its own step text,
+marked with the route name in bold:
+
+| State after `commit_prepare` | Route | Steps | `commit_apply` input |
+|---|---|---|---|
+| `staged.fileCount` above 0 and `itemPaths` empty | `code` | 1 to 6 | `message` |
+| `staged.fileCount` above 0 and `itemPaths` not empty | `code and items` | 1 to 6 | `message` and `itemsMessage` |
+| `staged.fileCount` is 0, `itemPaths` not empty and `errors` empty | `items only` | 5 and 6 | `itemsOnly: true` and `itemsMessage` |
+| `errors` not empty | `nothing` | none | no call |
+
+**Route code.** Go to Step 1.
+
+**Route code and items.** Go to Step 1. Step 5 shows two messages and asks one question.
+
+**Route items only.** Skip Step 1 to Step 4: no code message is due. Go to Step 5 with
+`itemsOnly: true`. The tool states this route in its `next` value ("Only item files changed").
+
+**Route nothing.** Show each error and stop. Do not call `commit_apply`.
+
+| Value of `next` | Target step |
+|---|---|
+| `commit_prepare`: "Call commit_apply with the prepared payload." | Step 1 |
+| `commit_prepare`: "Only item files changed. …" | Step 5 with `itemsOnly: true` |
+| `commit_apply`: a commit was made | Step 6 |
+| `commit_apply`: "No item file changed. Continue." | What's Next |
+
 **Default-branch note:** If `COMMIT_CONTEXT.onDefaultBranch` is `true`, warn the user before
 Step 5 that they are about to commit directly to the default branch. There is no automatic
 block in this port (unlike the original script's `--auto` + missing `--force-default-branch`
@@ -114,13 +144,17 @@ this check entirely and proceed to Step 1.
 Read from `COMMIT_CONTEXT`: `currentBranch`, `staged.files`, `staged.fileCount`,
 `staged.diffStat`, `staged.diff` (or `staged.diffStat` plus `staged.truncatedFiles` when
 `staged.diffTruncated` is true), `unstaged.hasChanges`, `unstaged.files`,
-`unstaged.fileCount`, `untracked.files`, `recentCommits`, `commitConfig.subjectPattern`,
+`unstaged.fileCount`, `untracked.files`, `itemPaths`, `recentCommits`, `commitConfig.subjectPattern`,
 `commitConfig.subjectPatternError` (`commitConfig` is `null` when the project has no `commit`
 config section — treat every `commitConfig.*` gate below as skipped in that case).
 
 `unstaged.files` matters for the Step 5 plan: `commit_apply` stages those tracked files too,
-except any under `.sdlc-v2/`. Split the list on that prefix when you render the plan.
-`untracked.files` is never committed.
+except any under `.sdlc-v2/`. The list holds no item file. Split it on the prefix `.sdlc-v2/`
+when you render the plan: the files under that prefix stay left out.
+
+`itemPaths` holds the item files under `.sdlc-v2/items/` that have a change. `commit_apply`
+commits them in a second commit, after the code commit. `untracked.files` is never committed,
+with one exception: the item files in `itemPaths`.
 
 ### Step 1c (WIP-commit squash detection — reporting only)
 
@@ -143,6 +177,9 @@ in this port:** When drafting the commit subject (Step 2), never generate one st
 check it yourself against that rule; if it matches, revise it before presenting.
 
 ### Step 2 (PLAN): Dispatch the commit-orchestrator Agent
+
+On route `items only`, skip this step: no code message is due. The orchestrator drafts the
+code message only. It never drafts the message of the item commit (Step 5).
 
 `sdlc:commit-orchestrator` only has Read tool access — it cannot call MCP tools itself. Point
 the agent at the manifest file `commit_prepare` already wrote to disk — forward its
@@ -191,19 +228,51 @@ session-start system-reminder has an `OpenSpec active:` line, use it instead of 
 
 The orchestrator agent owns Steps 3 and 4 internally. The main context does not re-run them;
 the orchestrator's returned `MESSAGE` is already self-critiqued against the gate table below.
+On route `items only`, skip both steps.
 
 ### Step 5 (DO): Present and Execute
 
 **This port commits every tracked change except under `.sdlc-v2/`, plus what is already
-staged; untracked files are never staged for you, and there is no stash-isolation and no
-amend support.** At least one file must already be staged — `commit_prepare` fails with
-"no files staged for commit" otherwise, so Step 0 would already have stopped.
+staged, in one code commit. The item files in `itemPaths` go in a second commit, the item
+commit. Other untracked files are never staged for you, and there is no stash-isolation and no
+amend support.** At least one file must already be staged, or `itemPaths` must hold a file.
+`commit_prepare` fails with "no files staged for commit" otherwise, so Step 0 would already
+have stopped.
 
-Show the full commit plan to the user with `MESSAGE`, the staged-file summary from Step 1,
-and the `unstaged.files` / `untracked.files` breakdown. `MESSAGE` was drafted from the
-**staged** diff only; if the also-staged files change what the commit means, say so and let
-the user pick `edit`.
-**Do not call `commit_apply` before receiving explicit user approval via AskUserQuestion.**
+**Failure log entry (before the plan).** Skip this part on route `items only`. When Step 1 or
+Step 2 showed a lesson about this project's commit style, or an edge case, write the entry now,
+before you show the plan:
+
+```
+learnings_log({action: "append", entry: "## YYYY-MM-DD — commit: <brief summary>\n<what was learned about this project's commit style or any edge case encountered>"}) → { id, changed }
+```
+
+- `changed` is true: the call made the file `.sdlc-v2/items/<id>.md`. Add this file to the
+  `Items` block of the plan, marked `(new)`. On route `code` the run now follows route
+  `code and items`.
+- `changed` is false: the same entry text is in an item file already. Add no second file. An
+  interrupted run that starts again from Step 0 ends here.
+- Tool error: print the error and go on with no entry.
+
+**Plan on route code.** Draft nothing more. Show the plan with `MESSAGE` and the files of the code commit.
+
+**Plan on route code and items.** Draft `ITEMS_MESSAGE` yourself. Do not dispatch the orchestrator. It
+follows the commit rules of this repository: the style of `recentCommits`, and each gate of
+`commitConfig` (`subjectPattern`, `allowedTypes`, `allowedScopes`, `requireBodyFor`,
+`requiredTrailers`). `--scope` and `--type` change `MESSAGE` only. The subject names the number
+of item files, for example `chore(sdlc): update 2 item files`. It is 72 characters at most. The whole
+message is 2000 characters at most. The message has no `wip:` prefix. With `--auto`, draft it with no question.
+
+**Plan on route items only.** Draft `ITEMS_MESSAGE` the same way. There is no `MESSAGE`. Show the plan
+with the `Items` block only.
+
+Show the full commit plan to the user before the question. The plan holds the code message, the
+item message, the staged-file summary from Step 1, the `itemPaths` list with the file of the
+failure log entry, and the `unstaged.files` / `untracked.files` breakdown. `MESSAGE` was
+drafted from the **staged** diff only; if the also-staged files change what the commit means,
+say so and let the user pick `edit`.
+**Do not call `commit_apply` before receiving explicit user approval via AskUserQuestion.** The
+one approval covers both commits.
 
 **Auto mode:** If `--auto` was passed to this skill invocation, skip the AskUserQuestion
 prompt entirely. Still display the full commit plan for visibility, then proceed directly to
@@ -211,9 +280,9 @@ execution. Treat the response as an implicit `yes`. (This is your own reading of
 invocation arguments, not a tool-reported flag — see Port Notes.)
 
 ```
-Commit
+Commit plan
 ────────────────────────────────────────────
-Message:    feat(auth): add OAuth2 PKCE flow
+Code:       3 files    feat(auth): add OAuth2 PKCE flow         (omit on route items only)
 
             Replaces the implicit flow with PKCE to comply with
             the new OAuth 2.1 requirements.
@@ -226,6 +295,9 @@ Staged:     3 files changed, +142, -12
 Also staged by commit_apply:          (unstaged.files, minus .sdlc-v2/ — omit when empty)
   src/auth/session.ts
 
+Items:      1 file     chore(sdlc): add 1 deferred item         (itemPaths — omit when empty)
+            .sdlc-v2/items/20261213T101500Z-3f9a1c.md (new)
+
 Left out (.sdlc-v2/):                 (unstaged.files under .sdlc-v2/ — omit when empty)
   .sdlc-v2/config.toml
 
@@ -234,7 +306,7 @@ Not committed (untracked):            (untracked.files — omit when empty)
 
 Trailer:    OpenSpec-Change: add-oauth2-pkce  (if applicable)
 
-Note:       the message describes the staged diff only; the "also staged"
+Note:       the code message describes the staged diff only; the "also staged"
             files are committed with it. No stash-isolation in this port.
 ────────────────────────────────────────────
 
@@ -251,8 +323,9 @@ Options:
 **On `yes`:**
 
 0. **Subject pattern gate (hard gate, LLM reasoning — no tool for this):** If
-   `commitConfig.subjectPattern` is set, check yourself whether the subject line matches that
-   pattern as a regular expression. Do not run any command to do this.
+   `commitConfig.subjectPattern` is set, check yourself whether the subject line of each message
+   (`MESSAGE`, and `ITEMS_MESSAGE` when due) matches that pattern as a regular expression. Do
+   not run any command to do this.
 
    - If it matches: continue to step 1.
    - If it does not match: show the message from `commitConfig.subjectPatternError` if set,
@@ -270,7 +343,7 @@ Options:
      Do not allow overriding this gate via a non-edit choice.
 
 1. **Link verification — HARD GATE.** Write the commit message body to a scratch file (via
-   the Write tool), then:
+   the Write tool). With two messages, write both bodies to the same file. Then:
 
    ```
    links_validate({ file: "<scratch file path>", offline: false }) → { results: [...] }
@@ -283,36 +356,47 @@ Options:
    without user input. Pass `offline: true` in sandboxed/offline environments to skip network
    reachability checks while keeping context-aware ones.
 
-2. Call the commit tool:
+2. Call the commit tool. The input depends on the route:
 
    ```
+   # route code
    commit_apply({ message: MESSAGE, skipConfigCheck: false, sessionID: "", push: <true — only when --push was passed> })
-   # the result carries a `- sha: <sha>` bullet, plus `warnings` when the push was skipped or failed
+   # route code and items
+   commit_apply({ message: MESSAGE, itemsMessage: ITEMS_MESSAGE, skipConfigCheck: false, sessionID: "", push: <true — only when --push was passed> })
+   # route items only: no message
+   commit_apply({ itemsOnly: true, itemsMessage: ITEMS_MESSAGE, skipConfigCheck: false, sessionID: "", push: <true — only when --push was passed> })
+   # the result carries a `- sha: <sha>` bullet and a `- itemsSha: <sha>` bullet, plus `warnings` when an item commit failed or the push was skipped or failed
    ```
 
    **On tool error:** show the error to the user and stop.
 
-**On `edit`:** Ask what to change, revise `MESSAGE`, and present again. Loop until explicit
-`yes` or `cancel`. Re-dispatching the orchestrator is not required for small wording tweaks —
-apply user-supplied edits to `MESSAGE` directly and re-check the subject-pattern gate before
-re-presenting.
+**On `edit`:** Ask what to change, revise `MESSAGE` or `ITEMS_MESSAGE`, and present the plan
+again. Loop until explicit `yes` or `cancel`. Re-dispatching the orchestrator is not required
+for small wording tweaks — apply user-supplied edits to the message directly and re-check the
+subject-pattern gate before re-presenting.
 
-**On `cancel`:** Abort without changes.
+**On `cancel`:** Abort. Nothing changes in git. A failure log entry that this step wrote
+before the plan stays as an item file, and the next commit includes it.
 
 **Hook failure handling:** If `commit_apply` fails because a pre-commit hook rejected the
-commit, tell the user: "The commit hook rejected this commit. Fix the hook issue and re-run
-`/commit`." There is no stash to restore in this port, so nothing else is needed.
+code commit, tell the user: "The commit hook rejected this commit. Fix the hook issue and re-run
+`/commit`." Nothing is committed, and there is no stash to restore in this port. If the hook
+rejects only the item commit, the code commit exists: Step 6 prints the warning and its recovery.
 
 ### Step 6 (CRITIQUE): Verify
 
-A non-empty `sha` means the commit succeeded. No further command is needed to verify it.
-`commit_apply` also returns `summary`, `skippedUntrackedPaths`, `skippedTrackedPaths` and a
-`**Next:**` line — read all of them. **Never report a skipped path as committed.**
+A non-empty `sha` means the code commit succeeded. A non-empty `itemsSha` means the item commit
+succeeded. No further command is needed to verify either. `commit_apply` also returns
+`itemPaths`, `summary`, `skippedUntrackedPaths`, `skippedTrackedPaths` and a `**Next:**` line —
+read all of them. **Never report a skipped path as committed.** The result `No item file
+changed. Continue.` ends the skill at What's Next: nothing was committed, so Step 7 does not run.
 
 Show the result:
 
 ```
-✓ Committed: a1b2c3d feat(auth): add OAuth2 PKCE flow
+✓ Committed: a1b2c3d feat(auth): add OAuth2 PKCE flow      (omit on route items only)
+✓ Items:     e4f5a6b chore(sdlc): add 1 deferred item        (itemsSha — omit when none)
+    .sdlc-v2/items/20261213T101500Z-3f9a1c.md                (the itemPaths of the result)
   <the summary value, verbatim>
 
   Not committed (untracked):    (omit this block when skippedUntrackedPaths is (none))
@@ -321,8 +405,13 @@ Show the result:
     .sdlc-v2/config.toml
 ```
 
-(Use the first 7 characters of `sha` in place of `a1b2c3d`. Quote `summary` as returned —
+(Use the first 7 characters of `sha` in place of `a1b2c3d`, and of `itemsSha` in place of `e4f5a6b`. Quote `summary` as returned —
 do not recompute the file count or invent a diff stat; `commit_apply` returns neither.)
+
+**Item commit failed:** When `warnings` says that the item commit failed, the code commit
+exists and the item files are NOT committed. Print the warning verbatim. Then print the
+recovery: fix the cause the warning names, then run `/commit` again. The preparation finds
+item files only and takes route `items only`.
 
 **Push warnings:** When the result has `warnings` (only with `--push`), print each warning after
 the result block, verbatim. A push warning never fails the commit: the commit landed. Example:
@@ -395,6 +484,8 @@ There is no run state to write. If the list stops before its end (an interrupt),
 ## DO NOT
 
 - Call `commit_apply` without explicit user approval (`yes`) (unless `--auto` was passed)
+- Dispatch the orchestrator for `ITEMS_MESSAGE`, or put an item file in the code message
+- Call `learnings_log` after `commit_apply`: a file written after the commit stays uncommitted
 - Fabricate changes not present in `staged.diff`
 - Skip the critique step (Step 3, owned by the orchestrator)
 - Include file paths in the subject line
@@ -409,6 +500,8 @@ There is no run state to write. If the list stops before its end (an interrupt),
 | No staged changes (`errors` includes it) | Inform user, suggest staging files | No — user action needed |
 | `commit_apply` tool error (pre-commit hook) | Show the error; inform user there is no stash to restore; suggest fixing the hook and retrying | No — hook failure is expected |
 | `commit_apply` tool error (other) | Show the error | Yes, if it looks like a defect rather than a user/config issue |
+| `commit_apply` warning: the item commit failed | Print the warning and the recovery of Step 6. The code commit stays | No — the cause is in the warning |
+| `learnings_log` tool error (Step 5, before the plan) | Print the error, go on with no entry | No |
 | `links_validate` reports violations | Show the violation list, stop, do not retry automatically | No — user needs to fix the links |
 | `instructions_resolve` tool error (Step 0a) | Show the error and its suggestion, stop before Step 0 | No — the user fixes the config |
 
@@ -425,10 +518,14 @@ When invoking `error-report`, provide:
 
 - **No stash isolation**: unlike the original script-driven skill, this port commits every
   tracked change except under `.sdlc-v2/`, plus whatever is already staged. Untracked files
-  are never committed — `git add` a new file first. Staging a subset does **not** narrow the
+  are never committed — `git add` a new file first. The one exception is the item files under
+  `.sdlc-v2/items/`: the item commit holds them, after the code commit. Staging a subset does **not** narrow the
   commit: the unstaged tracked edits go in too. For a partial commit, move the edits you want
   left out with `git stash push -- <paths>` before invoking this skill, or commit by hand with
   plain `git commit` outside it.
+- **Two commits**: with item files and code, one `commit_apply` call makes two commits. The
+  item commit holds item files only. The other files under `.sdlc-v2/` stay out of both. If the
+  item commit fails, the code commit stays, and the next `/commit` takes route `items only`.
 - **No amend support**: to change the last commit, use another tool outside this skill.
 - **WIP commits are not squashed**: see Step 1c — they remain as separate commits.
 - **Commit on default branch**: a warning is shown (Step 0), but nothing blocks it — the
@@ -440,11 +537,12 @@ When invoking `error-report`, provide:
 
 ## Learning Capture
 
-After completing a commit, if the project's detected commit style was non-conventional or
-unusual, call:
+The failure log entry is written before the plan, in Step 5, so the item commit holds it. After
+the `commit_apply` call, do not write a file and do not call `learnings_log`. When you learn
+something new after the call, print one line in the result and nothing else:
 
 ```
-learnings_log({action: "append", entry: "## YYYY-MM-DD — commit: <brief summary>\n<what was learned about this project's commit style or any edge case encountered>"})
+Lesson: <what was learned about this project's commit style or any edge case encountered>
 ```
 
 ## What's Next
