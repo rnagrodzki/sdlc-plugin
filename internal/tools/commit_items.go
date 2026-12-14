@@ -198,6 +198,32 @@ func gitWithPaths(gitRoot string, list []string, args ...string) error {
 	return nil
 }
 
+// changedPaths lists each path with a change that is not in the index yet: new,
+// changed, deleted and unmerged files. It leaves out item files, except an
+// unmerged one, because git refuses the merge commit while a conflict is open.
+// Command: git status --porcelain -z --no-renames --untracked-files=all
+// It skips an entry whose second status character is a space: the index holds it.
+// The query uses gitQueryMaxBytes as its output limit.
+func changedPaths(gitRoot string) ([]string, error) {
+	out, err := execx.Run("git", []string{
+		"status", "--porcelain", "-z", "--no-renames", "--untracked-files=all",
+	}, execx.Options{Dir: gitRoot, MaxBytes: gitQueryMaxBytes, KeepLeadingSpace: true})
+	if err != nil {
+		return nil, fmt.Errorf("git status: %w", err)
+	}
+	var list []string
+	for _, e := range parseStatusZ(out) {
+		if e.Worktree == ' ' {
+			continue
+		}
+		if isItemPath(e.Path) && !e.unmerged() {
+			continue
+		}
+		list = append(list, e.Path)
+	}
+	return list, nil
+}
+
 // stagePaths stages exactly the given paths, deleted files included. It sends
 // the list through stdin, so no path is read as a pattern and no list is too long:
 // git --literal-pathspecs add --pathspec-from-file=- --pathspec-file-nul

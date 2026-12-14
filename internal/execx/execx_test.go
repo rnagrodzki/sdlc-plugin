@@ -296,3 +296,44 @@ func durationsEqual(got, want []time.Duration) bool {
 	}
 	return true
 }
+
+func TestRun_NoTimeoutByDefault(t *testing.T) {
+	got, err := Run("sh", []string{"-c", "sleep 0.2; printf done"}, Options{})
+	if err != nil {
+		t.Fatalf("Run: unexpected error: %v", err)
+	}
+	if got != "done" {
+		t.Fatalf("Run: got %q, want %q", got, "done")
+	}
+}
+
+func TestRun_TimeoutNotReached(t *testing.T) {
+	got, err := Run("sh", []string{"-c", "printf done"}, Options{Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatalf("Run: unexpected error: %v", err)
+	}
+	if got != "done" {
+		t.Fatalf("Run: got %q, want %q", got, "done")
+	}
+}
+
+func TestRun_TimeoutStopsCommand(t *testing.T) {
+	start := time.Now()
+	got, err := Run("sh", []string{"-c", "sleep 30"}, Options{Timeout: 100 * time.Millisecond})
+	if !errors.Is(err, ErrTimeout) {
+		t.Fatalf("Run: error = %v, want a wrap of ErrTimeout", err)
+	}
+	if got != "" {
+		t.Fatalf("Run: got %q, want empty output", got)
+	}
+	if elapsed := time.Since(start); elapsed > 10*time.Second {
+		t.Fatalf("Run: took %v, the time limit did not stop the command", elapsed)
+	}
+}
+
+func TestRunAllowExit_TimeoutStopsCommand(t *testing.T) {
+	_, _, _, err := RunAllowExit("sh", []string{"-c", "sleep 30"}, Options{Timeout: 100 * time.Millisecond})
+	if !errors.Is(err, ErrTimeout) {
+		t.Fatalf("RunAllowExit: error = %v, want a wrap of ErrTimeout", err)
+	}
+}

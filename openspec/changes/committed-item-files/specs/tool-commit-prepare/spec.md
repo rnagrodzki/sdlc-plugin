@@ -62,4 +62,4 @@ The tool SHALL always return every top-level output field, with list fields as a
 #### Scenario: Item paths in the output
 - **WHEN** item files under `.sdlc-v2/items/` are new, changed or deleted
 - **THEN** `itemPaths` lists them for the separate item commit
-- **AND** with no staged code change, `next` names `commit_apply` with `itemsOnly: true`
+- **AND** with no staged and no unstaged code change, `next` names `commit_apply` with `itemsOnly: true`

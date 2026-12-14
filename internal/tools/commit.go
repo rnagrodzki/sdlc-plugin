@@ -13,6 +13,7 @@ import (
 	"github.com/rnagrodzki/sdlc-plugin/internal/difftrunc"
 	"github.com/rnagrodzki/sdlc-plugin/internal/execx"
 	"github.com/rnagrodzki/sdlc-plugin/internal/gitx"
+	"github.com/rnagrodzki/sdlc-plugin/internal/items"
 	"github.com/rnagrodzki/sdlc-plugin/internal/mcpserver"
 	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
 	"github.com/rnagrodzki/sdlc-plugin/internal/worktree"
@@ -88,6 +89,7 @@ type CommitPrepareOut struct {
 	Staged            CommitStagedInfo    `json:"staged"`
 	Unstaged          CommitUnstagedInfo  `json:"unstaged"`
 	Untracked         CommitUntrackedInfo `json:"untracked"`
+	ItemPaths         []string            `json:"itemPaths" jsonschema_description:"Item files under .sdlc-v2/items/ with a change. commit_apply commits them in a separate commit after the code. (none) when there is none."`
 	RecentCommits     []string            `json:"recentCommits"`
 	LastCommitMessage *string             `json:"lastCommitMessage"`
 	WipSquash         CommitWipSquash     `json:"wipSquash"`
@@ -115,6 +117,7 @@ func commitPrepare(cfgRoot, gitRoot string, in CommitPrepareIn) (CommitPrepareOu
 		Untracked: CommitUntrackedInfo{
 			Files: []string{},
 		},
+		ItemPaths:     []string{},
 		RecentCommits: []string{},
 		WipSquash: CommitWipSquash{
 			Commits: []string{},
@@ -178,16 +181,12 @@ func commitPrepare(cfgRoot, gitRoot string, in CommitPrepareIn) (CommitPrepareOu
 	}
 
 	// Staged diff stat.
-	stagedStat, err := gitx.Diff(gitRoot, gitx.DiffOpts{Cached: true, Stat: true})
+	// The item directory is left out, like the file list and the diff.
+	stagedStat, err := execx.Run("git", []string{"diff", "--cached", "--stat", "--", ":/", paths.ItemsExcludePathspec}, execx.Options{Dir: gitRoot})
 	if err != nil {
-		out.Warnings = append(out.Warnings, fmt.Sprintf("staged diffStat: %s", err.Error()))
+		out.Warnings = append(out.Warnings, fmt.Sprintf("staged diffStat: gitx: diff: %s", err.Error()))
 	}
 	out.Staged.DiffStat = stagedStat
-
-	// Nothing staged: add error (matches JS behavior).
-	if out.Staged.FileCount == 0 {
-		out.Errors = append(out.Errors, "no files staged for commit")
-	}
 
 	// Unstaged files.
 	unstagedFiles, err := diffNames(gitRoot, false)
@@ -198,8 +197,31 @@ func commitPrepare(cfgRoot, gitRoot string, in CommitPrepareIn) (CommitPrepareOu
 	out.Unstaged.FileCount = len(out.Unstaged.Files)
 	out.Unstaged.HasChanges = out.Unstaged.FileCount > 0
 
-	// Untracked files.
-	untracked, err := untrackedStatus(gitRoot)
+	// Item files. They are never in the staged diff: commit_apply commits them
+	// in a commit of their own, after the code.
+	itemPaths, itemWarnings, err := itemChanges(gitRoot)
+	if err != nil {
+		return CommitPrepareOut{}, &mcpserver.InfraError{
+			Msg:        fmt.Sprintf("item files in %s: %s", itemsRelDir, items.MaskLine(err.Error())),
+			Suggestion: "Run git status, correct the named cause, then call commit_prepare again.",
+			Cause:      err,
+		}
+	}
+	out.ItemPaths = itemPaths
+	if out.ItemPaths == nil {
+		out.ItemPaths = []string{}
+	}
+	out.Warnings = append(out.Warnings, itemWarnings...)
+
+	// Nothing staged: add error (matches JS behavior). Item files alone are
+	// enough, but only when no code change waits for a git add.
+	itemsOnly := out.Staged.FileCount == 0 && out.Unstaged.FileCount == 0 && len(out.ItemPaths) > 0
+	if out.Staged.FileCount == 0 && !itemsOnly {
+		out.Errors = append(out.Errors, "no files staged for commit")
+	}
+
+	// Untracked files. The item directory is left out, as in commit_apply.
+	untracked, err := untrackedStatus(gitRoot, ":/", paths.ItemsExcludePathspec)
 	if err != nil {
 		out.Warnings = append(out.Warnings, fmt.Sprintf("status: %s", err.Error()))
 	}
@@ -236,6 +258,8 @@ func commitPrepare(cfgRoot, gitRoot string, in CommitPrepareIn) (CommitPrepareOu
 
 	if len(out.Errors) > 0 {
 		out.Next = "Fix the errors above, then call commit_prepare again."
+	} else if itemsOnly {
+		out.Next = "Only item files changed. Call commit_apply with itemsOnly: true and without message."
 	} else {
 		out.Next = "Call commit_apply with the prepared payload."
 	}
@@ -383,13 +407,14 @@ func computeTruncatedFiles(stagedFiles []string, truncated string) []string {
 	return omitted
 }
 
-// stagedDiffRaw runs `git -c core.quotePath=false diff --cached` in gitRoot.
+// stagedDiffRaw runs `git -c core.quotePath=false diff --cached` in gitRoot,
+// without item files.
 // With git's default core.quotePath, a non-ASCII name is C-quoted in the
 // file header (`diff --git "a/\303\251.txt" "b/\303\251.txt"`), which
 // gitx.SplitDiffByFile does not parse, so truncation would drop that file's
 // chunk without listing it.
 func stagedDiffRaw(gitRoot string) (string, error) {
-	out, err := execx.Run("git", []string{"-c", "core.quotePath=false", "diff", "--cached"}, execx.Options{Dir: gitRoot})
+	out, err := execx.Run("git", []string{"-c", "core.quotePath=false", "diff", "--cached", "--", ":/", paths.ItemsExcludePathspec}, execx.Options{Dir: gitRoot})
 	if err != nil {
 		return "", fmt.Errorf("gitx: diff: %w", err)
 	}
@@ -397,7 +422,7 @@ func stagedDiffRaw(gitRoot string) (string, error) {
 }
 
 // diffNames runs `git diff --name-only -z` in gitRoot (with --cached when
-// cached is true) and returns the changed paths. -z keeps names with spaces,
+// cached is true) and returns the changed paths, without item files. -z keeps names with spaces,
 // quotes, or non-ASCII bytes raw; without it git C-quotes them
 // ("\303\251.txt"). Never returns nil.
 func diffNames(gitRoot string, cached bool) ([]string, error) {
@@ -405,6 +430,7 @@ func diffNames(gitRoot string, cached bool) ([]string, error) {
 	if cached {
 		args = append(args, "--cached")
 	}
+	args = append(args, "--", ":/", paths.ItemsExcludePathspec)
 	out, err := execx.Run("git", args, execx.Options{Dir: gitRoot})
 	if err != nil {
 		return []string{}, fmt.Errorf("gitx: diff: %w", err)
@@ -867,7 +893,9 @@ func commitApply(cfgRoot, gitRoot string, in CommitApplyIn) (CommitApplyOut, err
 // RegisterCommitTools registers commit_prepare and commit_apply on the server.
 func RegisterCommitTools(s *mcpserver.Server) {
 	mcpserver.Register(s, "commit_prepare",
-		"Gather commit context: staged/unstaged/untracked files, diffs, recent commits, commit config, and branch information. Also returns style: the plugin-wide communication style; follow style.guide in chat and questions. style is not written to the manifest. Also writes the full result as a JSON manifest into a new folder under .sdlc-v2/scratch/ of the main worktree and returns its path as manifestPath (hand that path to sdlc:commit-orchestrator instead of the payload); if the write fails, manifestPath is empty and the reason is appended to warnings. Each call also removes older sdlc-commit-manifest-* folders there last modified more than 24 hours ago.",
+		"Gather commit context: staged/unstaged/untracked files, diffs, recent commits, commit config, and branch information. Also returns style: the plugin-wide communication style; follow style.guide in chat and questions. style is not written to the manifest. Also writes the full result as a JSON manifest into a new folder under .sdlc-v2/scratch/ of the main worktree and returns its path as manifestPath (hand that path to sdlc:commit-orchestrator instead of the payload); if the write fails, manifestPath is empty and the reason is appended to warnings. Each call also removes older sdlc-commit-manifest-* folders there last modified more than 24 hours ago.\n"+
+			"Returns itemPaths: the new, changed and deleted item files under .sdlc-v2/items/. They are never in the staged diff. With item changes only, the call returns ok and next names commit_apply with itemsOnly: true. Files in the item directory that deferred_list cannot read are named in warnings. With no code change and no item change, the call returns ok: false and errors holds \"no files staged for commit\".\n"+
+			"Errors: InfraError when the repository cannot be found or git cannot list the item files.",
 		mcpserver.Annotations{
 			Title:      "Prepare commit context",
 			ReadOnly:   true,

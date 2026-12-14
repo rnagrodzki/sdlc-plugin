@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"testing"
 
@@ -779,4 +780,55 @@ func TestStagePaths(t *testing.T) {
 			t.Errorf("staged = %q", got)
 		}
 	})
+}
+
+// TestChangedPaths pins the list of changed paths: new, changed, deleted and
+// unmerged files, item files left out except an unmerged one, and nothing for a
+// path that the index holds already.
+func TestChangedPaths(t *testing.T) {
+	dir := t.TempDir()
+	initGitFixture(t, dir)
+	writeFile(t, filepath.Join(dir, "tracked.txt"), "v1\n")
+	writeFile(t, filepath.Join(dir, "gone[1].txt"), "x\n")
+	writeFile(t, filepath.Join(dir, "conf.txt"), "base\n")
+	conflictItem := filepath.Join(itemsRelDir, "20260101-conf.md")
+	writeFile(t, filepath.Join(dir, conflictItem), "base\n")
+	runGit(t, dir, "add", "-f", ".")
+	gitCommit(t, dir, "initial")
+	base := gitOutTrim(t, dir, "rev-parse", "--abbrev-ref", "HEAD")
+
+	runGit(t, dir, "checkout", "-b", "other")
+	writeFile(t, filepath.Join(dir, conflictItem), "other\n")
+	runGit(t, dir, "commit", "-am", "other")
+	runGit(t, dir, "checkout", base)
+	writeFile(t, filepath.Join(dir, conflictItem), "mine\n")
+	runGit(t, dir, "commit", "-am", "mine")
+	if _, err := execRun(dir, "git", "merge", "other"); err == nil {
+		t.Fatal("setup: the merge did not conflict")
+	}
+
+	writeFile(t, filepath.Join(dir, "tracked.txt"), "v2\n")
+	writeFile(t, filepath.Join(dir, "new.txt"), "n\n")
+	writeFile(t, filepath.Join(dir, "staged.txt"), "s\n")
+	runGit(t, dir, "add", "staged.txt")
+	if err := os.Remove(filepath.Join(dir, "gone[1].txt")); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, itemsRelDir, "20260101-new.md"), "item\n")
+
+	got, err := changedPaths(dir)
+	if err != nil {
+		t.Fatalf("changedPaths: %v", err)
+	}
+	sort.Strings(got)
+	want := []string{filepath.ToSlash(conflictItem), "gone[1].txt", "new.txt", "tracked.txt"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("changedPaths = %q, want %q", got, want)
+	}
+
+	gitQueryMaxBytes = 1
+	t.Cleanup(func() { gitQueryMaxBytes = 0 })
+	if _, err := changedPaths(dir); err == nil {
+		t.Error("changedPaths with an output over the limit returned no error")
+	}
 }

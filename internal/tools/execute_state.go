@@ -23,6 +23,7 @@ import (
 	"github.com/rnagrodzki/sdlc-plugin/internal/fsx"
 	"github.com/rnagrodzki/sdlc-plugin/internal/gitx"
 	"github.com/rnagrodzki/sdlc-plugin/internal/history"
+	"github.com/rnagrodzki/sdlc-plugin/internal/items"
 	"github.com/rnagrodzki/sdlc-plugin/internal/mcpserver"
 	"github.com/rnagrodzki/sdlc-plugin/internal/openspec"
 	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
@@ -574,9 +575,9 @@ Pass "action" to select an operation. Each action uses a subset of the input fie
 - wave-done: Complete a wave. Returns narration (summary, display with outcomes, timing, next wave preview + ETA). Records wave duration to TimingsStore. Requires wave. Optional: branch, decisions, status ("completed" default, or "partial"), timedOut (stamps timedOut:true on the wave), detail ("concise"|"full").
 - wave-fail: Fail a wave. Returns narration (summary, display with failure cause). Requires wave. Optional: branch, timedOut, error (failure cause, recorded as an issue and in failedWave), detail ("concise"|"full").
 - wave-committed: Record a commit SHA for a completed wave. Requires wave. Optional: branch, sha.
-- wave-commit: Stage and commit a completed wave's changes (git add -A + git commit -m message) and record the resulting sha on the wave, mirroring wave-committed's SHA-recording. Requires wave, message. Optional: branch, detail ("concise"|"full"). The wave must already be "completed" (call wave-done first). Empty diff: succeeds without committing ({committed:false, reason:"nothing to commit"}). When config execute.commitWaves is false, does not commit and instead returns an instruction to commit manually and call wave-committed. Idempotent on resume: an already-recorded committedSha that is still an ancestor of HEAD is reported ({idempotent:true}) rather than committed again.
+- wave-commit: Stage and commit a completed wave's changes (stages each changed path by name, item files left out, then git commit -m message. Errors: InfraError when git status, git add or git commit fails; the wave then has no commit.) and record the resulting sha on the wave, mirroring wave-committed's SHA-recording. Requires wave, message. Optional: branch, detail ("concise"|"full"). The wave must already be "completed" (call wave-done first). Empty diff: succeeds without committing ({committed:false, reason:"nothing to commit"}). When config execute.commitWaves is false, does not commit and instead returns an instruction to commit manually and call wave-committed. Idempotent on resume: an already-recorded committedSha that is still an ancestor of HEAD is reported ({idempotent:true}) rather than committed again.
 - base-sync: Fetch origin/<base> and merge it into the current branch between waves (base = [git] baseBranch, else the default branch). Requires wave. Optional: branch. Returns status (disabled|skipped|up-to-date|merged|conflict), base, behind, sha, conflictedFiles, warnings, and appends one baseSyncs[] entry. A dirty tree or a failed fetch returns skipped without merging; a merge already in progress returns DomainError. On conflict the merge stays in progress; call base-sync-resolve next.
-- base-sync-resolve: Finish or abort the merge left by a base-sync conflict. Requires wave. Optional: branch, abort. Without abort: fails with DomainError when no merge is in progress, or while unmerged files or conflict markers remain in the recorded conflictedFiles, else runs git add + git commit --no-edit and returns status resolved with sha. With abort:true: runs git merge --abort and returns status aborted; a no-op with a warning when no merge is in progress. Updates the wave's last baseSyncs[] entry.
+- base-sync-resolve: Finish or abort the merge left by a base-sync conflict. Requires wave. Optional: branch, abort. Without abort: fails with DomainError when no merge is in progress, or while unmerged files or conflict markers remain in the recorded conflictedFiles, else stages each changed path by name, then runs git commit --no-edit, and returns status resolved with sha. A new local item file under .sdlc-v2/items/ is not in that commit. An item file of the base branch is. InfraError when git status, git add or git commit fails: the merge stays in progress. With abort:true: runs git merge --abort and returns status aborted; a no-op with a warning when no merge is in progress. Updates the wave's last baseSyncs[] entry.
 - task-done: Record task completion. Returns narration (summary with running tally, warnings[] when phantom-success heuristics fire). Requires wave, taskId. Optional: branch, taskName, complexity, risk, filesChanged, filesAdded, verifyToken, status ("DONE_WITH_CONCERNS" records a warning issue), error (concern detail for DONE_WITH_CONCERNS). A taskId that is not in a non-empty plannedTaskIds is still recorded, with a warning that names it.
 - task-fail: Record task failure. Returns narration (summary with running tally). Requires wave, taskId. Optional: branch, runId (locates the worker's progress file to harvest a resumeFrom claim; falls back the same way wave-start does), taskName, complexity, risk, error, skippedDependency (records an issue; only a non-skipped failure updates failedTask). Idempotent: a repeat call for a task already recorded as failed/skipped at the same attempt is a no-op — it does not duplicate the issue log or move completedAt forward.
 - task-redispatch: Reopen a failed task for another attempt. Requires taskId. Optional: branch, runId, wave (searches every wave for the task's closed row when omitted). Re-opens the task's wave-manifest row to "in_progress", then deletes and re-seeds the task's server state with a fresh dispatchedAt and attempt+1 — contextFetchedAt, reclaimRequestedAt, and batchId all come back empty, since a redispatch is always solo even if the failed attempt was batched. Refuses with a DomainError (Suggestion names user escalation) at the 2-retry ceiling (attempt already at 3) instead of seeding a 4th attempt.
@@ -3436,8 +3437,26 @@ func shortSHA(sha string) string {
 	return sha
 }
 
+// execStageChanges stages each changed path by name, item files left out (see
+// changedPaths). An empty list runs no git command. retry names the action for
+// the recovery text. The index does not change when git status fails.
+func execStageChanges(workDir, retry string) error {
+	list, err := changedPaths(workDir)
+	if err == nil {
+		err = stagePaths(workDir, list)
+	}
+	if err != nil {
+		return &mcpserver.InfraError{
+			Msg:        items.MaskLine(err.Error()),
+			Cause:      err,
+			Suggestion: "Inspect the repository with git status — the working tree or index may be locked or corrupt. Resolve it, then retry " + retry + ".",
+		}
+	}
+	return nil
+}
+
 // execActionWaveCommit stages and commits a completed wave's changes
-// (git add -A + git commit) and records the resulting sha on the wave,
+// (each changed path by name, then git commit) and records the resulting sha on the wave,
 // reusing wave-committed's completed-status and SHA-recording checks
 // rather than diverging from them.
 func execActionWaveCommit(root, workDir string, in ExecuteStateIn) (any, error) {
@@ -3534,13 +3553,13 @@ func execActionWaveCommit(root, workDir string, in ExecuteStateIn) (any, error) 
 		}
 		result.Next = &pipeline.NextAction{
 			ID:          fmt.Sprintf("wave-%d-manual-commit", *in.Wave),
-			Instruction: fmt.Sprintf("execute.commitWaves is false: commit wave %d manually (git add -A && git commit -m \"...\"), then call wave-committed with the resulting sha before wave-start for wave %d.", *in.Wave, nextWave),
+			Instruction: fmt.Sprintf("execute.commitWaves is false: commit wave %d manually (run git status, then git add -- <each changed path outside .sdlc-v2/items/>, then git commit -m \"...\"), then call wave-committed with the resulting sha before wave-start for wave %d.", *in.Wave, nextWave),
 		}
 		return result, nil
 	}
 
-	if _, err := execx.Run("git", []string{"add", "-A"}, execx.Options{Dir: workDir}); err != nil {
-		return nil, &mcpserver.InfraError{Msg: fmt.Sprintf("git add: %s", err.Error()), Cause: err, Suggestion: "Inspect the repository with git status — the working tree or index may be locked or corrupt. Resolve it, then retry wave-commit."}
+	if err := execStageChanges(workDir, "wave-commit"); err != nil {
+		return nil, err
 	}
 
 	staged, err := execx.Run("git", []string{"diff", "--cached", "--name-only"}, execx.Options{Dir: workDir})
@@ -3923,8 +3942,8 @@ func execActionBaseSyncResolve(root, workDir string, in ExecuteStateIn) (any, er
 		}
 	}
 
-	if _, err := execx.Run("git", []string{"add", "-A"}, execx.Options{Dir: workDir}); err != nil {
-		return nil, &mcpserver.InfraError{Msg: fmt.Sprintf("git add: %s", err.Error()), Cause: err, Suggestion: "Inspect the repository with git status — the working tree or index may be locked or corrupt. Resolve it, then retry base-sync-resolve."}
+	if err := execStageChanges(workDir, "base-sync-resolve"); err != nil {
+		return nil, err
 	}
 	if _, err := execx.Run("git", []string{"commit", "--no-edit"}, execx.Options{Dir: workDir}); err != nil {
 		return nil, &mcpserver.InfraError{Msg: fmt.Sprintf("git commit --no-edit: %s", err.Error()), Cause: err, Suggestion: "Read the git output above: a failing commit hook or a missing user.name/user.email is the usual cause. Fix it, then retry base-sync-resolve."}

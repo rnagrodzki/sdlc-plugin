@@ -42,6 +42,10 @@ func requireShipPermissionCause(t *testing.T, cause error) {
 
 func TestShipState_ReadOnlyStateDir_WriteFailures(t *testing.T) {
 	dir := t.TempDir()
+	// defer asks git about code changes once the pr step is completed, so the
+	// directory must be a repository for the write to be the failing call.
+	initGitFixture(t, dir)
+	gitCommit(t, dir, "initial")
 	path := shipStateInitFixture(t, dir, shipErrBranch)
 
 	// cleanup and cleanup-pipeline only reach their write once every step is terminal.

@@ -821,7 +821,7 @@ When executing Jira operations, capture discoveries by calling `learnings_log({a
 field formats that differ from the defaults documented here, workflow quirks discovered in
 specific projects, issue type names that aren't standard (e.g., custom subtask type names),
 user lookup disambiguation patterns, and transition required fields not captured by the
-workflow sampling.
+workflow sampling. The next commit in this worktree includes the entry.
 
 **MCP failures use the structured R27 form** (written by `mcp_failure_record`). It writes a
 block under a `## YYYY-MM-DD — mcp-failure[<class>]: <tool>` heading. Non-MCP

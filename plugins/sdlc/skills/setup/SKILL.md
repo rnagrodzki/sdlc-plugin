@@ -181,7 +181,7 @@ If the system context contains "Plan mode is active":
    This ensures `.sdlc-v2/.gitignore`, the root `.gitignore` managed block, and
    `.sdlc-v2/config.toml` / `.sdlc-v2/local.toml` all exist before any read below. A new
    `config.toml` / `local.toml` holds the full commented template (every field, heavily
-   commented), so users can also edit settings by hand. An existing file is left unchanged.
+   commented), so users can also edit settings by hand. An existing file is left unchanged. Tell the user to commit `.sdlc-v2/.gitignore`: this step shares the items of the repository.
 
    Keep two values for item 3, Step 1 and Step 4:
    - `mainWorktree` — run `git rev-parse --path-format=absolute --git-dir --git-common-dir`. True when the output is exactly 2 lines and the 2 lines are the same path, else false. If the command fails, `mainWorktree` is false.
@@ -1250,6 +1250,8 @@ learnings_log({action: "append", entry: "## YYYY-MM-DD — setup: <brief summary
 
 Record entries for: projects with unusual version file locations, migration edge cases,
 legacy file conflicts, or user preferences that differ from defaults.
+
+The next commit in this worktree includes the entry.
 
 ---
 

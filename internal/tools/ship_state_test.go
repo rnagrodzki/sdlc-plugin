@@ -11615,3 +11615,193 @@ func TestRegisteredShipState_ReadRunID(t *testing.T) {
 		t.Errorf("output has no line %q:\n%s", want, text)
 	}
 }
+
+// deferHeldCall runs one defer call for the finding of the held-item tests.
+func deferHeldCall(t *testing.T, dir, branch string) (any, error) {
+	t.Helper()
+	return shipState(dir, dir, ShipStateIn{
+		Action: "defer",
+		Detail: map[string]any{
+			"branch": branch, "severity": "medium", "file": "internal/foo.go",
+			"line": float64(42), "title": "unchecked error",
+		},
+	}, fixedNow(time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)))
+}
+
+// TestShipStateDefer_PrNotCompletedWritesItem pins the first row of the state
+// table of deferHoldsItem: the pr step is not completed, so defer writes the
+// item file and the run entry, also when the worktree has no code change.
+func TestShipStateDefer_PrNotCompletedWritesItem(t *testing.T) {
+	branch := "feat/defer-held-pr-open"
+	dir, path := deferFixture(t, branch)
+	setStepStatus(t, path, "pr", "in_progress", nil)
+
+	if _, err := deferHeldCall(t, dir, branch); err != nil {
+		t.Fatalf("defer: %v", err)
+	}
+	files := itemFileNames(t, dir)
+	if len(files) != 1 {
+		t.Fatalf("item files = %v, want 1", files)
+	}
+	entry := deferredStateEntry(t, path, 0)
+	if entry["deferredId"] != strings.TrimSuffix(files[0], ".md") {
+		t.Errorf("deferredId = %v, want the item id", entry["deferredId"])
+	}
+	if _, ok := entry["itemHeld"]; ok {
+		t.Errorf("entry = %v, want no itemHeld", entry)
+	}
+	if err := shipStateSchemaValidator(t)(readStateData(t, path)); err != nil {
+		t.Errorf("schema rejected a run entry without itemHeld: %v", err)
+	}
+}
+
+// TestShipStateDefer_NoLiveRunWritesItemOnly pins the second row: with no ship
+// state, defer writes the item file only, and it runs no git check.
+func TestShipStateDefer_NoLiveRunWritesItemOnly(t *testing.T) {
+	dir := t.TempDir() // not a git repository: a git check would fail
+	if _, err := deferHeldCall(t, dir, "feat/defer-held-none"); err != nil {
+		t.Fatalf("defer: %v", err)
+	}
+	if files := itemFileNames(t, dir); len(files) != 1 {
+		t.Fatalf("item files = %v, want 1", files)
+	}
+}
+
+// TestShipStateDefer_PrCompletedWithCodeChangeWritesItem pins the third row:
+// the pr step is completed and the worktree has a code change, so the item
+// file and the run entry are written. Each kind of change counts.
+func TestShipStateDefer_PrCompletedWithCodeChangeWritesItem(t *testing.T) {
+	for name, change := range map[string]func(t *testing.T, dir string){
+		"untracked": func(t *testing.T, dir string) {
+			writeFile(t, filepath.Join(dir, "new.go"), "package x\n")
+		},
+		"modified": func(t *testing.T, dir string) {
+			writeFile(t, filepath.Join(dir, "initial.txt"), "changed")
+		},
+		"staged": func(t *testing.T, dir string) {
+			writeFile(t, filepath.Join(dir, "new.go"), "package x\n")
+			runGit(t, dir, "add", "new.go")
+		},
+		"deleted": func(t *testing.T, dir string) {
+			if err := os.Remove(filepath.Join(dir, "initial.txt")); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			branch := "feat/defer-held-change-" + name
+			dir, path := deferFixture(t, branch)
+			setStepStatus(t, path, "pr", "completed", nil)
+			change(t, dir)
+
+			if _, err := deferHeldCall(t, dir, branch); err != nil {
+				t.Fatalf("defer: %v", err)
+			}
+			files := itemFileNames(t, dir)
+			if len(files) != 1 {
+				t.Fatalf("item files = %v, want 1", files)
+			}
+			entry := deferredStateEntry(t, path, 0)
+			if entry["deferredId"] != strings.TrimSuffix(files[0], ".md") {
+				t.Errorf("deferredId = %v, want the item id", entry["deferredId"])
+			}
+			if _, ok := entry["itemHeld"]; ok {
+				t.Errorf("entry = %v, want no itemHeld", entry)
+			}
+		})
+	}
+}
+
+// TestShipStateDefer_PrCompletedNoCodeChangeHoldsItem pins the fourth row: no
+// item file, a run entry with itemHeld:true and no deferredId, a narration
+// that names the run report, and a state that the schema accepts. A change
+// under .sdlc-v2/ is no code change.
+func TestShipStateDefer_PrCompletedNoCodeChangeHoldsItem(t *testing.T) {
+	branch := "feat/defer-held"
+	dir, path := deferFixture(t, branch)
+	setStepStatus(t, path, "pr", "completed", nil)
+	writeFile(t, filepath.Join(dir, paths.DataDir, "scratch.txt"), "x")
+
+	out, err := deferHeldCall(t, dir, branch)
+	if err != nil {
+		t.Fatalf("defer: %v", err)
+	}
+	if files := itemFileNames(t, dir); len(files) != 0 {
+		t.Errorf("item files = %v, want none", files)
+	}
+	entry := deferredStateEntry(t, path, 0)
+	if entry["itemHeld"] != true {
+		t.Errorf("itemHeld = %v, want true", entry["itemHeld"])
+	}
+	if _, ok := entry["deferredId"]; ok {
+		t.Errorf("entry = %v, want no deferredId", entry)
+	}
+	n, ok := out.(ShipStepNarrationOut)
+	if !ok {
+		t.Fatalf("output = %#v, want ShipStepNarrationOut", out)
+	}
+	if !strings.Contains(n.Summary, "No item file") || n.Next == nil || !strings.Contains(n.Next.Instruction, "run report") {
+		t.Errorf("summary = %q, next = %+v, want the held text that names the run report", n.Summary, n.Next)
+	}
+	if len(n.Warnings) != 0 {
+		t.Errorf("warnings = %v, want none", n.Warnings)
+	}
+	if err := shipStateSchemaValidator(t)(readStateData(t, path)); err != nil {
+		t.Errorf("schema rejected a run entry with itemHeld: %v", err)
+	}
+}
+
+// TestShipStateDefer_HeldFindingShowsInRunReport pins that a finding with no
+// item file shows in the run report with its title, severity and file, and
+// that the entry has no deferredId.
+func TestShipStateDefer_HeldFindingShowsInRunReport(t *testing.T) {
+	branch := "feat/defer-held-report"
+	dir, path := deferFixture(t, branch)
+	setStepStatus(t, path, "pr", "completed", nil)
+	if _, err := deferHeldCall(t, dir, branch); err != nil {
+		t.Fatalf("defer: %v", err)
+	}
+
+	res, err := shipState(dir, dir, ShipStateIn{Action: "report", Detail: map[string]any{"branch": branch}}, fixedNow(time.Now()))
+	if err != nil {
+		t.Fatalf("report: %v", err)
+	}
+	rep, ok := res.(ShipRunReportOut)
+	if !ok {
+		t.Fatalf("report output = %T, want ShipRunReportOut", res)
+	}
+	if len(rep.Deferred) != 1 {
+		t.Errorf("deferredFindings in the report = %d, want 1", len(rep.Deferred))
+	}
+	for _, want := range []string{"unchecked error", "medium", "internal/foo.go"} {
+		if !strings.Contains(rep.Display, want) {
+			t.Errorf("report display lacks %q:\n%s", want, rep.Display)
+		}
+	}
+}
+
+// TestShipStateDefer_GitFailureIsInfraErrorBeforeAnyWrite pins the fifth row:
+// when git cannot answer, defer gives an InfraError and writes no item file
+// and no run entry. The test uses a directory that is not a git repository.
+func TestShipStateDefer_GitFailureIsInfraErrorBeforeAnyWrite(t *testing.T) {
+	branch := "feat/defer-held-git"
+	dir, path := deferFixture(t, branch)
+	setStepStatus(t, path, "pr", "completed", nil)
+	before := shipErrReadFile(t, path)
+
+	notRepo := t.TempDir()
+	_, err := shipState(dir, notRepo, ShipStateIn{
+		Action: "defer",
+		Detail: map[string]any{"branch": branch, "severity": "medium", "file": "a.go", "title": "t"},
+	}, fixedNow(time.Now()))
+	text, _ := requireShipErr(t, err, shipErrInfra)
+	if !strings.Contains(text, "Run git status in the worktree, correct the named cause, then call defer again.") {
+		t.Errorf("error text = %q, want the suggestion of the table", text)
+	}
+	if files := itemFileNames(t, notRepo); len(files) != 0 {
+		t.Errorf("item files = %v, want none", files)
+	}
+	if !bytes.Equal(before, shipErrReadFile(t, path)) {
+		t.Error("state file changed although the check failed")
+	}
+}
