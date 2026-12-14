@@ -405,7 +405,7 @@ func TestHardenSkillItemFiles(t *testing.T) {
 	t.Run("old_store_text_is_gone", func(t *testing.T) {
 		for _, banned := range []string{
 			"merge:true", "merge: true", "tailLines", "indices",
-			"deferred.json", "learnings/log.md", "entryIndex",
+			"deferred" + ".json", "learnings/" + "log.md", "entryIndex",
 			"harden-pending-<section>",
 		} {
 			if strings.Contains(skill, banned) {

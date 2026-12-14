@@ -49,7 +49,7 @@ const (
 
 // dashboardReadCapped reads the store file at path for a dashboard delete.
 // name names the file in a message, in lowercase, for example "the
-// learnings log". missing is true when the file does not
+// topic file". missing is true when the file does not
 // exist, also when it goes away between the size check and the read. A file
 // of more than dashboardDeleteReadMax bytes gives a DataError that names the
 // size and the limit, and the file is not read. Any other Stat or read

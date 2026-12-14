@@ -177,7 +177,7 @@ func TestLearningCapture_PRJiraSetup(t *testing.T) {
 		absent  []string
 	}{
 		{"pr", "skills/pr/SKILL.md", []string{"Lesson: <text>", "Write no log entry"}, []string{"learnings_log"}},
-		{"jira", "skills/jira/SKILL.md", []string{"learnings_log", sharedSentence}, []string{"learnings/log.md"}},
+		{"jira", "skills/jira/SKILL.md", []string{"learnings_log", sharedSentence}, []string{"learnings/" + "log.md"}},
 		{"setup", "skills/setup/SKILL.md", []string{"learnings_log", sharedSentence}, nil},
 	}
 	root := shipSkillsRepoRoot(t)

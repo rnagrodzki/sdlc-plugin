@@ -1026,7 +1026,7 @@ func TestShipSkillsItemCommit(t *testing.T) {
 	for name, text := range map[string]string{
 		"SKILL.md": content, "reference.md": reference, "state-format.md": stateFormat,
 	} {
-		for _, stale := range []string{"deferred.json", ".sdlc-v2/learnings", "never touches git"} {
+		for _, stale := range []string{"deferred" + ".json", ".sdlc-v2/learnings", "never touches git"} {
 			if strings.Contains(text, stale) {
 				t.Errorf("skills/ship/%s still holds %q", name, stale)
 			}

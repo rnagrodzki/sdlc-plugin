@@ -105,7 +105,7 @@ Several `internal/tools/*.go` files already follow this with their own
   snapshot gave a warning in one loop only.
 - A reader or builder that turns a failed read into an empty list, a zero count
   or `(none)` shows the user a false answer: a page that lists no deferred items
-  because `deferred.json` could not be read looks the same as a store with no
+  because an item file could not be read looks the same as a directory with no
   items. Only `errors.Is(err, fs.ErrNotExist)` may give the empty result. Any
   other read error reaches the user as a structured error, or as a warning that
   names the source, the cause and the value used instead. When several builders

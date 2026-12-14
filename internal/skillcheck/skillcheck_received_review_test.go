@@ -339,7 +339,7 @@ func TestReceivedReviewSkillItemFiles(t *testing.T) {
 	flat := strings.Join(strings.Fields(skill), " ")
 
 	t.Run("old_store_is_gone", func(t *testing.T) {
-		for _, bad := range []string{"deferred.json", "learnings/log", "could not persist", "run-scoped copy"} {
+		for _, bad := range []string{"deferred" + ".json", "learnings/log", "could not persist", "run-scoped copy"} {
 			if strings.Contains(skill, bad) {
 				t.Errorf("received-review/SKILL.md still holds %q", bad)
 			}

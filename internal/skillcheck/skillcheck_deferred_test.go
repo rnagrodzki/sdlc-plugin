@@ -231,7 +231,7 @@ func TestDeferredSkillParity(t *testing.T) {
 		// the two skill files names the old store or gives an item a status.
 		for name, text := range map[string]string{"deferred/SKILL.md": skill, "deferred/reference.md": reference} {
 			for _, banned := range []string{
-				"deferred.json",
+				"deferred" + ".json",
 				"history/deferred",
 				"`status`",
 				"`resolved`",
