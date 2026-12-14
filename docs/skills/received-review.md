@@ -63,7 +63,7 @@ Answer `implement`, `edit` or `skip`. After `implement`, the skill applies the f
 | Fact | Value |
 |---|---|
 | Starts | With `/sdlc:received-review`. `--pr <number>` selects the PR. `--auto`, `--no-harden` and `--no-instructions` change the run. |
-| Ends | After Step 13. When no list runs, after Step 12.5, or after Step 12 when there is no PR number. A config error at Step 0a stops the run before Step 0. A link violation at Step 11.7 stops the run. |
+| Ends | After Step 13. When no list runs, after Step 12.5, or after Step 12 when there is no PR number. A config error at Step 0a, or a tool error before Step 11, stops the run before any change. A `skip` at Step 10 with no applied fix ends the run with no change and no log entry. A link violation at Step 11.7 stops the run: the fixes and the item files stay on disk, and you start the skill again after you correct the link. An interrupt keeps each item file that was already written, and a finding with a deferred id gets no second call when you start again. When the run changed files, it writes one failure log entry as an item file after the instructions. The caller or you commit the fixes, and that commit includes the file. A run with no changed file prints its lesson and writes no entry. |
 | Asks the user | At Step 2 for unclear items, at Step 3 for items that cannot be verified, at Step 10: `implement`, `edit` or `skip`, at Step 11.6: `dispatch` or `skip` for each group, and at Step 12: `yes`, `skip` or `selective`. `--auto` skips these prompts. An instruction asks only when its question flags allow it. |
 | Resume | none |
 

@@ -46,7 +46,13 @@ var ui = {
   // item again from each snapshot, so it never holds a row element.
   detail: null,
   detailSig: '', // JSON of the item the viewer shows, so an equal item rebuilds nothing
-  detailSeq: 0, // grows on each open and close; a late learning body of an older open is dropped
+  detailSeq: 0, // grows on each open, close, read and save; a late answer of an older request is dropped
+  detailRepo: '', // the root of the repo of the open item, '' when the row names none
+  detailRow: null, // the detail key of the row that opened the viewer; a repeat keeps it
+  detailParts: null, // { meta, repeats }: the parts around the editor of the open item
+  edit: null, // the state of the item editor (view.editNext), or null
+  editor: null, // the nodes of the item editor (draw.itemEditor), or null
+  editWarned: false, // true after the viewer warned about a text that is not saved
   // The detail loads of finished runs and of sessions, by detail key (runKey,
   // sessionKey). Each value is a view.detailEntry result or {state: 'loading'}.
   runDetail: new Map(), // root|id|updatedAt -> entry
@@ -725,23 +731,10 @@ function post(request) {
 
 // --- Detail viewer ----------------------------------------------------------------
 
-function metaValue(item, label) {
-  var pairs = item.meta || [];
-  for (var i = 0; i < pairs.length; i++) {
-    if (pairs[i][0] === label) return pairs[i][1];
-  }
-  return '';
-}
-
-// Puts the text in the text part of the open viewer, if it has one.
-function setDetailText(text) {
-  var node = byId('detail-content').querySelector('.detail-text');
-  if (node) node.textContent = text;
-}
-
 // Fills the viewer. #detail-title is the one visible title, the focus target,
 // and the name of the dialog, so the heading that detailBody builds is dropped
-// before the body is mounted. A null item shows GONE_TEXT and no body.
+// before the body is mounted. The text of an item with an id is in its editor,
+// between the metadata and the repeats. A null item shows GONE_TEXT and no body.
 function showDetail(item) {
   byId('detail-title').textContent = item ? item.title : GONE_TEXT;
   if (!item) {
@@ -751,57 +744,180 @@ function showDetail(item) {
   var body = draw.detailBody(document, item);
   var heading = body.querySelector('.detail-heading');
   if (heading) body.removeChild(heading);
-  replaceChildren(byId('detail-content'), [body]);
-}
-
-// The body of a learning is not in the snapshot. GET /api/learning returns it.
-function loadLearning(item) {
-  var seq = ui.detailSeq;
-  var url = view.learningUrl(item.repo, metaValue(item, 'Date'), item.title);
-  if (!url) {
-    setDetailText('The body of this learning cannot be loaded.');
+  if (!item.id) {
+    replaceChildren(byId('detail-content'), [body]);
     return;
   }
-  fetchJSON(url).then(function (result) {
-    if (seq !== ui.detailSeq) return;
-    if (result.status === 200 && result.body && result.body.found) {
-      setDetailText(result.body.body);
-    } else if (result.status === 200) {
-      setDetailText('The body of this learning was not found.');
-    } else {
-      setDetailText(view.errorText(result.body, 'The learning cannot be loaded (HTTP ' + result.status + ').'));
-    }
+  ui.edit = view.editNext(null, { type: 'open', repo: item.repo, id: item.id });
+  ui.editor = draw.itemEditor(document, view, ui.edit);
+  wireEditor(ui.editor);
+  var meta = document.createElement('div');
+  var repeats = document.createElement('div');
+  ui.detailParts = { meta: meta, repeats: repeats };
+  replaceChildren(byId('detail-content'), [meta, ui.editor.node, repeats]);
+  updateDetail(item);
+}
+
+// Shows the pairs of meta in the metadata part of the open item.
+function setDetailMeta(meta) {
+  var list = draw.detailBody(document, { meta: meta }).querySelector('.detail-meta');
+  replaceChildren(ui.detailParts.meta, list ? [list] : []);
+}
+
+// Puts the title, the metadata and the repeats of item into the open viewer.
+// The editor stays as it is, and the focus stays on the same repeat.
+function updateDetail(item) {
+  byId('detail-title').textContent = item.title;
+  setDetailMeta(item.meta);
+  var parts = ui.detailParts;
+  var active = document.activeElement;
+  var focusKey = active && parts.repeats.contains(active) ? active.getAttribute('data-repeat') : null;
+  var list = draw.repeatList(document, item);
+  replaceChildren(parts.repeats, list ? [list] : []);
+  if (focusKey === null) return;
+  parts.repeats.querySelectorAll('[data-repeat]').forEach(function (button) {
+    if (button.getAttribute('data-repeat') === focusKey) button.focus({ preventScroll: true });
   });
 }
 
+// Moves the editor to its next state. A new state ends an earlier warning, so
+// the next close of a changed text warns again.
+function stepEdit(event) {
+  var next = view.editNext(ui.edit, event);
+  if (next !== ui.edit) ui.editWarned = event.type === 'warn';
+  ui.edit = next;
+  if (ui.editor) ui.editor.sync(ui.edit);
+}
+
+function wireEditor(editor) {
+  editor.field.addEventListener('input', function () {
+    stepEdit({ type: 'input', body: editor.field.value });
+  });
+  editor.menu.addEventListener('change', function () {
+    stepEdit({ type: 'input', priority: editor.menu.value });
+  });
+  editor.save.addEventListener('click', saveEdit);
+  editor.cancel.addEventListener('click', function () {
+    stepEdit({ type: 'cancel' });
+    focusEditor();
+  });
+  editor.reload.addEventListener('click', function () {
+    openDetail(ui.detail, ui.detailRepo);
+  });
+}
+
+// A control that became inactive or hidden loses the focus. Puts the focus on
+// the text field, or on the title when the viewer shows no field. A control
+// that is still active keeps the focus.
+function focusEditor() {
+  var active = document.activeElement;
+  var lost = !active || active === document.body || active.disabled || active.getClientRects().length === 0;
+  if (!lost) return;
+  if (ui.editor && !ui.editor.field.hidden) ui.editor.field.focus({ preventScroll: true });
+  else byId('detail-title').focus();
+}
+
+// The full text of an item is not in the snapshot. GET /api/item returns it.
+// An answer is dropped when the viewer opened another item, closed, or started
+// another request after this one.
+function loadItem(item) {
+  var seq = ++ui.detailSeq;
+  var url = view.itemUrl(item.repo, item.id);
+  fetchJSON(url).then(function (result) {
+    if (seq !== ui.detailSeq) return;
+    // The snapshot has only the id of a repeat.
+    if (item.repeatOf && result.status === 200 && result.body && !view.editHolds(ui.edit)) {
+      setDetailMeta(view.repeatMeta(item.repeatOf, result.body.fields || {}));
+    }
+    stepEdit({ type: 'read', status: result.status, body: result.body });
+  });
+}
+
+// A click on Save: one POST. After a 409 it reads the item again, so the
+// editor shows the new text of the file and keeps the text of the user.
+function saveEdit() {
+  if (!view.editCanSave(ui.edit)) return;
+  var edit = ui.edit;
+  var seq = ++ui.detailSeq;
+  stepEdit({ type: 'save' });
+  post(view.itemSaveRequest(pageToken(), edit))
+    .then(function (result) {
+      var event = { type: 'saved', status: result.status, body: result.body };
+      if (result.status !== 409) return event;
+      return fetchJSON(view.itemUrl(edit.repo, edit.id)).then(function (read) {
+        event.read = read;
+        return event;
+      });
+    })
+    .then(function (event) {
+      if (seq !== ui.detailSeq) return;
+      stepEdit(event);
+      focusEditor();
+    });
+}
+
 // Reads the item of the open viewer again from the last snapshot. An item
-// that did not change rebuilds nothing, so a learning body stays on screen.
+// that did not change rebuilds nothing. A viewer that holds a text of the user
+// (view.editHolds) stays as it is. The text field is never built again: the
+// read of the item tells the editor when the file changed.
 function refreshDetail(force) {
   if (ui.detail === null) return;
-  var item = view.detailItem(ui.lastSnapshot, ui.detail);
+  if (!force && view.editHolds(ui.edit)) return;
+  var item = view.detailItem(ui.lastSnapshot, ui.detail, ui.detailRepo);
   var sig = JSON.stringify(item);
   if (!force && sig === ui.detailSig) return;
   ui.detailSig = sig;
-  showDetail(item);
-  if (item && item.kind === 'learning') loadLearning(item);
+  if (ui.edit && !item) {
+    // The snapshot lost the item. The read decides if its file is gone.
+    loadItem(ui.edit);
+    return;
+  }
+  if (ui.edit) updateDetail(item);
+  else showDetail(item);
+  if (item && (item.kind === 'learning' || item.kind === 'deferred')) loadItem(item);
 }
 
-function openDetail(key) {
+// Opens the item of key in the viewer, or moves the open viewer to it. root is
+// the repo of the item, '' for the first repo that holds the key.
+function openDetail(key, root) {
   var dialog = byId('detail-dialog');
   ui.detail = key;
+  ui.detailRepo = root;
   ui.detailSeq++;
+  clearEdit();
   refreshDetail(true);
   if (!dialog.open) dialog.showModal();
   byId('detail-title').focus();
 }
 
+// Opens a repeat, or the root item, from the list of the open viewer.
+function openRepeat(key) {
+  if (leaveAllowed()) openDetail(key, ui.detailRepo);
+}
+
+function clearEdit() {
+  ui.edit = null;
+  ui.editor = null;
+  ui.editWarned = false;
+}
+
+// False when the viewer holds a text that is not saved and the user had no
+// warning yet. The viewer then shows the warning. The next try is allowed.
+function leaveAllowed() {
+  if (view.editCloseAllowed(ui.edit, ui.editWarned)) return true;
+  stepEdit({ type: 'warn' });
+  return false;
+}
+
 // Runs when the viewer closed, by Close or by Esc. The focus goes to the
-// rebuilt row with the same key, else to the Activity tab button.
+// rebuilt row that opened the viewer, else to the Activity tab button.
 function closeDetail() {
-  var key = ui.detail || '';
+  var key = ui.detailRow || '';
   ui.detail = null;
+  ui.detailRow = null;
   ui.detailSig = '';
   ui.detailSeq++;
+  clearEdit();
   var row = key ? document.querySelector(view.closeFocusSelector(key)) : null;
   if (row) row.focus();
   if (!row || document.activeElement !== row) {
@@ -1170,7 +1286,9 @@ function init() {
   // Activity panel, so the listener is on the stage.
   stage.addEventListener('click', function (event) {
     var row = event.target.closest('[data-detail]');
-    if (row) openDetail(row.getAttribute('data-detail'));
+    if (!row) return;
+    ui.detailRow = row.getAttribute('data-detail');
+    openDetail(ui.detailRow, row.getAttribute('data-repo') || '');
   });
   feed.addEventListener('click', function (event) {
     var button = event.target.closest('.archive-btn');
@@ -1293,7 +1411,15 @@ function init() {
 
   var detailDialog = byId('detail-dialog');
   byId('detail-close').addEventListener('click', function () {
-    detailDialog.close();
+    if (leaveAllowed()) detailDialog.close();
+  });
+  // Esc fires cancel before close.
+  detailDialog.addEventListener('cancel', function (event) {
+    if (!leaveAllowed()) event.preventDefault();
+  });
+  byId('detail-content').addEventListener('click', function (event) {
+    var repeat = event.target.closest('[data-repeat]');
+    if (repeat) openRepeat(repeat.getAttribute('data-repeat'));
   });
   // Close and Esc both end in a close event, so one handler returns the focus.
   detailDialog.addEventListener('close', closeDetail);

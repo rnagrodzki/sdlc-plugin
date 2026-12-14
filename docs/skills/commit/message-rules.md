@@ -111,5 +111,15 @@ message when all of these conditions are true:
 
 ## Learnings
 
-After a commit in a project with a commit style that is not conventional or
-is unusual, the skill adds a note about the style to the learnings log.
+In a project with a commit style that is not conventional or is unusual, the
+skill adds a note about the style to the learnings log. The skill writes the
+note before it shows the commit plan, and the plan lists the file of the note.
+The item commit includes the note. The skill writes no note after the commit.
+
+## Item message
+
+The item commit has its own message. The skill drafts it from the item files,
+and it follows the commit rules of your project. When the item message is blank, the
+tool uses `chore(sdlc): update items`. The message has at most 2000
+characters. `--type` and `--scope` change the code message only. With
+`--auto`, the skill drafts the item message with no question.

@@ -55,7 +55,7 @@ You see these items in order:
 | Fact | Value |
 |---|---|
 | Starts | With `/sdlc:pr`. `--draft`, `--base <branch>`, `--auto`, `--skip-approval` and `--no-instructions` change the run. |
-| Ends | After Step 7 prints the instructions line. With no list, after Step 6 shows `Pull request created` or `Pull request updated` with the URL. A `cancel`, an error or a link violation ends the run with no PR change. |
+| Ends | After Step 7 prints the instructions line. With no list, after Step 6 shows `Pull request created` or `Pull request updated` with the URL, and the line `Lesson: <text>` when the run has a lesson. The skill writes no failure log entry. A `cancel`, an error or a link violation ends the run with no PR change. An interrupt shows no `Lesson:` line. Run the skill again: it finds the open PR and updates it. |
 | Asks the user | At Step 1b for the release level, unless `[pr] releaseIntent` is `"off"`. At Step 2 or Step 4 when a business section stays unclear. At Step 5: `yes`, `edit` or `cancel`. An instruction asks only when its question flags allow it. |
 | Resume | none |
 

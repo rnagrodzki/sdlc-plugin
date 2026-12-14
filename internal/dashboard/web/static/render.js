@@ -1971,12 +1971,15 @@
   }
 
   // One activity row, a button: the list keeps the first 200 characters, and
-  // the detail viewer shows the full text.
-  function activityRow(doc, view, chip, text, meta, key) {
+  // the detail viewer shows the full text. data-repo names the repo of the item:
+  // two clones of one repo hold items with the same id.
+  function activityRow(doc, view, chip, text, meta, key, root) {
     var main = el(doc, 'div', 'act-main');
     var body = el(doc, 'div', 'act-text', view.cutText(text, 200));
     append(main, [body, el(doc, 'div', 'act-meta', meta)]);
-    return append(detailButton(doc, 'act-row', key), [chip, main]);
+    var button = detailButton(doc, 'act-row', key);
+    button.setAttribute('data-repo', root || '');
+    return append(button, [chip, main]);
   }
 
   /**
@@ -2208,7 +2211,8 @@
           el(doc, 'span', 'sev sev-' + item.priority, item.priority),
           item.description,
           metaLine([row.repo.name, item.id]),
-          view.detailKey('deferred', item)
+          view.detailKey('deferred', item),
+          row.repo.root
         );
         return activityItem(doc, view, button, row, 'deferred item', item.id || '', picked);
       });
@@ -2229,7 +2233,8 @@
           el(doc, 'span', 'sev', 'learning'),
           item.heading,
           metaLine([row.repo.name, item.branch]),
-          view.detailKey('learning', item)
+          view.detailKey('learning', item),
+          row.repo.root
         );
         return activityItem(doc, view, button, row, 'learning', item.heading || '', picked);
       });
@@ -2412,6 +2417,109 @@
     return append(el(doc, 'div', 'detail-body'), [heading, meta, el(doc, 'div', 'detail-text', it.text)]);
   }
 
+  function editButton(doc, cls, text) {
+    var button = el(doc, 'button', cls, text);
+    button.setAttribute('type', 'button');
+    return button;
+  }
+
+  /**
+   * The editor of one item in the detail viewer: the text field, the priority
+   * menu of a deferred item, the message, the text of a refused save, and the
+   * buttons. The page builds it once for each open item. sync changes it in
+   * place, so the cursor of the field stays. Every text goes in as a field
+   * value or through textContent.
+   * @param {Document} doc
+   * @param {object} view
+   * @param {object} edit the state of view.editNext
+   * @returns {{node: Element, field: Element, menu: Element, save: Element, cancel: Element,
+   *   reload: Element, sync: function(object): void}} node is div.edit
+   */
+  function itemEditor(doc, view, edit) {
+    var field = el(doc, 'textarea', 'edit-field');
+    field.setAttribute('aria-label', 'Text of the item');
+    field.setAttribute('rows', '12');
+
+    var menu = el(doc, 'select', 'edit-priority');
+    // A file can hold another priority or none. The empty option shows it, and the user cannot pick it.
+    [''].concat(view.DEFERRED_PRIORITIES).forEach(function (value) {
+      var option = el(doc, 'option', '', value || 'not set');
+      option.value = value;
+      if (!value) option.disabled = true;
+      menu.appendChild(option);
+    });
+    var priority = append(el(doc, 'label', 'edit-menu'), [el(doc, 'span', '', 'Priority'), menu]);
+
+    var message = el(doc, 'p', 'edit-message');
+    message.setAttribute('role', 'status');
+
+    var theirsText = el(doc, 'div', 'detail-text edit-theirs-text');
+    var theirs = append(el(doc, 'section', 'edit-theirs'), [el(doc, 'h3', '', 'Your text (not saved)'), theirsText]);
+
+    var reload = editButton(doc, 'edit-reload', 'Load the text again');
+    var cancel = editButton(doc, 'edit-cancel', 'Cancel');
+    var save = editButton(doc, 'edit-save', 'Save');
+    var actions = append(el(doc, 'div', 'dialog-actions edit-actions'), [reload, cancel, save]);
+
+    function sync(state) {
+      var shown = ['loading', 'failed', 'gone'].indexOf(state.status) === -1;
+      var known = view.DEFERRED_PRIORITIES.indexOf(state.priority) !== -1;
+      field.hidden = !shown;
+      // A write of an equal value can move the cursor.
+      if (field.value !== state.body) field.value = state.body;
+      // A read-only field keeps the focus and the cursor. A disabled field loses both.
+      field.readOnly = state.status === 'saving';
+      priority.hidden = !shown || state.priority === null;
+      if (menu.value !== (known ? state.priority : '')) menu.value = known ? state.priority : '';
+      menu.disabled = state.status === 'saving';
+      if (message.textContent !== state.message) message.textContent = state.message;
+      theirs.hidden = state.theirs === '';
+      if (theirsText.textContent !== state.theirs) theirsText.textContent = state.theirs;
+      save.hidden = !shown;
+      cancel.hidden = !shown;
+      save.disabled = !view.editCanSave(state);
+      cancel.disabled = save.disabled;
+      reload.hidden = state.status !== 'failed' && state.status !== 'stale';
+    }
+
+    sync(edit);
+    return {
+      node: append(el(doc, 'div', 'edit'), [field, priority, message, actions, theirs]),
+      field: field,
+      menu: menu,
+      save: save,
+      cancel: cancel,
+      reload: reload,
+      sync: sync,
+    };
+  }
+
+  /**
+   * The repeats of the group of the open item. Each entry is a button with the
+   * detail key in data-repeat; a click opens that item in the same viewer. The
+   * list of a repeat starts with the root item.
+   * @param {Document} doc
+   * @param {{links?: Array<{id: string, key: string, root: boolean, current: boolean}>}} item a view.detailItem result
+   * @returns {Element|null} section.repeats, null when the item has no repeat
+   */
+  function repeatList(doc, item) {
+    var links = item.links || [];
+    if (links.length === 0) return null;
+    var count = links.filter(function (link) {
+      return !link.root;
+    }).length;
+    var list = append(
+      el(doc, 'ul', ''),
+      links.map(function (link) {
+        var button = editButton(doc, 'repeat-link', (link.root ? 'Root item ' : 'Repeat ') + link.id);
+        button.setAttribute('data-repeat', link.key);
+        if (link.current) button.setAttribute('aria-current', 'true');
+        return append(el(doc, 'li', ''), [button]);
+      })
+    );
+    return append(el(doc, 'section', 'repeats'), [el(doc, 'h3', '', 'Repeats (' + count + ')'), list]);
+  }
+
   /**
    * One empty-state line.
    * @param {Document} doc
@@ -2462,6 +2570,8 @@
     findingRow: findingRow,
     commandGroupTable: commandGroupTable,
     detailBody: detailBody,
+    itemEditor: itemEditor,
+    repeatList: repeatList,
     guardrailsBody: guardrailsBody,
     hardenBody: hardenBody,
     resultBody: resultBody,

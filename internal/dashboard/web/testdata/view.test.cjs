@@ -183,7 +183,7 @@ describe('page logic exports', () => {
   });
 
   test('view.js exports the request builders and the detail lookup', () => {
-    ['archiveRequest', 'clearRequest', 'learningUrl', 'detailKey', 'detailItem',
+    ['archiveRequest', 'clearRequest', 'itemUrl', 'itemSaveRequest', 'editNext', 'editCanSave', 'editHolds', 'editCloseAllowed', 'detailKey', 'detailItem',
       'deleteRequest', 'deleteResultText', 'deletePrompt', 'deleteKeyFromDataset',
       'preplanStatusRequest', 'historyDeleteRequest', 'historyPicksByRepo', 'pairedShipCount',
       'historyDeleteQuestion', 'waitDismissRequest', 'itemPickKey', 'prunePicked', 'setPicked', 'deleteItemsQuestion',
@@ -1857,27 +1857,242 @@ describe('archiveRequest / clearRequest', () => {
   });
 });
 
-describe('learningUrl', () => {
-  test('returns null when the repo, date, or heading is empty', () => {
-    assert.equal(view.learningUrl('', '2026-10-08', 'plan: x'), null);
-    assert.equal(view.learningUrl('/abs/repo', '', 'plan: x'), null);
-    assert.equal(view.learningUrl('/abs/repo', '2026-10-08', ''), null);
+describe('itemUrl', () => {
+  test('returns null when the repo or the id is empty', () => {
+    assert.equal(view.itemUrl('', '20261213T101500Z-3f9a1c'), null);
+    assert.equal(view.itemUrl('/abs/repo', ''), null);
   });
 
   test('encodes every value', () => {
-    const url = view.learningUrl('/abs/repo', '2026-10-08', 'plan: x');
-    assert.equal(url, '/api/learning?repo=%2Fabs%2Frepo&date=2026-10-08&heading=plan%3A%20x');
-    const query = new URL(url, 'http://localhost').searchParams;
-    assert.equal(query.get('repo'), '/abs/repo');
-    assert.equal(query.get('date'), '2026-10-08');
-    assert.equal(query.get('heading'), 'plan: x');
+    const url = view.itemUrl('/abs/repo', '20261213T101500Z-3f9a1c');
+    assert.equal(url, '/api/item?repo=%2Fabs%2Frepo&id=20261213T101500Z-3f9a1c');
   });
 
   test('keeps characters that would split the query', () => {
-    const url = view.learningUrl('/a b/repo', '2026-10-08', 'a&b=c#d');
-    const query = new URL(url, 'http://localhost').searchParams;
+    const query = new URL(view.itemUrl('/a b/repo', 'a&b=c#d'), 'http://localhost').searchParams;
     assert.equal(query.get('repo'), '/a b/repo');
-    assert.equal(query.get('heading'), 'a&b=c#d');
+    assert.equal(query.get('id'), 'a&b=c#d');
+  });
+});
+
+// The body of GET /api/item for a deferred item, or for a learning with kind 'learning'.
+function itemBody(extra, fields) {
+  return Object.assign({
+    id: 'i-1', version: 'v1', body: 'old text',
+    fields: Object.assign({ kind: 'deferred', priority: 'medium' }, fields),
+  }, extra);
+}
+
+const EDIT_OPEN = { type: 'open', repo: '/r', id: 'i-1' };
+const editError = (code, message, suggestion) => ({ error: { code, message, suggestion } });
+
+// The edit state after events, from a closed viewer.
+function editAfter(...events) {
+  return events.reduce((edit, event) => view.editNext(edit, event), null);
+}
+
+const EDIT_READ = { type: 'read', status: 200, body: itemBody() };
+const editClean = () => editAfter(EDIT_OPEN, EDIT_READ);
+const editDirty = () => view.editNext(editClean(), { type: 'input', body: 'my text' });
+const editSaving = () => view.editNext(editDirty(), { type: 'save' });
+const NEW_ITEM = { status: 200, body: itemBody({ version: 'v2', body: 'text of another session' }, { priority: 'low' }) };
+const editConflict = () => view.editNext(editSaving(), {
+  type: 'saved', status: 409, body: editError('ITEM_CHANGED', 'The item changed.', ''), read: NEW_ITEM,
+});
+
+describe('editNext: the state table', () => {
+  test('closed, click on a row: loading', () => {
+    assert.deepEqual(editAfter(EDIT_OPEN), {
+      repo: '/r', id: 'i-1', version: '', body: '', priority: null, savedBody: '', savedPriority: null,
+      status: 'loading', theirs: '', message: 'Loading…',
+    });
+  });
+
+  test('loading, text read: clean', () => {
+    assert.deepEqual(editClean(), {
+      repo: '/r', id: 'i-1', version: 'v1', body: 'old text', priority: 'medium', savedBody: 'old text', savedPriority: 'medium',
+      status: 'clean', theirs: '', message: '',
+    });
+  });
+
+  test('loading, 404: gone with a message', () => {
+    const edit = editAfter(EDIT_OPEN, { type: 'read', status: 404, body: editError('ITEM_GONE', 'x', 'y') });
+    assert.equal(edit.status, 'gone');
+    assert.equal(edit.message, 'This item is no longer open.');
+  });
+
+  test('clean, the user types or changes the priority: dirty, and Save is active', () => {
+    assert.equal(view.editCanSave(editClean()), false);
+    const typed = editDirty();
+    assert.deepEqual([typed.status, typed.body, typed.savedBody, typed.priority], ['dirty', 'my text', 'old text', 'medium']);
+    assert.equal(view.editCanSave(typed), true);
+    const picked = view.editNext(editClean(), { type: 'input', priority: 'high' });
+    assert.deepEqual([picked.status, picked.body, picked.priority, picked.savedPriority], ['dirty', 'old text', 'high', 'medium']);
+    assert.equal(view.editCanSave(picked), true);
+  });
+
+  test('dirty, Save: saving, and no control changes the state', () => {
+    const edit = editSaving();
+    assert.equal(edit.status, 'saving');
+    assert.equal(view.editCanSave(edit), false);
+    for (const type of ['save', 'input', 'cancel']) assert.equal(view.editNext(edit, { type, body: 'x' }), edit, type);
+  });
+
+  test('saving, 200: clean with the stored text and the message of the server', () => {
+    const edit = view.editNext(editSaving(), {
+      type: 'saved', status: 200, body: { saved: true, version: 'v2', body: 'masked text', message: 'Saved. The mask changed the text.' },
+    });
+    assert.deepEqual([edit.status, edit.version, edit.body, edit.savedBody, edit.theirs], ['clean', 'v2', 'masked text', 'masked text', '']);
+    assert.equal(edit.message, 'Saved. The mask changed the text.');
+  });
+
+  test('saving, 409: conflict with the new text, and theirs holds the text of the user', () => {
+    const edit = editConflict();
+    assert.deepEqual(
+      [edit.status, edit.version, edit.body, edit.savedBody, edit.priority, edit.theirs],
+      ['conflict', 'v2', 'text of another session', 'text of another session', 'low', 'my text']
+    );
+    assert.match(edit.message, /The file changed/);
+    assert.equal(view.editCanSave(edit), false);
+  });
+
+  test('saving, 400 or 500: dirty with the error text and the text of the user', () => {
+    for (const status of [400, 500]) {
+      const edit = view.editNext(editSaving(), { type: 'saved', status, body: editError('X', 'It failed.', 'Try again.') });
+      assert.deepEqual([edit.status, edit.body, edit.version, edit.message], ['dirty', 'my text', 'v1', 'It failed. Try again.']);
+    }
+  });
+
+  test('saving, 404: gone, and theirs holds the text of the user', () => {
+    const edit = view.editNext(editSaving(), { type: 'saved', status: 404, body: editError('ITEM_GONE', 'x', 'y') });
+    assert.deepEqual([edit.status, edit.theirs], ['gone', 'my text']);
+  });
+
+  test('conflict, the user types: dirty with the new version, and theirs stays', () => {
+    const edit = view.editNext(editConflict(), { type: 'input', body: 'merged' });
+    assert.deepEqual([edit.status, edit.version, edit.body, edit.theirs], ['dirty', 'v2', 'merged', 'my text']);
+  });
+
+  test('dirty, Cancel: clean with the stored text', () => {
+    const edit = view.editNext(view.editNext(editDirty(), { type: 'input', priority: 'high' }), { type: 'cancel' });
+    assert.deepEqual([edit.status, edit.body, edit.priority], ['clean', 'old text', 'medium']);
+  });
+
+  test('dirty, Esc or close: one warning, then the viewer can close', () => {
+    const edit = editDirty();
+    assert.equal(view.editCloseAllowed(edit, false), false);
+    const warned = view.editNext(edit, { type: 'warn' });
+    assert.deepEqual([warned.status, warned.body], ['dirty', 'my text']);
+    assert.match(warned.message, /not saved/);
+    assert.equal(view.editCloseAllowed(warned, true), true);
+  });
+});
+
+describe('editNext: answers outside the state table', () => {
+  test('a read that fails shows the error, and a later read can succeed', () => {
+    const edit = editAfter(EDIT_OPEN, { type: 'read', status: 500, body: editError('X', 'Read failed.', 'Try again.') });
+    assert.deepEqual([edit.status, edit.message], ['failed', 'Read failed. Try again.']);
+    assert.equal(view.editNext(edit, EDIT_READ).status, 'clean');
+    assert.equal(editAfter(EDIT_OPEN, { type: 'read', status: 500, body: null }).message, 'The item cannot be loaded (HTTP 500).');
+    assert.equal(editAfter(EDIT_OPEN, { type: 'read', status: 200, body: null }).status, 'failed');
+    assert.match(editAfter(EDIT_OPEN, { type: 'read', status: 0, body: null }).message, /did not reach the dashboard/);
+  });
+
+  test('a read of the same version, or a failed one, changes nothing in clean', () => {
+    const edit = editClean();
+    assert.equal(view.editNext(edit, EDIT_READ), edit);
+    assert.equal(view.editNext(edit, { type: 'read', status: 500, body: null }), edit);
+  });
+
+  test('a read of another version keeps the text of the field: stale, and a save still sends the old version', () => {
+    const edit = view.editNext(editClean(), Object.assign({ type: 'read' }, NEW_ITEM));
+    assert.deepEqual([edit.status, edit.body, edit.version], ['stale', 'old text', 'v1']);
+    const typed = view.editNext(edit, { type: 'input', body: 'mine' });
+    assert.deepEqual([typed.status, typed.version], ['dirty', 'v1']);
+    assert.equal(view.editNext(edit, EDIT_READ).status, 'clean');
+  });
+
+  test('a late read never touches a text of the user', () => {
+    for (const edit of [editDirty(), editSaving(), editConflict()]) {
+      assert.equal(view.editNext(edit, Object.assign({ type: 'read' }, NEW_ITEM)), edit, edit.status);
+      assert.equal(view.editNext(edit, { type: 'read', status: 404, body: null }), edit, edit.status);
+    }
+  });
+
+  test('a save with no answer, a refused token, or a 200 with no text keeps the text: dirty', () => {
+    for (const [status, body] of [[0, null], [403, editError('FORBIDDEN', 'Forbidden.', '')], [200, null]]) {
+      const edit = view.editNext(editSaving(), { type: 'saved', status, body });
+      assert.deepEqual([edit.status, edit.body], ['dirty', 'my text'], String(status));
+      assert.notEqual(edit.message, '', String(status));
+    }
+  });
+
+  test('after a 409, a second read with 404 gives gone, and a failed one gives dirty', () => {
+    const body = editError('ITEM_CHANGED', 'The item changed.', '');
+    const gone = view.editNext(editSaving(), { type: 'saved', status: 409, body, read: { status: 404, body: null } });
+    assert.deepEqual([gone.status, gone.theirs], ['gone', 'my text']);
+    const failed = view.editNext(editSaving(), { type: 'saved', status: 409, body, read: { status: 500, body: null } });
+    assert.deepEqual([failed.status, failed.body, failed.message], ['dirty', 'my text', 'The item changed.']);
+  });
+
+  test('a conflict names the priority that the user set', () => {
+    const picked = view.editNext(editDirty(), { type: 'input', priority: 'high' });
+    const edit = view.editNext(view.editNext(picked, { type: 'save' }), { type: 'saved', status: 409, body: null, read: NEW_ITEM });
+    assert.match(edit.message, /priority high/);
+    assert.doesNotMatch(editConflict().message, /priority/);
+  });
+
+  test('a learning has no priority, and an input cannot give it one', () => {
+    const read = { type: 'read', status: 200, body: itemBody({}, { kind: 'learning', priority: '' }) };
+    const edit = editAfter(EDIT_OPEN, read, { type: 'input', priority: 'high' });
+    assert.equal(edit.priority, null);
+  });
+
+  test('line ends read as the text field returns them', () => {
+    const read = { type: 'read', status: 200, body: itemBody({ body: 'a\r\nb\rc' }) };
+    assert.equal(editAfter(EDIT_OPEN, read).body, 'a\nb\nc');
+  });
+
+  test('a closed viewer ignores every event except open', () => {
+    for (const type of ['read', 'input', 'save', 'saved', 'cancel', 'warn']) assert.equal(view.editNext(null, { type }), null, type);
+  });
+});
+
+describe('editCloseAllowed and editHolds', () => {
+  test('an item with no text of the user closes at once', () => {
+    for (const edit of [null, editAfter(EDIT_OPEN), editClean()]) {
+      assert.equal(view.editHolds(edit), false);
+      assert.equal(view.editCloseAllowed(edit, false), true);
+    }
+  });
+
+  test('a change, a save on its way, and the text of a refused save need one warning', () => {
+    const gone = view.editNext(editSaving(), { type: 'saved', status: 404, body: null });
+    for (const edit of [editDirty(), editSaving(), editConflict(), gone]) {
+      assert.equal(view.editHolds(edit), true, edit.status);
+      assert.equal(view.editCloseAllowed(edit, false), false, edit.status);
+      assert.equal(view.editCloseAllowed(edit, true), true, edit.status);
+    }
+  });
+});
+
+describe('itemSaveRequest', () => {
+  test('builds the POST to /api/item-save, with no priority when the user did not change it', () => {
+    const req = view.itemSaveRequest('tok', editDirty());
+    assert.deepEqual([req.method, req.url], ['POST', '/api/item-save']);
+    assert.deepEqual(req.headers, { 'X-Sdlc-Token': 'tok', 'Content-Type': 'application/json' });
+    assert.deepEqual(JSON.parse(req.body), { repo: '/r', id: 'i-1', version: 'v1', body: 'my text' });
+  });
+
+  test('sends the full text with a changed priority', () => {
+    const req = view.itemSaveRequest('tok', view.editNext(editClean(), { type: 'input', priority: 'high' }));
+    assert.deepEqual(JSON.parse(req.body), { repo: '/r', id: 'i-1', version: 'v1', body: 'old text', priority: 'high' });
+  });
+
+  test('returns null with no token, no edit, or no version', () => {
+    assert.equal(view.itemSaveRequest('', editDirty()), null);
+    assert.equal(view.itemSaveRequest('tok', null), null);
+    assert.equal(view.itemSaveRequest('tok', editAfter(EDIT_OPEN)), null);
   });
 });
 
@@ -1927,7 +2142,8 @@ describe('closeFocusSelector', () => {
     const keys = [
       view.detailKey('deferred', { id: 'd-1' }),
       view.detailKey('issue', null, { pipeline: 'ship-1', index: 0 }),
-      view.detailKey('learning', { date: '2026-10-08', heading: 'plan: x' }),
+      view.detailKey('learning', { id: 'L-1' }),
+      view.detailKey('repeat', { id: 'R-1' }),
       view.detailKey('finding', null, { pipeline: 'ship-1', dimension: 'security', index: 2 }),
     ];
     keys.forEach((key) => {
@@ -2065,8 +2281,8 @@ function detailSnapshot() {
         root: '/abs/repo-a',
         name: 'repo-a',
         learnings: [
-          { date: '2026-10-08', heading: 'plan: split the lanes', runId: 'r1', branch: 'main' },
-          { date: '2026-10-09', heading: 'harden', runId: 'r2', branch: 'main' },
+          { id: 'L-1', date: '2026-10-08', heading: 'plan: split the lanes', runId: 'r1', branch: 'main' },
+          { id: 'L-2', date: '2026-10-09', heading: 'harden', runId: 'r2', branch: 'main' },
         ],
         deferred: [
           {
@@ -2135,8 +2351,8 @@ describe('detailKey', () => {
     assert.equal(view.detailKey('deferred', { id: 'D-1' }), 'deferred:D-1');
     assert.equal(view.detailKey('issue', null, { pipeline: 'ship-x-1', index: 3 }), 'issue:ship-x-1:3');
     assert.equal(
-      view.detailKey('learning', { date: '2026-10-08', heading: 'plan: x' }),
-      'learning:2026-10-08:plan: x'
+      view.detailKey('learning', { id: 'L-1', date: '2026-10-08', heading: 'plan: x' }),
+      'learning:L-1'
     );
     assert.equal(
       view.detailKey('finding', null, { pipeline: 'ship-x-1', dimension: 'security', index: 0 }),
@@ -2165,8 +2381,8 @@ describe('detailKey', () => {
     assert.equal(view.detailKey('deferred'), '');
     assert.equal(view.detailKey('issue', null, { pipeline: 'p' }), '');
     assert.equal(view.detailKey('issue', null, { index: 0 }), '');
-    assert.equal(view.detailKey('learning', { date: '2026-10-08' }), '');
-    assert.equal(view.detailKey('learning', { heading: 'h' }), '');
+    assert.equal(view.detailKey('learning', { date: '2026-10-08', heading: 'h' }), '');
+    assert.equal(view.detailKey('repeat', {}), '');
     assert.equal(view.detailKey('finding', null, { pipeline: 'p', index: 0 }), '');
     assert.equal(view.detailKey('finding', null, { pipeline: 'p', dimension: 'd' }), '');
   });
@@ -2195,7 +2411,9 @@ describe('detailItem', () => {
     const item = view.detailItem(detailSnapshot(), 'deferred:D-1');
     assert.deepEqual(item, {
       kind: 'deferred',
+      id: 'D-1',
       repo: '/abs/repo-a',
+      links: [],
       title: 'D-1 (high)',
       text: 'Fix the race',
       meta: [
@@ -2234,10 +2452,12 @@ describe('detailItem', () => {
     assert.equal(view.detailItem(snap, 'issue:ship-x-1:2'), null);
   });
 
-  test('finds a learning whose heading holds a colon, with an empty text', () => {
-    const item = view.detailItem(detailSnapshot(), 'learning:2026-10-08:plan: split the lanes');
+  test('finds a learning by its id, with an empty text', () => {
+    const item = view.detailItem(detailSnapshot(), 'learning:L-1');
     assert.deepEqual(item, {
       kind: 'learning',
+      id: 'L-1',
+      links: [],
       repo: '/abs/repo-a',
       title: 'plan: split the lanes',
       text: '',
@@ -2311,12 +2531,46 @@ describe('detailItem', () => {
     assert.equal(view.detailItem(snap, 'deferred:D-9').repo, '/abs/repo-b');
   });
 
+  test('an item links each of its repeats, and a repeat links the root item first', () => {
+    const snap = detailSnapshot();
+    snap.repos[0].deferred[0].repeatIds = ['R-1', 'R-2'];
+    const repeat = (id, current) => ({ id, key: 'repeat:' + id, root: false, current });
+    assert.deepEqual(view.detailItem(snap, 'deferred:D-1').links, [repeat('R-1', false), repeat('R-2', false)]);
+    assert.deepEqual(view.detailItem(snap, 'repeat:R-2'), {
+      kind: 'deferred',
+      id: 'R-2',
+      repo: '/abs/repo-a',
+      title: 'Repeat R-2',
+      text: '',
+      meta: [['Repeat of', 'D-1']],
+      repeatOf: 'D-1',
+      links: [{ id: 'D-1', key: 'deferred:D-1', root: true, current: false }, repeat('R-1', false), repeat('R-2', true)],
+    });
+    snap.repos[0].learnings[0].repeatIds = ['R-3'];
+    assert.equal(view.detailItem(snap, 'repeat:R-3').kind, 'learning');
+    assert.equal(view.detailItem(snap, 'repeat:R-4'), null);
+  });
+
+  test('repeatMeta keeps the root id first and leaves out the empty fields', () => {
+    assert.deepEqual(view.repeatMeta('D-1', { created: '2026-10-01', source: '', file: 'a.go', line: 0 }), [
+      ['Repeat of', 'D-1'], ['Created', '2026-10-01'], ['File', 'a.go'],
+    ]);
+  });
+
+  test('a root limits the search: two clones hold items with the same id', () => {
+    const snap = detailSnapshot();
+    snap.repos[1].deferred = [{ id: 'D-1', priority: 'low', description: 'in b' }];
+    assert.equal(view.detailItem(snap, 'deferred:D-1').repo, '/abs/repo-a');
+    assert.equal(view.detailItem(snap, 'deferred:D-1', '/abs/repo-b').repo, '/abs/repo-b');
+    assert.equal(view.detailItem(snap, 'deferred:D-1', '/abs/repo-c'), null);
+  });
+
   test('returns null for a gone item, an empty key, or an empty snapshot', () => {
     const snap = detailSnapshot();
     assert.equal(view.detailItem(snap, 'deferred:D-404'), null);
     assert.equal(view.detailItem(snap, 'finding:ship-x-1:security:1'), null);
     assert.equal(view.detailItem(snap, 'finding:ship-x-1:other:0'), null);
-    assert.equal(view.detailItem(snap, 'learning:2026-10-08:gone'), null);
+    assert.equal(view.detailItem(snap, 'learning:gone'), null);
     assert.equal(view.detailItem(snap, 'bogus'), null);
     assert.equal(view.detailItem(snap, ''), null);
     assert.equal(view.detailItem(null, 'deferred:D-1'), null);
@@ -3442,7 +3696,7 @@ describe('render activityPanel', () => {
         { id: 'd-1', priority: 'high', description: 'fix the cursor' },
         { id: 'd-2', priority: 'low', description: 'rename a helper' },
       ],
-      learnings: [{ date: '2026-10-08', heading: 'plan: keep maps small', branch: 'main' }],
+      learnings: [{ id: 'l-1', date: '2026-10-08', heading: 'plan: keep maps small', branch: 'main' }],
     },
     { root: '/b', name: 'b', deferred: [{ id: 'd-9', priority: 'medium', description: 'other repo' }], learnings: [] },
   ];
@@ -3474,18 +3728,19 @@ describe('render activityPanel', () => {
     assert.equal(oneByClass(row, 'act-meta').textContent, 'a · main');
   });
 
-  test('every row is a button with a data-detail key: deferred by id, learning by date and heading', () => {
+  test('every row is a button with the data-detail key of its item id, and the repo of the item', () => {
     const grid = render.activityPanel(fakeDoc(), view, repos, new Set());
     const rows = byClass(grid, 'act-row');
     assert.deepEqual(rows.map((r) => r.tagName), ['button', 'button', 'button', 'button']);
     assert.deepEqual(rows.map((r) => r.attrs.type), ['button', 'button', 'button', 'button']);
     assert.deepEqual(rows.map((r) => r.attrs['data-detail']), [
-      'deferred:d-1', 'deferred:d-2', 'deferred:d-9', 'learning:2026-10-08:plan: keep maps small',
+      'deferred:d-1', 'deferred:d-2', 'deferred:d-9', 'learning:l-1',
     ]);
+    assert.deepEqual(rows.map((r) => r.attrs['data-repo']), ['/a', '/a', '/b', '/a']);
     for (const row of rows) assert.ok(view.detailItem({ repos }, row.attrs['data-detail']), row.attrs['data-detail']);
   });
 
-  test('a row with no id or date has no data-detail, so a click opens nothing', () => {
+  test('a row with no id has no data-detail, so a click opens nothing', () => {
     const grid = render.activityPanel(fakeDoc(), view, [
       { root: '/c', name: 'c', deferred: [{ priority: 'low', description: 'x' }], learnings: [{ heading: 'h', branch: 'main' }] },
     ], new Set());
@@ -6276,7 +6531,7 @@ describe('render detailBody', () => {
   });
 
   test('a learning item has an empty text element that the page fills later', () => {
-    const item = view.detailItem(FIXTURE, 'learning:2026-10-08:ship: harden reads the reasoning of the deferring agent');
+    const item = view.detailItem(FIXTURE, 'learning:l-21');
     const body = render.detailBody(fakeDoc(), item);
     const text = oneByClass(body, 'detail-text');
     assert.equal(text.textContent, '');
@@ -6307,6 +6562,110 @@ describe('render detailBody', () => {
     for (const n of findAll(body, () => true)) {
       for (const k of Object.keys(n.attrs)) assert.equal(k, 'tabindex', `attribute ${k} on ${n.tagName}`);
     }
+  });
+});
+
+describe('render itemEditor', () => {
+  const build = (edit) => render.itemEditor(fakeDoc(), view, edit);
+  // The fake document has no select: an editor starts with no value.
+  const shown = (editor) => ['field', 'save', 'cancel', 'reload'].filter((name) => !editor[name].hidden);
+
+  test('loading, failed and gone show a message and no field', () => {
+    const editor = build(editAfter(EDIT_OPEN));
+    assert.deepEqual(shown(editor), []);
+    assert.equal(oneByClass(editor.node, 'edit-message').textContent, 'Loading…');
+    editor.sync(editAfter(EDIT_OPEN, { type: 'read', status: 404, body: null }));
+    assert.deepEqual(shown(editor), []);
+    assert.equal(oneByClass(editor.node, 'edit-message').textContent, 'This item is no longer open.');
+    editor.sync(editAfter(EDIT_OPEN, { type: 'read', status: 500, body: null }));
+    assert.deepEqual(shown(editor), ['reload']);
+  });
+
+  test('Save and Cancel are active in dirty only', () => {
+    const editor = build(editClean());
+    assert.deepEqual(shown(editor), ['field', 'save', 'cancel']);
+    for (const [edit, active] of [[editClean(), false], [editDirty(), true], [editSaving(), false], [editConflict(), false]]) {
+      editor.sync(edit);
+      assert.deepEqual([editor.save.disabled, editor.cancel.disabled], [!active, !active], edit.status);
+      assert.deepEqual([editor.field.readOnly, editor.menu.disabled], [edit.status === 'saving', edit.status === 'saving']);
+    }
+  });
+
+  test('sync writes the field only when the text differs, so the cursor stays', () => {
+    const editor = build(editClean());
+    let value = editor.field.value;
+    let writes = 0;
+    Object.defineProperty(editor.field, 'value', { get: () => value, set: (v) => { writes += 1; value = v; } });
+    value = 'my text';
+    editor.sync(editDirty());
+    editor.sync(view.editNext(editDirty(), { type: 'warn' }));
+    editor.sync(editSaving());
+    assert.equal(writes, 0);
+    editor.sync(editConflict());
+    assert.deepEqual([writes, value], [1, 'text of another session']);
+  });
+
+  test('the priority menu shows for a deferred item only', () => {
+    const editor = build(editClean());
+    const label = oneByClass(editor.node, 'edit-menu');
+    assert.equal(label.hidden, false);
+    assert.equal(editor.menu.value, 'medium');
+    assert.deepEqual(editor.menu.children.map((o) => o.value), ['', 'high', 'medium', 'low']);
+    editor.sync(editAfter(EDIT_OPEN, { type: 'read', status: 200, body: itemBody({}, { kind: 'learning', priority: '' }) }));
+    assert.equal(label.hidden, true);
+  });
+
+  test('a priority outside the menu shows the empty option', () => {
+    const editor = build(editAfter(EDIT_OPEN, { type: 'read', status: 200, body: itemBody({}, { priority: 'urgent' }) }));
+    assert.equal(editor.menu.value, '');
+  });
+
+  test('a refused save shows the new text in the field and the text of the user below it', () => {
+    const editor = build(editClean());
+    assert.equal(oneByClass(editor.node, 'edit-theirs').hidden, true);
+    editor.sync(editConflict());
+    assert.equal(editor.field.value, 'text of another session');
+    assert.equal(oneByClass(editor.node, 'edit-theirs').hidden, false);
+    assert.equal(oneByClass(editor.node, 'edit-theirs-text').textContent, 'my text');
+  });
+
+  test('markup in each text stays text', () => {
+    const html = '<img src=x onerror=alert(1)>';
+    const edit = Object.assign(editConflict(), { body: html, theirs: html, message: html });
+    const editor = build(edit);
+    assert.equal(editor.field.value, html);
+    for (const cls of ['edit-theirs-text', 'edit-message']) {
+      const node = oneByClass(editor.node, cls);
+      assert.deepEqual([node.textContent, node.children.length], [html, 0], cls);
+    }
+  });
+});
+
+describe('render repeatList', () => {
+  test('an item with no repeat has no list', () => {
+    assert.equal(render.repeatList(fakeDoc(), view.detailItem(FIXTURE, 'deferred:d-13')), null);
+    assert.equal(render.repeatList(fakeDoc(), { title: 't' }), null);
+  });
+
+  test('one button for each repeat, with its key; no data-detail, which names a row of the page', () => {
+    const list = render.repeatList(fakeDoc(), view.detailItem(FIXTURE, 'deferred:d-12'));
+    const buttons = byClass(list, 'repeat-link');
+    assert.equal(list.children[0].textContent, 'Repeats (2)');
+    assert.deepEqual(buttons.map((b) => [b.tagName, b.attrs.type, b.textContent, b.attrs['data-repeat']]), [
+      ['button', 'button', 'Repeat d-9', 'repeat:d-9'],
+      ['button', 'button', 'Repeat d-10', 'repeat:d-10'],
+    ]);
+    for (const b of buttons) assert.equal(b.attrs['data-detail'], undefined);
+  });
+
+  test('the list of a repeat starts with the root item and marks the open repeat', () => {
+    const list = render.repeatList(fakeDoc(), view.detailItem(FIXTURE, 'repeat:d-10'));
+    assert.equal(list.children[0].textContent, 'Repeats (2)');
+    assert.deepEqual(byClass(list, 'repeat-link').map((b) => [b.textContent, b.attrs['data-repeat'], b.attrs['aria-current']]), [
+      ['Root item d-12', 'deferred:d-12', undefined],
+      ['Repeat d-9', 'repeat:d-9', undefined],
+      ['Repeat d-10', 'repeat:d-10', 'true'],
+    ]);
   });
 });
 
@@ -6787,10 +7146,12 @@ describe('render.js browser global fallback', () => {
       'historyTable',
       'instructionRows',
       'issuesTile',
+      'itemEditor',
       'loneWaitCard',
       'packDimensionGrid',
       'pipelineBlock',
       'preplanPanel',
+      'repeatList',
       'resultBody',
       'roundsBody',
       'scopedTitle',
@@ -7380,5 +7741,35 @@ describe('app.js detail load wiring', () => {
     assert.ok(app.includes('runDetail: new Map(),'));
     assert.ok(app.includes('sessionDetail: new Map(),'));
     assert.ok(app.includes('blocks.push({ key: key, repo: repo, pipeline: p, node: node });'));
+  });
+});
+
+describe('app.js item editor wiring', () => {
+  const app = fs.readFileSync(path.join(__dirname, '../static/app.js'), 'utf8');
+  // The text of the top-level function that starts with sig, up to its closing brace at column 0.
+  function body(sig) {
+    const start = app.indexOf(sig);
+    assert.ok(start >= 0, `app.js has no ${sig}`);
+    return app.slice(start, app.indexOf('\n}\n', start));
+  }
+
+  test('a snapshot leaves a viewer with a text of the user as it is, and never builds the editor again', () => {
+    const r = body('function refreshDetail(');
+    const hold = r.indexOf('if (!force && view.editHolds(ui.edit)) return;');
+    assert.ok(hold >= 0);
+    assert.ok(hold < r.indexOf('loadItem(') && hold < r.indexOf('updateDetail(item)'));
+    assert.ok(r.includes('if (ui.edit) updateDetail(item);'));
+    assert.ok(!body('function updateDetail(').includes('itemEditor'));
+  });
+
+  test('only a click on Save sends a save', () => {
+    assert.equal(app.split('saveEdit').length - 1, 2);
+    assert.ok(body('function wireEditor(').includes("editor.save.addEventListener('click', saveEdit);"));
+  });
+
+  test('Close, Esc and a click on a repeat each ask leaveAllowed first', () => {
+    assert.ok(app.includes('if (leaveAllowed()) detailDialog.close();'));
+    assert.ok(app.includes('if (!leaveAllowed()) event.preventDefault();'));
+    assert.ok(body('function openRepeat(').includes('if (leaveAllowed()) openDetail('));
   });
 });

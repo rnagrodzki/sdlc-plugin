@@ -282,20 +282,15 @@
   }
 
   /**
-   * The URL that reads the body of one learning. The route only reads, so it
+   * The URL that reads the full text of one item. The route only reads, so it
    * needs no token.
    * @param {string} repo repo root
-   * @param {string} date learning date
-   * @param {string} heading learning heading
-   * @returns {string|null} null when repo, date, or heading is ''
+   * @param {string} id the item id
+   * @returns {string|null} null when repo or id is ''
    */
-  function learningUrl(repo, date, heading) {
-    if (!repo || !date || !heading) return null;
-    return (
-      '/api/learning?repo=' + encodeURIComponent(repo) +
-      '&date=' + encodeURIComponent(date) +
-      '&heading=' + encodeURIComponent(heading)
-    );
+  function itemUrl(repo, id) {
+    if (!repo || !id) return null;
+    return '/api/item?repo=' + encodeURIComponent(repo) + '&id=' + encodeURIComponent(id);
   }
 
   // --- Finished-run and session detail loads ----------------------------------
@@ -725,6 +720,192 @@
       });
     }
     return next(0);
+  }
+
+  // --- Edit of an item in the detail viewer ---------------------------------
+
+  // The messages of the editor that the server does not send.
+  var EDIT_TEXT = {
+    loading: 'Loading…',
+    gone: 'This item is no longer open.',
+    saving: 'Saving…',
+    saved: 'Saved.',
+    stale: 'The file changed after you opened the item. Load the new text before you edit it.',
+    conflict: 'The file changed after you opened the item, so your edit is not saved. ' +
+      'The field shows the new text of the file. Your text is below it.',
+    badAnswer: 'The answer of the dashboard has no item text.',
+    close: 'Your text is not saved. Close again to leave without it.',
+  };
+
+  // The text of a file as a text field returns it: a field turns each '\r\n'
+  // and '\r' into '\n', so the field and the state stay equal.
+  function fieldText(text) {
+    return textOf(text).split('\r\n').join('\n').split('\r').join('\n');
+  }
+
+  // The message and the suggestion of an error response of an item route.
+  function editErrorText(result, fallback) {
+    if (!result.status) return DELETE_NETWORK_TEXT;
+    var err = (result.body && typeof result.body === 'object' && result.body.error) || {};
+    var message = nonEmpty(err.message) ? err.message : fallback + ' (HTTP ' + result.status + ').';
+    return nonEmpty(err.suggestion) ? message + ' ' + err.suggestion : message;
+  }
+
+  // True when result is a 200 of GET /api/item.
+  function hasItem(result) {
+    var body = result.body;
+    return result.status === 200 && !!body && nonEmpty(body.version) && typeof body.body === 'string';
+  }
+
+  // The fields of an edit that a read item gives. The priority of an item that
+  // is not a deferred item is null.
+  function readFields(item) {
+    var fields = item.fields || {};
+    var body = fieldText(item.body);
+    var priority = fields.kind === 'deferred' ? textOf(fields.priority) : null;
+    return { version: item.version, body: body, savedBody: body, priority: priority, savedPriority: priority };
+  }
+
+  function editRead(edit, event) {
+    var waits = edit.status === 'loading' || edit.status === 'failed';
+    // A late answer never touches a text that the user changed.
+    if (!waits && edit.status !== 'clean' && edit.status !== 'stale') return edit;
+    if (event.status === 404) return Object.assign({}, edit, { status: 'gone', message: EDIT_TEXT.gone });
+    if (!hasItem(event)) {
+      if (!waits) return edit;
+      var text = event.status === 200 ? EDIT_TEXT.badAnswer : editErrorText(event, 'The item cannot be loaded');
+      return Object.assign({}, edit, { status: 'failed', message: text });
+    }
+    if (waits) return Object.assign({}, edit, readFields(event.body), { status: 'clean', message: '' });
+    // The field already shows a text, and a new snapshot must not change it.
+    if (event.body.version !== edit.version) return Object.assign({}, edit, { status: 'stale', message: EDIT_TEXT.stale });
+    return edit.status === 'stale' ? Object.assign({}, edit, { status: 'clean', message: '' }) : edit;
+  }
+
+  function editSaved(edit, event) {
+    var body = event.body;
+    if (event.status === 200 && body && nonEmpty(body.version) && typeof body.body === 'string') {
+      var stored = fieldText(body.body);
+      return Object.assign({}, edit, {
+        status: 'clean',
+        version: body.version,
+        body: stored,
+        savedBody: stored,
+        savedPriority: edit.priority,
+        theirs: '',
+        message: nonEmpty(body.message) ? body.message : EDIT_TEXT.saved,
+      });
+    }
+    var read = event.read || {};
+    if (event.status === 404 || (event.status === 409 && read.status === 404)) {
+      return Object.assign({}, edit, { status: 'gone', theirs: edit.body, message: EDIT_TEXT.gone });
+    }
+    if (event.status === 409 && hasItem(read)) {
+      var message = EDIT_TEXT.conflict;
+      if (edit.priority !== edit.savedPriority) message += ' You set the priority ' + edit.priority + '.';
+      return Object.assign({}, edit, readFields(read.body), { status: 'conflict', theirs: edit.body, message: message });
+    }
+    var text = event.status === 200 ? EDIT_TEXT.badAnswer : editErrorText(event, 'The save failed');
+    return Object.assign({}, edit, { status: 'dirty', message: text });
+  }
+
+  /**
+   * The next state of the item editor. The page never saves on its own: only
+   * the event 'save' starts a save.
+   *   open    {repo, id}              the user opened the item: loading
+   *   read    {status, body}          the answer of GET /api/item
+   *   input   {body?, priority?}      the user typed, or changed the priority
+   *   save    {}                      the user clicked Save
+   *   saved   {status, body, read?}   the answer of POST /api/item-save. After
+   *                                   a 409, read is the answer of a new GET /api/item
+   *   cancel  {}                      the user clicked Cancel
+   *   warn    {}                      a close that editCloseAllowed refused
+   * Status: 'loading' | 'failed' (the read failed) | 'clean' | 'stale' (a later
+   * read found another version; the field keeps its text) | 'dirty' | 'saving' |
+   * 'conflict' | 'gone'. An event that has no meaning in the status returns
+   * edit itself.
+   * @param {object|null} edit null while the viewer is closed
+   * @param {{type: string}} event
+   * @returns {{repo: string, id: string, version: string, body: string, priority: (string|null),
+   *   savedBody: string, savedPriority: (string|null), status: string, theirs: string, message: string}|null}
+   *   priority is null for an item with no priority menu. theirs is the text of
+   *   the user that a refused save did not store, '' when there is none.
+   */
+  function editNext(edit, event) {
+    if (event.type === 'open') {
+      return {
+        repo: event.repo, id: event.id, version: '', body: '', priority: null, savedBody: '', savedPriority: null,
+        status: 'loading', theirs: '', message: EDIT_TEXT.loading,
+      };
+    }
+    if (!edit) return edit;
+    switch (event.type) {
+      case 'read':
+        return editRead(edit, event);
+      case 'input':
+        if (['clean', 'stale', 'dirty', 'conflict'].indexOf(edit.status) === -1) return edit;
+        return Object.assign({}, edit, {
+          body: event.body === undefined ? edit.body : fieldText(event.body),
+          priority: event.priority === undefined || edit.priority === null ? edit.priority : event.priority,
+          status: 'dirty',
+          message: '',
+        });
+      case 'save':
+        return editCanSave(edit) ? Object.assign({}, edit, { status: 'saving', message: EDIT_TEXT.saving }) : edit;
+      case 'saved':
+        return edit.status === 'saving' ? editSaved(edit, event) : edit;
+      case 'cancel':
+        if (edit.status !== 'dirty') return edit;
+        return Object.assign({}, edit, { body: edit.savedBody, priority: edit.savedPriority, status: 'clean', message: '' });
+      case 'warn':
+        return Object.assign({}, edit, { message: EDIT_TEXT.close });
+      default:
+        return edit;
+    }
+  }
+
+  /**
+   * @param {object|null} edit
+   * @returns {boolean} true when Save and Cancel are active
+   */
+  function editCanSave(edit) {
+    return !!edit && edit.status === 'dirty';
+  }
+
+  /**
+   * True when the viewer holds a text of the user that no file has: an edit
+   * that is not saved, a save on its way, or the text of a refused save.
+   * A new snapshot leaves such a viewer as it is.
+   * @param {object|null} edit
+   * @returns {boolean}
+   */
+  function editHolds(edit) {
+    return !!edit && (['dirty', 'saving', 'conflict'].indexOf(edit.status) !== -1 || edit.theirs !== '');
+  }
+
+  /**
+   * @param {object|null} edit
+   * @param {boolean} warned true after the page showed the warning
+   * @returns {boolean} false when the page must warn before it leaves the item
+   */
+  function editCloseAllowed(edit, warned) {
+    return warned === true || !editHolds(edit);
+  }
+
+  /**
+   * The request that saves an edit. Use it as `fetch(req.url, req)`. It holds
+   * the priority only when the user changed it: an absent value keeps the
+   * stored one, and the server refuses a value for a learning.
+   * @param {string} token the server's X-Sdlc-Token for this start
+   * @param {object} edit
+   * @returns {{method: string, url: string, headers: object, body: string}|null}
+   *   null when token is '' or edit has no repo, id, or version
+   */
+  function itemSaveRequest(token, edit) {
+    if (!token || !edit || !edit.repo || !edit.id || !edit.version) return null;
+    var payload = { repo: edit.repo, id: edit.id, version: edit.version, body: edit.body };
+    if (edit.priority !== null && edit.priority !== edit.savedPriority) payload.priority = edit.priority;
+    return guardedPost(token, '/api/item-save', payload);
   }
 
   // --- Status menu and History delete ---------------------------------------
@@ -1683,13 +1864,14 @@
    * fields its key needs; other fields are ignored.
    *   deferred: 'deferred:<item.id>'
    *   issue:    'issue:<where.pipeline>:<where.index>'
-   *   learning: 'learning:<item.date>:<item.heading>'
+   *   learning: 'learning:<item.id>'. An edit can change the heading, so it is not in the key
+   *   repeat:   'repeat:<item.id>', a later item of the group of a deferred item or a learning
    *   finding:  'finding:<where.pipeline>:<where.dimension>:<where.index>'
    *   queue-row: 'queue-row:<where.pipeline>:<where.index>'
-   * A key is built, never parsed: a heading or an id can hold ':'. Use
+   * A key is built, never parsed: an id can hold ':'. Use
    * detailItem to find the item of a key.
-   * @param {string} kind 'deferred' | 'issue' | 'learning' | 'finding' | 'queue-row'
-   * @param {object} [item] the snapshot item (deferred and learning)
+   * @param {string} kind 'deferred' | 'issue' | 'learning' | 'repeat' | 'finding' | 'queue-row'
+   * @param {object} [item] the snapshot item (deferred and learning), or {id} (repeat)
    * @param {{pipeline?: string, dimension?: string, index?: number}} [where]
    *   pipeline id, review dimension name, and row index in its list
    *   (issue, finding and queue-row). A standalone review step is one dimension, so
@@ -1702,11 +1884,11 @@
     var hasIndex = at.index !== undefined && at.index !== null && at.index !== '';
     switch (kind) {
       case 'deferred':
-        return it.id ? 'deferred:' + it.id : '';
+      case 'learning':
+      case 'repeat':
+        return it.id ? kind + ':' + it.id : '';
       case 'issue':
         return at.pipeline && hasIndex ? 'issue:' + at.pipeline + ':' + at.index : '';
-      case 'learning':
-        return it.date && it.heading ? 'learning:' + it.date + ':' + it.heading : '';
       case 'finding':
         return at.pipeline && at.dimension && hasIndex
           ? 'finding:' + at.pipeline + ':' + at.dimension + ':' + at.index
@@ -1738,20 +1920,62 @@
     return head || tail || fallback;
   }
 
+  // The other items of the group of row, as links of the viewer. openId is the
+  // id of the open item. The list of a repeat starts with the root item.
+  function groupLinks(kind, row, openId) {
+    var links = (row.repeatIds || []).map(function (id) {
+      return { id: id, key: detailKey('repeat', { id: id }), root: false, current: id === openId };
+    });
+    if (openId !== row.id) links.unshift({ id: row.id, key: detailKey(kind, row), root: true, current: false });
+    return links;
+  }
+
+  // A repeat of the group of row. The snapshot holds only its id: the page
+  // fills the text and the other fields from /api/item.
+  function repeatItem(root, kind, row, id) {
+    return {
+      kind: kind,
+      id: id,
+      repo: root,
+      title: 'Repeat ' + id,
+      text: '',
+      meta: repeatMeta(row.id, {}),
+      repeatOf: row.id,
+      links: groupLinks(kind, row, id),
+    };
+  }
+
+  /**
+   * The metadata of a repeat in the detail viewer.
+   * @param {string} rootId the id of the root item
+   * @param {object} fields the fields of GET /api/item, {} before the read
+   * @returns {Array<Array<string>>} [label, value] pairs without the empty values
+   */
+  function repeatMeta(rootId, fields) {
+    return metaRows([['Repeat of', rootId]].concat(itemMeta(fields)));
+  }
+
+  // The [label, value] pairs of the read-only fields of an item.
+  function itemMeta(d) {
+    return [
+      ['Created', d.created],
+      ['Source', d.source],
+      ['Severity', d.severity],
+      ['File', d.file],
+      ['Line', d.line > 0 ? d.line : ''],
+      ['Reason', d.reason],
+    ];
+  }
+
   function deferredItem(root, d) {
     return {
       kind: 'deferred',
+      id: d.id,
       repo: root,
       title: d.priority ? d.id + ' (' + d.priority + ')' : d.id,
       text: textOf(d.description),
-      meta: metaRows([
-        ['Created', d.created],
-        ['Source', d.source],
-        ['Severity', d.severity],
-        ['File', d.file],
-        ['Line', d.line > 0 ? d.line : ''],
-        ['Reason', d.reason],
-      ]),
+      meta: metaRows(itemMeta(d)),
+      links: groupLinks('deferred', d, d.id),
     };
   }
 
@@ -1771,14 +1995,16 @@
     };
   }
 
-  // The text of a learning is empty: the page fills it from /api/learning.
+  // The text of a learning is empty: the page fills it from /api/item.
   function learningItem(root, learning) {
     return {
       kind: 'learning',
+      id: learning.id,
       repo: root,
       title: learning.heading,
       text: '',
       meta: metaRows([['Date', learning.date]]),
+      links: groupLinks('learning', learning, learning.id),
     };
   }
 
@@ -1855,15 +2081,23 @@
     return null;
   }
 
+  // The item of rows, or the repeat of one of its groups, whose key is key.
+  function findInItems(root, kind, rows, build, key) {
+    for (var i = 0; i < rows.length; i++) {
+      if (!rows[i]) continue;
+      if (detailKey(kind, rows[i]) === key) return build(root, rows[i]);
+      var repeatIds = rows[i].repeatIds || [];
+      for (var r = 0; r < repeatIds.length; r++) {
+        if (detailKey('repeat', { id: repeatIds[r] }) === key) return repeatItem(root, kind, rows[i], repeatIds[r]);
+      }
+    }
+    return null;
+  }
+
   function findInRepo(repo, key) {
-    var deferred = repo.deferred || [];
-    for (var i = 0; i < deferred.length; i++) {
-      if (deferred[i] && detailKey('deferred', deferred[i]) === key) return deferredItem(repo.root, deferred[i]);
-    }
-    var learnings = repo.learnings || [];
-    for (var j = 0; j < learnings.length; j++) {
-      if (learnings[j] && detailKey('learning', learnings[j]) === key) return learningItem(repo.root, learnings[j]);
-    }
+    var item = findInItems(repo.root, 'deferred', repo.deferred || [], deferredItem, key) ||
+      findInItems(repo.root, 'learning', repo.learnings || [], learningItem, key);
+    if (item) return item;
     var pipelines = repo.pipelines || [];
     for (var k = 0; k < pipelines.length; k++) {
       var hit = pipelines[k] ? findInPipeline(repo.root, pipelines[k], key) : null;
@@ -1878,16 +2112,20 @@
    * never parsed. The first match in snapshot order wins.
    * @param {{repos?: Array}} snapshot
    * @param {string} key a detailKey value
-   * @returns {{kind: string, repo: string, title: string, text: string, meta: Array<Array<string>>}|null}
+   * @param {string} [root] search only the repo with this root. Two clones of
+   *   one repo hold items with the same id.
+   * @returns {{kind: string, repo: string, title: string, text: string, meta: Array<Array<string>>,
+   *   id?: string, repeatOf?: string, links?: Array<{id: string, key: string, root: boolean, current: boolean}>}|null}
    *   repo is the root of the repo that holds the item. meta is a list of
-   *   [label, value] pairs without the empty values. null when the key is
-   *   empty or the item is gone.
+   *   [label, value] pairs without the empty values. A deferred item, a
+   *   learning and a repeat have an id and links, the other items of the
+   *   group. null when the key is empty or the item is gone.
    */
-  function detailItem(snapshot, key) {
+  function detailItem(snapshot, key, root) {
     if (!key) return null;
     var repos = (snapshot && snapshot.repos) || [];
     for (var i = 0; i < repos.length; i++) {
-      var hit = repos[i] ? findInRepo(repos[i], key) : null;
+      var hit = repos[i] && (!root || repos[i].root === root) ? findInRepo(repos[i], key) : null;
       if (hit) return hit;
     }
     return null;
@@ -2444,7 +2682,7 @@
     stopResult: stopResult,
     archiveRequest: archiveRequest,
     clearRequest: clearRequest,
-    learningUrl: learningUrl,
+    itemUrl: itemUrl,
     runDetailUrl: runDetailUrl,
     sessionDetailUrl: sessionDetailUrl,
     withRunDetail: withRunDetail,
@@ -2469,6 +2707,11 @@
     deleteItemsQuestion: deleteItemsQuestion,
     deleteBatches: deleteBatches,
     deleteItemsRun: deleteItemsRun,
+    editNext: editNext,
+    editCanSave: editCanSave,
+    editHolds: editHolds,
+    editCloseAllowed: editCloseAllowed,
+    itemSaveRequest: itemSaveRequest,
     preplanStatusRequest: preplanStatusRequest,
     historyDeleteRequest: historyDeleteRequest,
     waitDismissRequest: waitDismissRequest,
@@ -2478,6 +2721,7 @@
     clearResultText: clearResultText,
     detailKey: detailKey,
     detailItem: detailItem,
+    repeatMeta: repeatMeta,
     worktreeLabel: worktreeLabel,
     hasSection: hasSection,
     sectionKind: sectionKind,
@@ -2541,6 +2785,7 @@
     preplanSummaryItems: preplanSummaryItems,
     preplanSummaryLine: preplanSummaryLine,
     PREPLAN_UNREAD_LABELS: PREPLAN_UNREAD_LABELS,
+    DEFERRED_PRIORITIES: DEFERRED_PRIORITIES,
     priorityCounts: priorityCounts,
     SEVERITY_CHIPS: SEVERITY_CHIPS,
     severityChipOf: severityChipOf,

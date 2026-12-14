@@ -173,8 +173,8 @@ func TestWriteSection_SpliceCases(t *testing.T) {
 			want: "[ship]\n" +
 				"# Pipeline steps for /ship: true runs the step, false skips it.\n" +
 				"# The plugin fixes the order: \"execute\" | \"commit\" | \"review\" | \"verify-openspec\" |\n" +
-				"#   \"archive-openspec\" | \"harden\" | \"pr\" | \"verify-pipeline\" |\n" +
-				"#   \"await-remote-review\" | \"learnings-commit\"\n" +
+				"#   \"archive-openspec\" | \"harden\" | \"learnings-commit\" | \"pr\" |\n" +
+				"#   \"verify-pipeline\" | \"await-remote-review\"\n" +
 				"# A step you do not list uses its default.\n" +
 				"  steps = { execute = true, commit = true }   # c\n" +
 				"# Default version bump.\n" +

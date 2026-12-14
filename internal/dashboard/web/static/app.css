@@ -1359,6 +1359,54 @@ details[open] > summary .chev { transform: rotate(90deg); }
 .detail-meta dd { margin: 0; color: var(--ivory); overflow-wrap: anywhere; }
 .detail-text { margin-bottom: 18px; font-size: 13px; line-height: 1.5; color: var(--ivory); overflow-wrap: anywhere; }
 
+/* The editor of an item: the text field, the priority menu, the message, the buttons and the text of a refused save. */
+.edit { margin-bottom: 18px; }
+.edit-field, .edit-priority {
+  font-family: var(--font-body);
+  font-size: 13px;
+  color: var(--ivory);
+  background: var(--panel);
+  border: 1px solid var(--glass-border);
+  border-radius: 7px;
+}
+.edit-field {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 10px 12px;
+  line-height: 1.5;
+  resize: vertical;
+  /* The field grows with its text where the browser knows the property. Else it has its rows. */
+  field-sizing: content;
+  min-height: 12em;
+}
+.edit-field:read-only { color: var(--rail); }
+.edit-priority { padding: 5px 8px; cursor: pointer; }
+.edit-priority option { color: var(--ivory); background: var(--panel); }
+.edit-field:focus-visible, .edit-priority:focus-visible { border-color: var(--scan-cyan); outline: none; }
+.edit-menu { display: inline-flex; align-items: center; gap: 10px; margin-top: 12px; font-size: 12.5px; color: var(--rail); }
+.edit-message { margin: 12px 0; font-size: 12.5px; line-height: 1.5; color: var(--ivory); overflow-wrap: anywhere; }
+.edit-message:empty { margin: 0 0 12px; }
+.edit-actions button:disabled { opacity: 0.5; cursor: default; }
+.edit-theirs { margin-top: 16px; padding: 10px 12px; border: 1px solid var(--signal-amber); border-radius: 7px; }
+.edit-theirs .detail-text { margin-bottom: 0; }
+.edit-theirs h3, .repeats h3 { margin: 0 0 8px; font-family: var(--font-sign); font-weight: 600; font-size: 13px; color: var(--ivory); }
+.repeats ul { margin: 0; padding: 0; list-style: none; }
+.repeat-link {
+  appearance: none;
+  padding: 4px 0;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  text-align: left;
+  color: var(--scan-cyan);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.repeat-link:hover, .repeat-link:focus-visible { text-decoration: underline; }
+.repeat-link[aria-current="true"] { color: var(--ivory); }
+
 .dialog-actions { display: flex; flex-wrap: wrap; gap: 10px; justify-content: flex-end; }
 .dialog-actions button {
   appearance: none;
