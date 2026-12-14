@@ -1,10 +1,12 @@
 package tools
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/rnagrodzki/sdlc-plugin/internal/config"
 	"github.com/rnagrodzki/sdlc-plugin/internal/configmigrate"
@@ -419,9 +421,13 @@ func diffNames(gitRoot string, cached bool) ([]string, error) {
 // untrackedStatus runs `git status --porcelain -z` in gitRoot and returns its
 // untracked entries. -z keeps names with spaces, quotes, or non-ASCII bytes
 // raw; without it git C-quotes them ("\303\251.txt"), and the quoted form is
-// useless in a git add hint.
-func untrackedStatus(gitRoot string) ([]string, error) {
-	out, err := execx.Run("git", []string{"status", "--porcelain", "-z"}, execx.Options{Dir: gitRoot})
+// useless in a git add hint. With pathspecs, git reports only what they match.
+func untrackedStatus(gitRoot string, pathspecs ...string) ([]string, error) {
+	args := []string{"status", "--porcelain", "-z"}
+	if len(pathspecs) > 0 {
+		args = append(append(args, "--"), pathspecs...)
+	}
+	out, err := execx.Run("git", args, execx.Options{Dir: gitRoot})
 	if err != nil {
 		return []string{}, fmt.Errorf("gitx: status: %w", err)
 	}
@@ -475,21 +481,25 @@ func nonEmptyLines(s string) []string {
 
 // CommitApplyIn is the input for the commit_apply tool.
 type CommitApplyIn struct {
-	Message         string `json:"message" jsonschema_description:"Commit message to use for 'git commit -m'. Must not be empty."`
-	SkipConfigCheck bool   `json:"skipConfigCheck" jsonschema_description:"Skips the config-version auto-migration gate normally run before staging and committing. Set only when the caller has already verified or migrated the config."`
-	SessionID       string `json:"sessionID" jsonschema_description:"Claude Code session ID. Reserved for future use; not currently read by commit_apply."`
-	Push            bool   `json:"push,omitempty" jsonschema_description:"Optional. Plain JSON bool. true pushes the branch after the commit, best effort. Omitted: no push. Example: true"`
+	Message         string `json:"message,omitempty" jsonschema_description:"Plain text. Message of the code commit. Required, unless itemsOnly is true. Example: fix(tools): stop the retry"`
+	ItemsMessage    string `json:"itemsMessage,omitempty" jsonschema_description:"Plain text, at most 2000 characters. Message of the item commit. Absent or blank: chore(sdlc): update items. Example: chore(sdlc): add 1 deferred item"`
+	ItemsOnly       bool   `json:"itemsOnly,omitempty" jsonschema_description:"Boolean, default false. true commits the item files only, and message must be absent. Example: true"`
+	SkipConfigCheck bool   `json:"skipConfigCheck,omitempty" jsonschema_description:"Skips the config-version auto-migration gate normally run before staging and committing. Set only when the caller has already verified or migrated the config."`
+	SessionID       string `json:"sessionID,omitempty" jsonschema_description:"Claude Code session ID. Reserved for future use; not currently read by commit_apply."`
+	Push            bool   `json:"push,omitempty" jsonschema_description:"Optional. Plain JSON bool. true pushes the branch one time after the commits, best effort. With no commit, no push runs. Omitted: no push. Example: true"`
 }
 
 // CommitApplyOut is the output for the commit_apply tool.
 type CommitApplyOut struct {
-	SHA                   string   `json:"sha" jsonschema_description:"Full SHA of the commit that was created."`
-	Summary               string   `json:"summary" jsonschema_description:"Plain-language result: the short SHA, how many files the commit holds, and which untracked and tracked paths were left out. Quote this instead of assuming everything in the working tree was committed. The follow-up step is in next, not here."`
-	SkippedUntrackedPaths []string `json:"skippedUntrackedPaths" jsonschema_description:"Untracked paths that commit_apply did NOT stage or commit; a wholly untracked directory is listed as dir/. commit_apply stages only tracked files that have changes, plus files already staged, and never anything under .sdlc-v2/. Renders as (none) when nothing was skipped. Never report these paths as committed: run git add on any that belong in the change, then commit again."`
-	SkippedTrackedPaths   []string `json:"skippedTrackedPaths" jsonschema_description:"Tracked paths with working-tree changes that commit_apply did NOT stage or commit because they live under .sdlc-v2/ (the runtime state directory, e.g. .sdlc-v2/config.toml). They are still modified in the working tree. Renders as (none) when nothing was skipped. Never report these paths as committed: run git add on any that belong in the change, then commit again."`
-	Next                  string   `json:"next" jsonschema_description:"The exact follow-up step: either a confirmation that the commit holds everything, or the git add plus commit_apply retry needed for the paths named in skippedUntrackedPaths and skippedTrackedPaths."`
+	SHA                   string   `json:"sha" jsonschema_description:"Full SHA of the code commit. (none) when no code commit was made."`
+	ItemsSHA              string   `json:"itemsSha" jsonschema_description:"Full SHA of the item commit. (none) when no item commit was made."`
+	ItemPaths             []string `json:"itemPaths" jsonschema_description:"Each item file under .sdlc-v2/items/ that the item commit adds, changes or deletes. (none) when no item commit was made."`
+	Summary               string   `json:"summary" jsonschema_description:"Plain-language result: the short SHA of each commit, how many files it holds, and which untracked and tracked paths were left out. Quote this instead of assuming everything in the working tree was committed. The follow-up step is in next, not here."`
+	SkippedUntrackedPaths []string `json:"skippedUntrackedPaths" jsonschema_description:"Untracked paths that commit_apply did NOT stage or commit; a wholly untracked directory is listed as dir/. The code commit holds only tracked files that have changes, plus files already staged, and nothing that is untracked or changed under .sdlc-v2/. Item files under .sdlc-v2/items/ are never in this list. Renders as (none) when nothing was skipped. Never report these paths as committed: run git add on any that belong in the change, then commit again."`
+	SkippedTrackedPaths   []string `json:"skippedTrackedPaths" jsonschema_description:"Tracked paths with working-tree changes that commit_apply did NOT stage or commit because they live under .sdlc-v2/ (the runtime state directory, e.g. .sdlc-v2/config.toml). Item files under .sdlc-v2/items/ are never in this list. The paths are still modified in the working tree. Renders as (none) when nothing was skipped. Never report these paths as committed: run git add on any that belong in the change, then commit again."`
+	Next                  string   `json:"next" jsonschema_description:"The exact follow-up step: a confirmation that the commits hold everything, the git add plus commit_apply retry needed for the paths named in skippedUntrackedPaths and skippedTrackedPaths, or the retry with itemsOnly: true after a failed item commit."`
 	Pushed                bool     `json:"pushed" jsonschema_description:"true when the push worked. false when push was not requested, was skipped, or failed."`
-	Warnings              []string `json:"warnings,omitempty" jsonschema_description:"Push skipped or failed. The commit stays. Absent when there is no warning."`
+	Warnings              []string `json:"warnings,omitempty" jsonschema_description:"Item files that cannot be read and were not committed, an ignored item directory, an itemsMessage that was not used, a failed item commit, or a push that was skipped or failed. Each commit that was made stays. Absent when there is no warning."`
 }
 
 // scopedStagePaths returns the explicit path list commit_apply stages: tracked
@@ -502,7 +512,8 @@ type CommitApplyOut struct {
 //
 // The second return value holds the tracked paths that the paths.DataDir filter
 // dropped, so the caller can report what it left uncommitted instead of
-// silently swallowing it. Both slices are non-nil.
+// silently swallowing it. Item files are in neither list: the item commit
+// handles them. Both slices are non-nil.
 //
 // -z keeps names with spaces, quotes, or non-ASCII bytes intact. Without it git
 // wraps them in quotes, and the later git add would not match the file.
@@ -514,7 +525,7 @@ func scopedStagePaths(gitRoot string) (scoped, skippedTracked []string, err erro
 	scoped = []string{}
 	skippedTracked = []string{}
 	for _, p := range strings.Split(out, "\x00") {
-		if p == "" {
+		if p == "" || isItemPath(p) {
 			continue
 		}
 		if p == paths.DataDir || strings.HasPrefix(p, paths.DataDir+"/") {
@@ -542,10 +553,14 @@ func listPaths(list []string) string {
 	return fmt.Sprintf("%s, and %d more", strings.Join(list[:maxListedPaths], ", "), len(list)-maxListedPaths)
 }
 
-// commitApplySummary builds the plain-language Summary for CommitApplyOut. It
+// commitApplySummary builds the part of Summary for the code commit and the
+// paths that were left out. An empty sha means that no code commit was made. It
 // describes the outcome only; the follow-up step lives in Next.
 func commitApplySummary(sha string, fileCount int, skippedUntracked, skippedTracked []string) string {
-	summary := fmt.Sprintf("Committed %s with %d file(s).", shortSHA(sha), fileCount)
+	summary := "No code commit was made."
+	if sha != "" {
+		summary = fmt.Sprintf("Committed %s with %d file(s).", shortSHA(sha), fileCount)
+	}
 	if len(skippedUntracked) == 0 {
 		summary += " No untracked paths were left out."
 	} else {
@@ -582,7 +597,163 @@ func commitApplyNext(skippedUntracked, skippedTracked []string) string {
 	return strings.Join(parts, " ")
 }
 
+// itemsResult is what the item part of commit_apply did.
+type itemsResult struct {
+	count    int      // changed item files
+	sha      string   // "" when there is no item commit
+	failed   bool     // the item commit was due and did not work
+	warnings []string // warnings about item files, the failed commit included
+}
+
+// itemsSummary builds the part of Summary for the item commit, "" when no item
+// file changed.
+func itemsSummary(r itemsResult) string {
+	switch {
+	case r.sha != "":
+		return fmt.Sprintf(" Committed %d item file(s) in a separate commit %s.", r.count, shortSHA(r.sha))
+	case r.failed:
+		return fmt.Sprintf(" %d item file(s) were NOT committed.", r.count)
+	}
+	return ""
+}
+
+// itemsFailedNext is the follow-up step after a failed item commit.
+const itemsFailedNext = "The item files are NOT committed, and warnings names the cause. Correct the cause, then call commit_apply with itemsOnly: true."
+
+// commitApplyNextAll builds the Next line from the results of both commits.
+// With a code commit and nothing to say about item files, it is the text of
+// commitApplyNext.
+func commitApplyNextAll(itemsOnly bool, sha string, r itemsResult, skippedUntracked, skippedTracked []string) string {
+	if itemsOnly {
+		switch {
+		case r.failed:
+			return itemsFailedNext
+		case r.sha == "":
+			return "No item file changed. Continue."
+		}
+		return "Item commit created. Report the itemsSha above as the committed change. Code changes stay as they were."
+	}
+
+	parts := []string{}
+	leftOut := len(skippedUntracked)+len(skippedTracked) > 0
+	if sha == "" {
+		parts = append(parts, "No code commit was made and message was not used: no code change was staged or tracked.")
+	}
+	switch {
+	case leftOut:
+		parts = append(parts, commitApplyNext(skippedUntracked, skippedTracked))
+	case sha != "" && len(r.warnings) == 0:
+		parts = append(parts, commitApplyNext(nil, nil))
+	case sha != "":
+		parts = append(parts, "Commit created. Report the sha above as the committed change.")
+	}
+	switch {
+	case r.failed:
+		parts = append(parts, itemsFailedNext)
+	case r.sha != "":
+		parts = append(parts, "Item commit created. Report the itemsSha above too.")
+	}
+	if !r.failed && len(r.warnings) > 0 {
+		parts = append(parts, "Read warnings: they are about the item files.")
+	}
+	return strings.Join(parts, " ")
+}
+
+// commitCode stages scopedPaths and commits them together with whatever is
+// already staged. skipped and skippedTracked go into the error text only. With
+// nothing to commit it returns an empty sha and no error when itemsDue is true,
+// because the item commit still follows.
+func commitCode(gitRoot, message string, scopedPaths, skipped, skippedTracked []string, itemsDue bool) (sha string, fileCount int, err error) {
+	// Stage the explicit path list, never the whole tree. --literal-pathspecs
+	// stops a file name with glob characters or a leading ':' from being read as
+	// a pattern that matches more than that one file. An empty list skips the
+	// call: git add with no pathspec stages nothing. Paths outside scopedPaths
+	// stay untracked and are reported in SkippedUntrackedPaths.
+	if len(scopedPaths) > 0 {
+		args := append([]string{"--literal-pathspecs", "add", "--"}, scopedPaths...)
+		if _, err := execx.Run("git", args, execx.Options{Dir: gitRoot}); err != nil {
+			return "", 0, &mcpserver.InfraError{
+				Msg:        fmt.Sprintf("git add: %s", err.Error()),
+				Suggestion: "Inspect the working tree with git status: an unresolved merge conflict, a lock file, or a permission problem blocks staging. Resolve it, then retry commit_apply.",
+				Cause:      err,
+			}
+		}
+	}
+
+	// Check something is staged.
+	stagedNames, err := execx.Run("git", []string{"diff", "--cached", "--name-only"}, execx.Options{Dir: gitRoot})
+	if err != nil {
+		return "", 0, &mcpserver.InfraError{
+			Msg:        fmt.Sprintf("git diff --cached: %s", err.Error()),
+			Suggestion: "Inspect the repository with git status — the index may be locked or corrupt. Resolve it, then retry commit_apply.",
+			Cause:      err,
+		}
+	}
+	if strings.TrimSpace(stagedNames) == "" {
+		if itemsDue {
+			return "", 0, nil
+		}
+		return "", 0, &mcpserver.DataError{
+			Msg: fmt.Sprintf("nothing to commit: pathspec %s produced no staged changes and nothing was staged before; untracked paths left out: %s; tracked paths under %s/ left out: %s",
+				listPaths(scopedPaths), listPaths(skipped), paths.DataDir, listPaths(skippedTracked)),
+			Suggestion: "commit_apply stages only tracked files that have changes, plus files already staged. It never stages untracked files or anything under .sdlc-v2/, except the item files in .sdlc-v2/items/. If the change you want is in the untracked or the tracked paths named above, run git add on them and call commit_apply again. Otherwise modify or add files first, then call commit_prepare again to build a fresh payload before retrying commit_apply.",
+		}
+	}
+
+	// Commit.
+	_, err = execx.Run("git", []string{"commit", "-m", message}, execx.Options{Dir: gitRoot})
+	if err != nil {
+		return "", 0, &mcpserver.InfraError{
+			Msg:        fmt.Sprintf("git commit: %s", err.Error()),
+			Suggestion: "Read the git output above: a failing commit hook or a missing user.name/user.email is the usual cause. Fix it, then retry commit_apply with the same message.",
+			Cause:      err,
+		}
+	}
+
+	// Read SHA.
+	sha, err = execx.Run("git", []string{"rev-parse", "HEAD"}, execx.Options{Dir: gitRoot})
+	if err != nil {
+		return "", 0, &mcpserver.InfraError{
+			Msg:        fmt.Sprintf("git rev-parse HEAD: %s", err.Error()),
+			Suggestion: "The commit may already have landed — run git log -1 to check before retrying commit_apply, so the same change is not committed twice.",
+			Cause:      err,
+		}
+	}
+
+	return strings.TrimSpace(sha), len(nonEmptyLines(stagedNames)), nil
+}
+
+// checkCommitApplyInput checks the inputs that need no git call.
+func checkCommitApplyInput(in CommitApplyIn) error {
+	hasMessage := strings.TrimSpace(in.Message) != ""
+	if in.ItemsOnly && hasMessage {
+		return &mcpserver.DomainError{
+			Msg:        "message and itemsOnly: true cannot be used together",
+			Suggestion: "Send message for a code commit, or itemsOnly: true for item files only.",
+		}
+	}
+	// An itemsMessage with blanks only counts as absent, whatever its length.
+	if n := utf8.RuneCountInString(in.ItemsMessage); n > itemsMessageMax && strings.TrimSpace(in.ItemsMessage) != "" {
+		return &mcpserver.DomainError{
+			Msg:        "itemsMessage is too long",
+			Suggestion: fmt.Sprintf("itemsMessage has %d characters, the limit is %d. Shorten it, then call commit_apply again.", n, itemsMessageMax),
+		}
+	}
+	if !in.ItemsOnly && !hasMessage {
+		return &mcpserver.DataError{
+			Msg:        "commit message must not be empty",
+			Suggestion: "Draft the commit message from the commit_prepare payload (or its manifest file) and call commit_apply again with a non-empty message, or send itemsOnly: true to commit the item files only.",
+		}
+	}
+	return nil
+}
+
 // commitApply is the core logic, separated for testability.
+//
+// It makes at most two commits: the code first, then the item files of
+// paths.ItemsDir (commit_items.go). Item files that were staged before the call
+// leave the index before the code commit. They go back into it when the code
+// commit fails. A failed item commit is a warning, because the code commit stays.
 //
 // Staging is scoped, never tree-wide: it stages the explicit path list from
 // scopedStagePaths and commits together with whatever is already staged.
@@ -590,11 +761,8 @@ func commitApplyNext(skippedUntracked, skippedTracked []string) string {
 // tracked changes under paths.DataDir are left alone and returned in
 // SkippedTrackedPaths. Next names the follow-up step for both.
 func commitApply(cfgRoot, gitRoot string, in CommitApplyIn) (CommitApplyOut, error) {
-	if strings.TrimSpace(in.Message) == "" {
-		return CommitApplyOut{}, &mcpserver.DataError{
-			Msg:        "commit message must not be empty",
-			Suggestion: "Draft the commit message from the commit_prepare payload (or its manifest file) and call commit_apply again with a non-empty message.",
-		}
+	if err := checkCommitApplyInput(in); err != nil {
+		return CommitApplyOut{}, err
 	}
 
 	// Config check.
@@ -618,7 +786,7 @@ func commitApply(cfgRoot, gitRoot string, in CommitApplyIn) (CommitApplyOut, err
 			Cause:      err,
 		}
 	}
-	skipped, err := untrackedStatus(gitRoot)
+	skipped, err := untrackedStatus(gitRoot, ":/", paths.ItemsExcludePathspec)
 	if err != nil {
 		return CommitApplyOut{}, &mcpserver.InfraError{
 			Msg:        fmt.Sprintf("git status: %s", err.Error()),
@@ -627,73 +795,66 @@ func commitApply(cfgRoot, gitRoot string, in CommitApplyIn) (CommitApplyOut, err
 		}
 	}
 
-	// Stage the explicit path list, never the whole tree. --literal-pathspecs
-	// stops a file name with glob characters or a leading ':' from being read as
-	// a pattern that matches more than that one file. An empty list skips the
-	// call: git add with no pathspec stages nothing. Paths outside scopedPaths
-	// stay untracked and are reported in SkippedUntrackedPaths.
-	if len(scopedPaths) > 0 {
-		args := append([]string{"--literal-pathspecs", "add", "--"}, scopedPaths...)
-		if _, err := execx.Run("git", args, execx.Options{Dir: gitRoot}); err != nil {
-			return CommitApplyOut{}, &mcpserver.InfraError{
-				Msg:        fmt.Sprintf("git add: %s", err.Error()),
-				Suggestion: "Inspect the working tree with git status: an unresolved merge conflict, a lock file, or a permission problem blocks staging. Resolve it, then retry commit_apply.",
-				Cause:      err,
+	restore, err := unstageItems(gitRoot)
+	if err != nil {
+		return CommitApplyOut{}, itemQueryError(err)
+	}
+	// The list comes after the reset, so it names only what git can commit now.
+	changed, itemWarnings, err := itemChanges(gitRoot)
+	if err != nil {
+		return CommitApplyOut{}, restoreItems(gitRoot, restore, itemQueryError(err))
+	}
+
+	var sha string
+	var fileCount int
+	if !in.ItemsOnly {
+		sha, fileCount, err = commitCode(gitRoot, in.Message, scopedPaths, skipped, skippedTracked, len(changed) > 0)
+		if err != nil {
+			// With nothing to commit, a skipped item file is the likely cause.
+			var dataErr *mcpserver.DataError
+			if errors.As(err, &dataErr) && len(itemWarnings) > 0 {
+				dataErr.Msg += "; item files: " + strings.Join(itemWarnings, " ")
 			}
+			return CommitApplyOut{}, restoreItems(gitRoot, restore, err)
 		}
 	}
 
-	// Check something is staged.
-	stagedNames, err := execx.Run("git", []string{"diff", "--cached", "--name-only"}, execx.Options{Dir: gitRoot})
-	if err != nil {
-		return CommitApplyOut{}, &mcpserver.InfraError{
-			Msg:        fmt.Sprintf("git diff --cached: %s", err.Error()),
-			Suggestion: "Inspect the repository with git status — the index may be locked or corrupt. Resolve it, then retry commit_apply.",
-			Cause:      err,
-		}
+	result := itemsResult{count: len(changed), warnings: itemWarnings}
+	itemPaths := []string{}
+	itemsMessage := in.ItemsMessage
+	if strings.TrimSpace(itemsMessage) == "" {
+		itemsMessage = defaultItemsMessage
 	}
-	if strings.TrimSpace(stagedNames) == "" {
-		return CommitApplyOut{}, &mcpserver.DataError{
-			Msg: fmt.Sprintf("nothing to commit: pathspec %s produced no staged changes and nothing was staged before; untracked paths left out: %s; tracked paths under %s/ left out: %s",
-				listPaths(scopedPaths), listPaths(skipped), paths.DataDir, listPaths(skippedTracked)),
-			Suggestion: "commit_apply stages only tracked files that have changes, plus files already staged. It never stages untracked files or anything under .sdlc-v2/. If the change you want is in the untracked or the tracked paths named above, run git add on them and call commit_apply again. Otherwise modify or add files first, then call commit_prepare again to build a fresh payload before retrying commit_apply.",
-		}
-	}
-
-	// Commit.
-	_, err = execx.Run("git", []string{"commit", "-m", in.Message}, execx.Options{Dir: gitRoot})
-	if err != nil {
-		return CommitApplyOut{}, &mcpserver.InfraError{
-			Msg:        fmt.Sprintf("git commit: %s", err.Error()),
-			Suggestion: "Read the git output above: a failing commit hook or a missing user.name/user.email is the usual cause. Fix it, then retry commit_apply with the same message.",
-			Cause:      err,
+	if len(changed) > 0 {
+		itemsSHA, err := commitItems(gitRoot, itemsMessage, changed)
+		if err != nil {
+			result.failed = true
+			result.warnings = append(result.warnings, itemsCommitFailedWarning(err, sha != ""))
+		} else {
+			result.sha = itemsSHA
+			itemPaths = changed
 		}
 	}
 
-	// Read SHA.
-	sha, err := execx.Run("git", []string{"rev-parse", "HEAD"}, execx.Options{Dir: gitRoot})
-	if err != nil {
-		return CommitApplyOut{}, &mcpserver.InfraError{
-			Msg:        fmt.Sprintf("git rev-parse HEAD: %s", err.Error()),
-			Suggestion: "The commit may already have landed — run git log -1 to check before retrying commit_apply, so the same change is not committed twice.",
-			Cause:      err,
-		}
-	}
-
-	sha = strings.TrimSpace(sha)
 	out := CommitApplyOut{
 		SHA:                   sha,
-		Summary:               commitApplySummary(sha, len(nonEmptyLines(stagedNames)), skipped, skippedTracked),
+		ItemsSHA:              result.sha,
+		ItemPaths:             itemPaths,
+		Summary:               commitApplySummary(sha, fileCount, skipped, skippedTracked) + itemsSummary(result),
 		SkippedUntrackedPaths: skipped,
 		SkippedTrackedPaths:   skippedTracked,
-		Next:                  commitApplyNext(skipped, skippedTracked),
+		Next:                  commitApplyNextAll(in.ItemsOnly, sha, result, skipped, skippedTracked),
+		Warnings:              result.warnings,
 	}
-	// The push runs after the SHA read, so the SHA is set when the push fails.
-	if in.Push {
+	if len(changed) == 0 && strings.TrimSpace(in.ItemsMessage) != "" {
+		out.Warnings = append(out.Warnings, "itemsMessage was not used: no item file changed.")
+	}
+	// One push after both commits. Each SHA is set when the push fails.
+	if in.Push && (sha != "" || result.sha != "") {
 		pushed, warning := pushBestEffort(gitRoot)
 		out.Pushed = pushed
 		if warning != "" {
-			out.Warnings = []string{warning}
+			out.Warnings = append(out.Warnings, warning)
 		}
 	}
 	return out, nil
@@ -735,7 +896,12 @@ func RegisterCommitTools(s *mcpserver.Server) {
 	)
 
 	mcpserver.Register(s, "commit_apply",
-		"Create a git commit with the given message from the tracked changes in the working tree plus anything already staged, and return the commit SHA. Files are staged by an explicit path list, never by sweeping the whole tree: untracked files are not staged or deleted and are named in skippedUntrackedPaths, and tracked changes under .sdlc-v2/ are not staged either and are named in skippedTrackedPaths. git add any file from either list that belongs in the commit before calling. Optional: push. push true pushes the branch to origin after the commit, best effort: it skips the default branch and a repository with no origin remote. A push failure never fails the call: the commit SHA stays set, pushed is false, and warnings names the cause (auth, network, rejected, no remote, other). push omitted or false: no push, the behavior of today. Not terminal: read next, which states whether the commit holds everything or a git add plus a second commit_apply call is still needed.",
+		"Create a git commit with the given message from the tracked changes in the working tree plus anything already staged, and return the commit SHA. Files are staged by an explicit path list, never by sweeping the whole tree: untracked files are not staged or deleted and are named in skippedUntrackedPaths, and tracked changes under .sdlc-v2/ are not staged either and are named in skippedTrackedPaths. git add any file from either list that belongs in the commit before calling.\n"+
+			"Makes at most two commits. The first holds the code changes, as today. The second holds the item files under .sdlc-v2/items/ (new, changed, deleted), staged by exact path.\n"+
+			"Requires: message, or itemsOnly: true. Optional: itemsMessage (default \"chore(sdlc): update items\"), itemsOnly, push, skipConfigCheck, sessionID.\n"+
+			"Errors: DomainError for message together with itemsOnly or an itemsMessage over 2000 characters; DataError for an empty message or nothing to commit; InfraError when git fails before or in the code commit.\n"+
+			"Returns sha, itemsSha and itemPaths; each is (none) when that commit was not made. When the item commit fails, the code commit stays, warnings names the cause and the call returns ok. Files in the item directory that deferred_list cannot read are not committed and are named in warnings.\n"+
+			"push true pushes the branch to origin one time after the commits, best effort: it skips the default branch and a repository with no origin remote. A push failure never fails the call: the commit SHA stays set, pushed is false, and warnings names the cause (auth, network, rejected, no remote, other). push omitted or false: no push, the behavior of today. Not terminal: read next, which states whether the commit holds everything or a git add plus a second commit_apply call is still needed.",
 		mcpserver.Annotations{
 			Title:       "Create a git commit",
 			ReadOnly:    false,

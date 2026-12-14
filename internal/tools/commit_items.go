@@ -1,0 +1,304 @@
+// This file holds the item commit of commit_apply: the item files under
+// .sdlc-v2/items/ go into a commit of their own, after the code commit. Each
+// git call names exact paths, so no other change of the user is in that commit.
+
+package tools
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/rnagrodzki/sdlc-plugin/internal/execx"
+	"github.com/rnagrodzki/sdlc-plugin/internal/gitx"
+	"github.com/rnagrodzki/sdlc-plugin/internal/items"
+	"github.com/rnagrodzki/sdlc-plugin/internal/mcpserver"
+)
+
+const (
+	defaultItemsMessage = "chore(sdlc): update items"
+	itemsMessageMax     = 2000 // characters
+)
+
+// gitQueryMaxBytes is the output limit of each git query on item files. 0 is the limit of
+// execx.Run, 50 MiB. Seam for tests: a test sets it to 1 and calls no t.Parallel.
+var gitQueryMaxBytes int64
+
+// itemsIgnoredFunc is the ignore check of itemChanges. Seam for tests: a test
+// that replaces it calls no t.Parallel.
+var itemsIgnoredFunc = gitx.ItemsIgnored
+
+// statusEntry is one record of git status --porcelain -z. Index and Worktree
+// are the two status characters. Path is the raw file name.
+type statusEntry struct {
+	Index, Worktree byte
+	Path            string
+}
+
+// staged reports whether the index holds a change of the path. An unmerged path
+// is not staged: a reset of it would drop the conflict.
+func (e statusEntry) staged() bool {
+	return e.Index != ' ' && e.Index != '?' && !e.unmerged()
+}
+
+// unmerged reports whether the path has an open merge conflict.
+func (e statusEntry) unmerged() bool {
+	if e.Index == 'U' || e.Worktree == 'U' {
+		return true
+	}
+	return e.Index == e.Worktree && (e.Index == 'A' || e.Index == 'D')
+}
+
+// parseStatusZ reads the output of git status --porcelain -z. The caller keeps
+// the leading space of the output (execx.Options.KeepLeadingSpace), because a
+// space is a status character. A rename or copy record is followed by one
+// record with the old path, which is skipped.
+func parseStatusZ(out string) []statusEntry {
+	var entries []statusEntry
+	records := strings.Split(out, "\x00")
+	for i := 0; i < len(records); i++ {
+		rec := records[i]
+		if len(rec) < 4 {
+			continue
+		}
+		entries = append(entries, statusEntry{Index: rec[0], Worktree: rec[1], Path: rec[3:]})
+		if strings.ContainsAny(rec[:2], "RC") {
+			i++
+		}
+	}
+	return entries
+}
+
+// isItemPath reports whether the path p, from the root of the worktree, is the
+// item directory or is in it.
+func isItemPath(p string) bool {
+	return p == itemsRelDir || strings.HasPrefix(p, itemsRelDir+"/")
+}
+
+// itemStatus returns the git status of each path in the item directory.
+func itemStatus(gitRoot string) ([]statusEntry, error) {
+	out, err := execx.Run("git", []string{
+		"--literal-pathspecs", "status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--", itemsRelDir,
+	}, execx.Options{Dir: gitRoot, MaxBytes: gitQueryMaxBytes, KeepLeadingSpace: true})
+	if err != nil {
+		return nil, fmt.Errorf("git status: %w", err)
+	}
+	return parseStatusZ(out), nil
+}
+
+// itemChanges lists new, changed and deleted item files of the worktree.
+// warnings names each file that items.CheckFile refuses. When item files exist and
+// gitx.ItemsIgnored is true, warnings also holds the setup advice.
+//
+// A file with an open merge conflict is not in changed and has a warning too. A
+// failed ignore check is a warning, not an error.
+func itemChanges(gitRoot string) (changed, warnings []string, err error) {
+	entries, err := itemStatus(gitRoot)
+	if err != nil {
+		return nil, nil, err
+	}
+	seen := map[string]bool{}   // path in changed
+	warned := map[string]bool{} // name in warnings
+	for _, e := range entries {
+		// items.List sees the entries of the directory only. The first part of
+		// the path gives the same name, and so the same warning, for a file in
+		// a subdirectory.
+		name, _, _ := strings.Cut(strings.TrimPrefix(e.Path, itemsRelDir+"/"), "/")
+		if warned[name] || seen[e.Path] {
+			continue
+		}
+		if e.unmerged() {
+			warned[name] = true
+			warnings = append(warnings, items.MaskLine("items: "+name+": the file has an open merge conflict"))
+			continue
+		}
+
+		// The delete of any file is fine to commit, also of one that the check refuses.
+		_, statErr := os.Lstat(filepath.Join(gitRoot, filepath.FromSlash(e.Path)))
+		gone := errors.Is(statErr, fs.ErrNotExist)
+		if !gone {
+			_, checkErr := items.CheckFile(gitRoot, name)
+			gone = errors.Is(checkErr, fs.ErrNotExist)
+			if checkErr != nil && !gone {
+				warned[name] = true
+				warnings = append(warnings, items.MaskLine(checkErr.Error()))
+				continue
+			}
+		}
+		if gone && (e.Index == '?' || e.Index == 'A') {
+			continue // the last commit does not hold the file, so there is no delete to commit
+		}
+		seen[e.Path] = true
+		changed = append(changed, e.Path)
+	}
+
+	if w := itemsIgnoredWarning(gitRoot); w != "" {
+		warnings = append(warnings, w)
+	}
+	return changed, warnings, nil
+}
+
+// itemsIgnoredWarning returns the setup advice when the worktree has item files
+// and git ignores the item directory. It also returns a warning when the ignore
+// check fails, and "" in each other case.
+func itemsIgnoredWarning(gitRoot string) string {
+	if !hasItemFiles(gitRoot) {
+		return ""
+	}
+	ignored, err := itemsIgnoredFunc(gitRoot)
+	switch {
+	case err != nil:
+		return fmt.Sprintf("The ignore check of %s failed: %s. Run git status, then correct the cause.",
+			itemsRelDir, items.MaskLine(err.Error()))
+	case ignored:
+		return fmt.Sprintf("Git ignores %s, so new item files are not committed. Run /sdlc:setup and commit .sdlc-v2/.gitignore.", itemsRelDir)
+	}
+	return ""
+}
+
+// hasItemFiles reports whether the item directory holds an entry with the name
+// of an item file. git status cannot answer this: it does not list ignored files.
+func hasItemFiles(gitRoot string) bool {
+	entries, err := os.ReadDir(items.Dir(gitRoot))
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if id, ok := strings.CutSuffix(e.Name(), ".md"); ok && items.ValidID(id) {
+			return true
+		}
+	}
+	return false
+}
+
+// gitWithPaths runs a git command on exactly the paths of list. It sends the
+// list through stdin, so no path is read as a pattern and no list is too long.
+// The error text names the subcommand and the git output, and leaves out the
+// arguments: a long commit message would hide the cause.
+func gitWithPaths(gitRoot string, list []string, args ...string) error {
+	full := append([]string{"--literal-pathspecs"}, args...)
+	full = append(full, "--pathspec-from-file=-", "--pathspec-file-nul")
+	stdout, stderrText, code, err := execx.RunAllowExit("git", full, execx.Options{
+		Dir:   gitRoot,
+		Stdin: strings.NewReader(strings.Join(list, "\x00")),
+	})
+	if err != nil {
+		return fmt.Errorf("git %s: %w", args[0], err)
+	}
+	if code != 0 {
+		cause := stderrText
+		if cause == "" {
+			cause = stdout
+		}
+		return fmt.Errorf("git %s: exit %d: %s", args[0], code, cause)
+	}
+	return nil
+}
+
+// stagePaths stages exactly the given paths, deleted files included. It sends
+// the list through stdin, so no path is read as a pattern and no list is too long:
+// git --literal-pathspecs add --pathspec-from-file=- --pathspec-file-nul
+//
+// An empty list runs no git command.
+func stagePaths(gitRoot string, changed []string) error {
+	if len(changed) == 0 {
+		return nil
+	}
+	return gitWithPaths(gitRoot, changed, "add")
+}
+
+// unstageItems takes each staged path of the item directory out of the index, so
+// the code commit does not hold it. Files that items.CheckFile refuses are
+// included. The files on disk do not change.
+//
+// restore lists the paths that stagePaths can stage again. A file that was
+// staged as new and then deleted is not in it: git no longer knows the path.
+func unstageItems(gitRoot string) (restore []string, err error) {
+	entries, err := itemStatus(gitRoot)
+	if err != nil {
+		return nil, err
+	}
+	var staged []string
+	for _, e := range entries {
+		if !e.staged() {
+			continue
+		}
+		staged = append(staged, e.Path)
+		if e.Index != 'A' || e.Worktree != 'D' {
+			restore = append(restore, e.Path)
+		}
+	}
+	if len(staged) == 0 {
+		return nil, nil
+	}
+	if err := gitWithPaths(gitRoot, staged, "reset", "-q"); err != nil {
+		return nil, err
+	}
+	return restore, nil
+}
+
+// commitItems commits exactly the given paths and returns the commit id.
+// It stages them first, because git commits a new file only when the index
+// knows it. Code files that are staged stay staged.
+func commitItems(gitRoot, message string, changed []string) (sha string, err error) {
+	if err := stagePaths(gitRoot, changed); err != nil {
+		return "", err
+	}
+	if err := gitWithPaths(gitRoot, changed, "commit", "-m", message); err != nil {
+		return "", err
+	}
+	sha, err = execx.Run("git", []string{"rev-parse", "HEAD"}, execx.Options{Dir: gitRoot})
+	if err != nil {
+		return "", fmt.Errorf("git rev-parse HEAD: %w", err)
+	}
+	return strings.TrimSpace(sha), nil
+}
+
+// itemQueryError is the error of commit_apply when git cannot list or unstage
+// the item files. Nothing is committed at that point.
+func itemQueryError(err error) error {
+	return &mcpserver.InfraError{
+		Msg:        fmt.Sprintf("item files in %s: %s", itemsRelDir, items.MaskLine(err.Error())),
+		Suggestion: "Run git status, correct the named cause, then call commit_apply again.",
+		Cause:      err,
+	}
+}
+
+// restoreItems stages the item paths of unstageItems again after a failed code
+// commit and returns applyErr. When the stage fails too, the error also names
+// the paths that are not staged now, and the way to stage them.
+func restoreItems(gitRoot string, restore []string, applyErr error) error {
+	err := stagePaths(gitRoot, restore)
+	if err == nil {
+		return applyErr
+	}
+	list := listPaths(restore)
+	note := fmt.Sprintf(". These item files were staged before the call and are not staged now: %s. Cause: %s",
+		list, items.MaskLine(err.Error()))
+	recovery := fmt.Sprintf(" Run git add on these item files: %s.", list)
+
+	var dataErr *mcpserver.DataError
+	var infraErr *mcpserver.InfraError
+	switch {
+	case errors.As(applyErr, &dataErr):
+		dataErr.Msg += note
+		dataErr.Suggestion += recovery
+	case errors.As(applyErr, &infraErr):
+		infraErr.Msg += note
+		infraErr.Suggestion += recovery
+	}
+	return applyErr
+}
+
+// itemsCommitFailedWarning is the warning after a failed item commit.
+func itemsCommitFailedWarning(err error, codeCommitted bool) string {
+	stays := ""
+	if codeCommitted {
+		stays = "The code commit stays. "
+	}
+	return fmt.Sprintf("The item commit failed: %s. %sCorrect the cause, then call commit_apply with itemsOnly: true.",
+		items.MaskLine(err.Error()), stays)
+}

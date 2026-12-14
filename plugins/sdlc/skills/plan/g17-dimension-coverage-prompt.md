@@ -32,7 +32,7 @@ Task tool (general-purpose):
     - Dimensions directory: {DIMENSIONS_DIR} (`.sdlc-v2/review-dimensions/`)
     - Copilot instructions directory: {COPILOT_DIR} (`.github/instructions/`)
     - GitHub hosting detected: {GITHUB_HOSTING_DETECTED} (boolean from P14 — do NOT re-derive)
-    - Learnings log path: {LEARNINGS_LOG_PATH} (`.sdlc-v2/learnings/log.md`)
+    - Failure log: read it with the `learnings_log` tool (Step I). Do not read a file for it.
     - PR commit window: {PR_COMMIT_WINDOW} (e.g., "last 14 days" — best-effort)
 
     Skip `## OpenSpec Appendix` content when evaluating any gate.
@@ -118,9 +118,11 @@ Task tool (general-purpose):
 
     ### Step I — Defer check against harden learnings
 
-    Read the last 100 lines of `{LEARNINGS_LOG_PATH}` (if it exists; skip if absent).
-    Parse `## YYYY-MM-DD — harden:` headers within `{PR_COMMIT_WINDOW}`.
-    For each such header, look for a `Dimensions:` line on the immediately following lines.
+    Call `learnings_log({action:"read", limit:50})`. It returns the entries newest first.
+    When the tool is not available, continue with no past failures and say so in the result.
+    Skip this step when the call fails or returns no entries.
+    Select the entries whose `key` is a `## YYYY-MM-DD — harden:` header with a date within `{PR_COMMIT_WINDOW}`.
+    For each such entry, look for a `Dimensions:` line in its `body`.
     Extract the comma-separated dimension names from that line.
 
     Drop any surviving proposal whose `dimension` name appears in a recent
@@ -202,9 +204,9 @@ After the subagent returns, in main context:
 
 1. Parse the `WAVE_SUMMARY`-style JSON from the subagent's response (or the `findings` JSON block directly).
 2. Store the parsed result as `g17Findings` in memory.
-3. **On dispatch failure, timeout, or malformed JSON:** treat `g17Findings` as `{ findings: [], rendering: "", suppressed_count: 0 }`. Log the failure to `.sdlc-v2/learnings/log.md`:
+3. **On dispatch failure, timeout, or malformed JSON:** treat `g17Findings` as `{ findings: [], rendering: "", suppressed_count: 0 }`. Record the failure with:
    ```
-   ## YYYY-MM-DD — plan: G17 dispatch failed — <error summary>
+   learnings_log({action:"append", entry:"## YYYY-MM-DD — plan: G17 dispatch failed — <error summary>"})
    ```
    Continue to Step 4. Never block plan finalization on a G17 fault (R31).
 4. Ensure G17 has returned and `g17Findings` is populated **before** writing the `critiqueRan` marker.
@@ -217,5 +219,4 @@ After the subagent returns, in main context:
 | `{DIMENSIONS_DIR}` | `.sdlc-v2/review-dimensions/` | Relative to project root |
 | `{COPILOT_DIR}` | `.github/instructions/` | Relative to project root |
 | `{GITHUB_HOSTING_DETECTED}` | `githubHosting.detected` from P14 | Boolean — never re-derive |
-| `{LEARNINGS_LOG_PATH}` | `.sdlc-v2/learnings/log.md` | May not exist; handle gracefully |
 | `{PR_COMMIT_WINDOW}` | Best-effort — "last 14 days" if unknown | String for context only |
