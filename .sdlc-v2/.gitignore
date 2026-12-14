@@ -4,4 +4,6 @@
 !config.toml
 !review-dimensions/
 !review-dimensions/**
+!items/
+!items/**
 # <<< sdlc-v2 managed

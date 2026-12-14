@@ -644,6 +644,7 @@ var CommittableStateDirEntries = []CommittableStateEntry{
 	{Name: paths.GitignoreFile},
 	{Name: paths.ConfigFile},
 	{Name: paths.ReviewDimensionsSubdir, IsDir: true},
+	{Name: paths.ItemsSubdir, IsDir: true},
 }
 
 // sdlcGitignorePatterns are the deny-all + allowlist patterns inside
