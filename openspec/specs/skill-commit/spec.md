@@ -40,7 +40,7 @@ The skill SHALL stop before any tool call when plan mode is active.
 - **AND** it calls no MCP tool and dispatches no subagent
 
 ### Requirement: Main flow order
-The skill SHALL call `commit_prepare` first, then dispatch `sdlc:commit-orchestrator`, then get approval, then pass the subject-pattern gate and the link gate, and only then call `commit_apply`.
+The skill SHALL call `commit_prepare` first, then dispatch `sdlc:commit-orchestrator` when a code change exists, then draft the item commit message when an item file changed, then get approval, then pass the subject-pattern gate and the link gate, and only then call `commit_apply`.
 
 Main flow of one `/commit` run that ends in a commit:
 
@@ -59,14 +59,15 @@ sequenceDiagram
     Skill->>O: MANIFEST_FILE, PROJECT_ROOT, optional TYPE_HINT and SCOPE_HINT
     O->>FS: read manifest
     O-->>Skill: commit message string
+    Skill->>Skill: draft the item commit message when itemPaths is not empty
     Skill->>User: commit plan, then ask Commit as shown?
     User-->>Skill: yes
     Skill->>Skill: subject-pattern gate
     Skill->>FS: write message body to a scratch file
     Skill->>LV: file, offline false
     LV-->>Skill: results with no violation
-    Skill->>CA: message, skipConfigCheck false, sessionID empty
-    CA-->>Skill: sha, summary, skipped paths, next
+    Skill->>CA: message, itemsMessage, skipConfigCheck false, sessionID empty
+    CA-->>Skill: sha, itemsSha, itemPaths, summary, skipped paths, warnings, next
     Skill->>User: committed sha and summary
 ```
 
@@ -84,9 +85,13 @@ The skill SHALL call `commit_prepare({ skipConfigCheck: false, sessionID: "" })`
 | `warnings` is non-empty | Show the warnings, continue |
 
 #### Scenario: Nothing staged
-- **WHEN** `commit_prepare` returns `errors` with `no files staged for commit`
+- **WHEN** no code file and no item file changed, so `commit_prepare` returns `errors` with `no files staged for commit`
 - **THEN** the skill shows that error and stops
 - **AND** it does not dispatch `sdlc:commit-orchestrator`
+
+#### Scenario: Only item files changed
+- **WHEN** `errors` is empty and only item files changed
+- **THEN** the skill goes to the commit plan with the item commit only
 
 ### Requirement: Default-branch warning
 The skill SHALL warn the user before the approval prompt when `onDefaultBranch` is `true`, and SHALL NOT block the commit for that reason.
@@ -218,6 +223,11 @@ The skill SHALL show the full commit plan and SHALL NOT call `commit_apply` befo
 - **THEN** it shows the commit plan
 - **AND** it asks no approval question
 
+#### Scenario: Item files in the plan
+- **WHEN** `itemPaths` is not empty
+- **THEN** the plan has a block `Items` with the item files and the item commit message
+- **AND** the block `Left out (.sdlc-v2/)` names no item file
+
 ### Requirement: Subject-pattern gate
 The skill SHALL check, without running a command, that the subject matches `commitConfig.subjectPattern` when that key is set, and SHALL NOT commit a subject that does not match.
 
@@ -257,10 +267,19 @@ The skill SHALL call `commit_apply({ message: MESSAGE, skipConfigCheck: false, s
 - **THEN** the skill says `The commit hook rejected this commit. Fix the hook issue and re-run /commit.`
 - **AND** it stops
 
-### Requirement: Commit contents
-The skill SHALL commit every tracked change outside `.sdlc-v2/` together with what is already staged. It SHALL NOT stage untracked files, stash, or amend.
+#### Scenario: Item files changed
+- **WHEN** item files changed
+- **THEN** the call has `itemsMessage`, and `itemsOnly: true` when no code changed
 
-- At least one file must be staged before the run.
+#### Scenario: Item commit fails after the code commit
+- **WHEN** the code commit works and the item commit fails
+- **THEN** the skill prints the warning and its recovery
+- **AND** it does not report a failure of the code commit
+
+### Requirement: Commit contents
+The skill SHALL commit every tracked change outside `.sdlc-v2/` together with what is already staged. It SHALL commit new, changed and deleted item files under `.sdlc-v2/items/` in a second commit. It SHALL NOT stage any other untracked file, stash, or amend.
+
+- At least one file must be staged, or at least one item file must be changed, before the run.
 - Staging a subset does not narrow the commit: unstaged tracked edits outside `.sdlc-v2/` are committed too.
 
 #### Scenario: Partial staging
@@ -269,7 +288,7 @@ The skill SHALL commit every tracked change outside `.sdlc-v2/` together with wh
 - **AND** the plan lists `b.ts` under `Also staged by commit_apply`
 
 ### Requirement: Result reporting
-The skill SHALL treat a non-empty `sha` as success, show the first 7 characters of `sha` with the subject and the `summary` text verbatim, and SHALL NOT report any path in `skippedUntrackedPaths` or `skippedTrackedPaths` as committed.
+The skill SHALL treat a `sha` or `itemsSha` other than `(none)` as success, show its first 7 characters, subject and `summary` verbatim, and SHALL NOT report any path in `skippedUntrackedPaths` or `skippedTrackedPaths` as committed.
 
 - The skill does not recompute a file count or diff stat.
 - Blocks `Not committed (untracked)` and `Not committed (.sdlc-v2/)` are shown only when the matching list is not `(none)`.
@@ -282,13 +301,14 @@ The skill SHALL treat a non-empty `sha` as success, show the first 7 characters 
 - **AND** it follows the returned `**Next:**` instruction
 
 ### Requirement: Learning capture
-The skill SHALL call `learnings_log` with `action: "append"` after a commit when the detected commit style was non-conventional or unusual.
+When the detected commit style is non-conventional or unusual, the skill SHALL call `learnings_log` with `action: "append"` before it shows the commit plan, so the item commit of the same run holds the entry. After the commit, the skill SHALL only print a lesson and SHALL write no file.
 
 - Entry format: `## YYYY-MM-DD — commit: <brief summary>` followed by what was learned.
 
 #### Scenario: Ticket-prefix style
-- **WHEN** the commit succeeds and `recentCommits` use a non-conventional style such as `PROJ-123: ...`
-- **THEN** the skill calls `learnings_log` with `action: "append"` and an entry starting `## ` and containing `— commit:`
+- **WHEN** `recentCommits` use a non-conventional style such as `PROJ-123: ...`
+- **THEN** the skill calls `learnings_log` with `action: "append"` and an entry that starts with `## ` and contains `— commit:`
+- **AND** the commit plan lists the item file of the entry
 
 ### Requirement: Error reporting
 The skill SHALL invoke the `error-report` skill only for a `commit_apply` error that looks like a defect, not a user or config problem.
@@ -324,3 +344,28 @@ Without `--no-instructions`, the skill SHALL call `instructions_resolve` with ke
 #### Scenario: Interrupt
 - **WHEN** the list stops before its end
 - **THEN** the skill prints `Run the remaining instructions by hand. A new run of the skill runs the whole list again unless you pass --no-instructions.`
+
+### Requirement: Item commit message
+When `itemPaths` is not empty, the skill SHALL draft a separate message for the item commit and SHALL send it as `itemsMessage` in the same `commit_apply` call. With item changes only, it SHALL call `commit_apply` with `itemsOnly: true` and no `message`.
+
+- One approval covers both commits. `--scope` and `--type` change the code message only.
+- With item changes only, the skill does not dispatch `sdlc:commit-orchestrator`.
+
+#### Scenario: Code and one item
+- **WHEN** code files and one item file changed
+- **THEN** the plan shows both messages and the path of the item file before the question
+- **AND** one `commit_apply` call has `message` and `itemsMessage`
+
+#### Scenario: Items only
+- **WHEN** only item files changed and the user answers `yes`
+- **THEN** the skill calls `commit_apply` with `itemsOnly: true` and no `message`
+
+#### Scenario: Call for each kind of change
+- **WHEN** the user approves the commit plan
+- **THEN** the call has the fields of the row that matches the changes
+
+| Changes | Commit plan | Call |
+|---|---|---|
+| Code only | Code message | `message` |
+| Code and items | Code message and item message | `message` and `itemsMessage` |
+| Items only | Item message | `itemsOnly: true` and `itemsMessage` |

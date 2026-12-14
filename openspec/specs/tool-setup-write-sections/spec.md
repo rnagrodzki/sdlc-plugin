@@ -431,7 +431,7 @@ Before it writes any section, the tool SHALL convert each `flag-set` field answe
 #### Scenario: Unknown step name
 - **WHEN** the call writes `{"ship":{"steps":["hardn"]}}`
 - **THEN** the tool returns a `DomainError` with the message `ship.steps answer has an unknown step "hardn".`
-- **AND** the `Suggestion` is `Use only these names: execute, commit, review, verify-openspec, archive-openspec, harden, pr, verify-pipeline, await-remote-review, learnings-commit.`
+- **AND** the `Suggestion` is `Use only these names: execute, commit, review, verify-openspec, archive-openspec, harden, learnings-commit, pr, verify-pipeline, await-remote-review.`
 - **AND** no section of the call is written
 
 #### Scenario: Unknown key in a table answer

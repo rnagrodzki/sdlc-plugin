@@ -19,7 +19,7 @@ Actions, their fields, and what they touch:
 | `wave-done` | `wave` | `branch`, `decisions`, `status`, `timedOut`, `detail` | writes | `.sdlc-v2/timings.json` |
 | `wave-fail` | `wave` | `branch`, `timedOut`, `error`, `detail` | writes | — |
 | `wave-committed` | `wave` | `branch`, `sha` | writes | — |
-| `wave-commit` | `wave`, `message` | `branch`, `detail` | writes | `git add -A`, `git commit` |
+| `wave-commit` | `wave`, `message` | `branch`, `detail` | writes | `git add`, `git commit` |
 | `base-sync` | `wave` | `branch` | writes | `git fetch`, `git merge` |
 | `base-sync-resolve` | `wave` | `branch`, `abort` | writes | `git commit` or `git merge --abort` |
 | `task-done` | `wave`, `taskId` | `branch`, `taskName`, `complexity`, `risk`, `filesChanged`, `filesAdded`, `verifyToken`, `status`, `error` | writes | — |
@@ -42,7 +42,7 @@ Actions, their fields, and what they touch:
 | `ledger_cleanup` | `runId` | — | none | removes ledger dir |
 | `log-cli` | `cliCommand` | `cliExitCode`, `cliOutput`, `branch`, `wave` | none | CLI evidence log |
 | `drift-log` | `driftSeverity`, `driftSummary` | `driftDetail`, `wave`, `taskId`, `branch` | writes | — |
-| `issue-draft` | `issueDraftTitle`, `issueDraftBody` | `issueDraftLabels`, `taskId`, `branch` | writes | `.sdlc-v2/history/deferred.json` |
+| `issue-draft` | `issueDraftTitle`, `issueDraftBody` | `issueDraftLabels`, `taskId`, `branch` | writes | one item file in `.sdlc-v2/items/` |
 | `decide` | `decideType`, `decideId` | `decideDecision`, `decideReason`, `branch` | writes | — |
 | `report` | — | `branch`, `write`, `format`, `body` | reads | report file when `write` is true |
 
@@ -59,7 +59,7 @@ Actions, their fields, and what they touch:
 - **THEN** the call behaves as if that field were absent
 
 ### Requirement: File locations
-The tool SHALL anchor every `.sdlc-v2/` path at the main worktree root and SHALL run git commands in the active worktree.
+The tool SHALL anchor every `.sdlc-v2/` path at the main worktree root, and item files and git commands at the active worktree.
 
 | Path | Written by | Content |
 |---|---|---|
@@ -69,7 +69,7 @@ The tool SHALL anchor every `.sdlc-v2/` path at the main worktree root and SHALL
 | `.sdlc-v2/runs/<runId>/progress/<taskId>.server.json` | `wave-start`, `task-context`, `task-redispatch`, `resume-reset`, `wave-await` | server-owned dispatch state |
 | `.sdlc-v2/runs/ledger/<runId>/<workerId>.json` | `ledger_checkin`, `ledger_checkout` | worker ledger entry |
 | `.sdlc-v2/evidence/cli-executions.jsonl` | `log-cli` | CLI evidence lines |
-| `.sdlc-v2/history/deferred.json` | `issue-draft` | durable deferred items |
+| `.sdlc-v2/items/<id>.md` | `issue-draft` | one deferred item |
 | `.sdlc-v2/reports/<runId>-report.<json or md>` | `report` with `write` | end-of-run report |
 | `.sdlc-v2/timings.json` | `wave-done` | wave duration history |
 | `<OS temp dir>/wave-await-<12 hex>.json` | `wave-await` without `stateFile` | poll resume state |
@@ -561,7 +561,7 @@ The `wave-committed` action SHALL record `sha` as the `committedSha` of a `compl
 - **THEN** `committedSha` is recorded as `null` (no diff)
 
 ### Requirement: wave-commit action
-The `wave-commit` action SHALL stage and commit a `completed` wave's changes with `message` verbatim and record the new HEAD sha on the wave.
+The `wave-commit` action SHALL stage and commit a `completed` wave's changes with `message` verbatim, SHALL leave out item files under `.sdlc-v2/items/`, and SHALL record the new HEAD sha on the wave.
 
 wave-commit interaction with git and the state file.
 
@@ -573,7 +573,7 @@ sequenceDiagram
     participant FS
     Skill->>execute_state: "wave-commit (wave, message)"
     execute_state->>FS: read state, check wave is completed
-    execute_state->>git: "git add -A"
+    execute_state->>git: "git status, then git add of each changed path by name"
     execute_state->>git: "git diff --cached --name-only"
     alt nothing staged
         execute_state-->>Skill: "committed false, reason nothing to commit"
@@ -593,15 +593,13 @@ sequenceDiagram
 | `reason` | `nothing to commit` or `execute.commitWaves is false` |
 | `next` | `Call wave-start for wave <n+1>.` |
 
-- The commit switch is the state's `commitWaves` string when set, else config `execute.commitWaves`, else true.
-
 | Condition | Class | Message / Suggestion (short) |
 |---|---|---|
 | `message` empty or blank | DomainError | `message is required for wave-commit` |
 | wave not recorded | DomainError | `wave <n> not found in state` |
 | wave not `completed` | DomainError | `wave <n> status is "<s>", expected "completed"` |
 | recorded sha not an ancestor of HEAD | DomainError | `wave <n> already has committedSha "<sha>" which is not an ancestor of HEAD — refusing to commit again automatically` / restore the history (git reflog) or edit the wave's `committedSha` in the state file, then retry `wave-commit` |
-| git merge-base / add / diff / commit / rev-parse fails | InfraError | `git add: <err>` etc. / inspect `git status` or commit hooks |
+| git merge-base / status / add / diff / commit / rev-parse fails | InfraError | `git add: <err>` etc. / inspect `git status` or commit hooks |
 
 #### Scenario: Successful commit
 - **WHEN** the working tree has changes for a completed wave
@@ -609,8 +607,13 @@ sequenceDiagram
 - **AND** `summary` is `Wave <n> committed as <sha7> (<k> files).`
 
 #### Scenario: Empty diff
-- **WHEN** nothing is staged after `git add -A`
+- **WHEN** nothing is staged after the tool staged the changed paths
 - **THEN** the response is `{committed: false, reason: "nothing to commit"}` and no commit is made
+
+#### Scenario: Item file beside a code change
+- **WHEN** a completed wave changed `a.go` and one new item file exists
+- **THEN** the wave commit holds only `a.go`
+- **AND** the item file stays untracked
 
 #### Scenario: Commits disabled
 - **WHEN** the effective commit switch is false
@@ -626,6 +629,10 @@ sequenceDiagram
 - **THEN** the tool fails with a DomainError
 - **AND** the suggestion names the state file path and says to either restore the history so the recorded sha is an ancestor of HEAD again (via `git reflog`) or edit the wave's `committedSha` there, then retry `wave-commit`
 - **AND** the suggestion does not point to `wave-committed`, which never overwrites a different recorded sha
+
+#### Scenario: Commit switch
+- **WHEN** `wave-commit` runs
+- **THEN** the commit switch is the `commitWaves` string of the state when set, else config `execute.commitWaves`, else true
 
 ### Requirement: Task row lifecycle
 The tool SHALL keep one row per task id in a wave's `tasks[]`, replacing the row on every `task-done`, `task-fail`, and `task-redispatch` for that id.
@@ -1329,17 +1336,17 @@ The `drift-log` action SHALL append a drift issue and return `halt: true` when e
 - **THEN** `threshold` is 3 (ceil(0.15 × 20) beats the floor of 2)
 
 ### Requirement: issue-draft action
-The `issue-draft` action SHALL append a GitHub issue draft to the state's `pendingIssueDrafts` and SHALL also record the title durably in `.sdlc-v2/history/deferred.json`.
+The `issue-draft` action SHALL append a GitHub issue draft to the state's `pendingIssueDrafts` and SHALL also store the title as one item file in `.sdlc-v2/items/` of the active worktree.
 
 - Draft: `{taskId?, title, body, labels?, timestamp}`; entries are only appended, never replaced.
-- Deferred item: id `execute-drift-<timestamp>-<N>` (N = the draft's 1-based position), source `execute-drift`, priority medium, status open, description = title.
+- Deferred item: key `execute-drift-<timestamp>-<N>` (N = the smallest number that no open item uses), source `execute-drift`, priority medium, text = title.
 
 | Output field | Meaning |
 |---|---|
 | `added` | true |
 | `totalDrafts` | number of drafts now on the state |
-| `deferredId` | the id written to `deferred.json`; omitted when that write failed |
-| `warnings` | set only when the `deferred.json` write failed |
+| `deferredId` | the item id; omitted when the item write failed |
+| `warnings` | omitted when there is none |
 | `next` | nothing more needed, or the exact `ship_state action=deferred_add` recovery call |
 
 | Condition | Class | Message |
@@ -1350,11 +1357,17 @@ The `issue-draft` action SHALL append a GitHub issue draft to the state's `pendi
 #### Scenario: Draft recorded
 - **WHEN** `issue-draft` is called twice
 - **THEN** `pendingIssueDrafts` has two entries and `totalDrafts` is 2
-- **AND** two distinct `execute-drift-...` ids are in `deferred.json`
+- **AND** two item files with source `execute-drift` and two different keys exist
+- **AND** each result has the key of its item in `deferredKey` and the path of its item file in `itemFile`
+
+#### Scenario: File that the write skips
+- **WHEN** the item directory has a file that no reader accepts and `issue-draft` is called
+- **THEN** the item file is written
+- **AND** `warnings` names the skipped file
 
 #### Scenario: Durable write fails
-- **WHEN** `deferred.json` cannot be written
-- **THEN** the call still succeeds with `warnings` and without `deferredId`
+- **WHEN** the item file cannot be written
+- **THEN** the call still succeeds with `warnings` and without `deferredId`, `deferredKey` and `itemFile`
 - **AND** `next` names `ship_state action=deferred_add` and says not to retry `issue-draft`
 
 ### Requirement: decide action
@@ -1402,7 +1415,7 @@ The `report` action SHALL assemble the end-of-run execution report without writi
 | `cliEvidence` | this branch's evidence lines since the ship start (else the run start), at most 200 |
 | `stepTimings` | ship state steps `{name, status, startedAt, duration, humanWait}` |
 | `guardrailHits` | ids from `guardrailDecisions` with `decideType` `guardrail` |
-| `linkedLearnings` | count of failure log item groups in `.sdlc-v2/items/` of the active worktree with `run: <runId>` in one file; an item and its repeats count one time |
+| `linkedLearnings` | count of failure log items with the run id of this run |
 | `path`, `written`, `next` | write results; `next` is empty on a read-only call |
 
 - Buckets: category `drift` → `drifts`; category `done-with-concerns` → `concerns`; other severity `error` → `errors`; other severity `warning` → `warnings`; anything else is dropped.
@@ -1423,12 +1436,16 @@ The `report` action SHALL assemble the end-of-run execution report without writi
 - **THEN** `stepTimings` is empty and `deferredFindings` is omitted
 
 #### Scenario: Learnings prefix collision
-- **WHEN** the log has lines tagged `sdlc:run=<runId>1`
-- **THEN** those lines are not counted for `<runId>`
+- **WHEN** an item has the run id `<runId>1`
+- **THEN** that item is not counted for `<runId>`
 
 #### Scenario: Duration ends at run completion
 - **WHEN** the run started at 10:00, its last wave completed at 11:00, `runCompletedAt` is unset, and the report is built at 12:00
 - **THEN** `duration` is `1h 00m`
+
+#### Scenario: Failure log item with a repeat
+- **WHEN** an item of this run in `.sdlc-v2/items/` of the active worktree has a repeat
+- **THEN** `linkedLearnings` counts the two files as one
 
 ### Requirement: report write mode
 The `report` action SHALL, when `write` is true, persist the report atomically to `<main worktree>/.sdlc-v2/reports/<runId>-report.<ext>` and return that path.
@@ -1508,17 +1525,20 @@ The `base-sync-resolve` action SHALL finish or abort the merge that `base-sync` 
 |---|---|---|---|
 | `abort: true` | — | `aborted` | `git merge --abort`; warning `base-sync aborted: continuing on the previous base` |
 | `abort` absent | unmerged files remain, or a previously conflicted file still has a `<<<<<<<` or `>>>>>>>` line | — | DomainError listing the files; merge stays in progress |
-| `abort` absent | checks pass | `resolved` | `git add -A`, `git commit --no-edit`; `sha` = new `HEAD` |
+| `abort` absent | checks pass | `resolved` | `git add` of each changed path by name, `git commit --no-edit`; `sha` = new `HEAD` |
 
 | Condition | Class | Message (short) |
 |---|---|---|
 | No merge in progress and `abort` absent | DomainError | `base-sync-resolve: no merge in progress` |
 
-- With `abort: true` and no merge in progress, the action does nothing and returns `status: "aborted"` with a warning.
-
 #### Scenario: Resolved
 - **WHEN** the conflicted files have no conflict markers and no unmerged paths remain
 - **THEN** `base-sync-resolve` commits the merge and returns `status: "resolved"`
+
+#### Scenario: Local item file during a merge
+- **WHEN** the conflicts are resolved, one new local item file exists, and the base branch added another item file
+- **THEN** the merge commit holds the item file of the base branch
+- **AND** the local item file stays untracked
 
 #### Scenario: Markers left
 - **WHEN** `internal/foo.go` still contains `<<<<<<<`
@@ -1531,6 +1551,15 @@ The `base-sync-resolve` action SHALL finish or abort the merge that `base-sync` 
 #### Scenario: Abort with no merge in progress
 - **WHEN** `base-sync-resolve` is called with `abort: true` and no merge is in progress
 - **THEN** the action changes nothing and returns `status: "aborted"` with a warning
+
+#### Scenario: Abort does nothing with no merge
+- **WHEN** `abort` is `true` and no merge is in progress
+- **THEN** the action does nothing and returns `status: "aborted"` with a warning
+
+#### Scenario: Item files of both sides
+- **WHEN** the base branch added, changed or deleted an item file, and the worktree has a new local item file
+- **THEN** the merge commit holds the change of the base branch
+- **AND** it does not hold the new local item file
 
 ### Requirement: Communication style field
 The `read` action output SHALL include a top-level `style` object (capability `communication-style`), read fresh from `.sdlc-v2/local.toml` on each call. Reading the style SHALL NOT fail the call: a read error gives the defaults plus one warning `Failed to read style config: <cause>`. The `style` key SHALL NOT be written to the state file.

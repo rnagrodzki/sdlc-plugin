@@ -165,7 +165,7 @@ The skill SHALL confirm the step plan and the release level with `AskUserQuestio
 - **THEN** no release-level prompt is shown
 
 ### Requirement: Step loop
-The skill SHALL run each name in `flags.steps` in the order `execute, commit, review, verify-openspec, archive-openspec, harden, pr, verify-pipeline, await-remote-review, learnings-commit`, strictly one at a time, with a `ship_state` lifecycle call pair per step.
+The skill SHALL run each name in `flags.steps` in the order `execute, commit, review, verify-openspec, archive-openspec, harden, learnings-commit, pr, verify-pipeline, await-remote-review`, strictly one at a time, with a `ship_state` lifecycle call pair per step.
 
 - `ship_prepare` always returns `flags.steps` in this fixed order, so the skill loop and the `next` step of `ship_state` agree.
 
@@ -237,6 +237,15 @@ sequenceDiagram
 - **THEN** the skill calls `ship_state({action:"fail", step:"review", ...})`
 - **AND** prints `To resume: /ship --resume` and stops
 
+#### Scenario: Log step runs before the pull request
+- **WHEN** `flags.steps` holds `harden`, `learnings-commit` and `pr`
+- **THEN** the skill runs `harden`, then `learnings-commit`, then `pr`
+
+#### Scenario: Old run with the log step after pr
+- **WHEN** a resumed run has `pr` completed and `learnings-commit` pending
+- **THEN** the skill completes `learnings-commit` with `Log step: skipped, the pull request is open.`
+- **AND** it writes no entry and makes no commit
+
 #### Scenario: harden runs after the OpenSpec steps
 - **WHEN** `flags.steps` holds `verify-openspec`, `archive-openspec` and `harden`
 - **THEN** the skill runs `verify-openspec`, then `archive-openspec`, then `harden`
@@ -258,10 +267,9 @@ The skill SHALL dispatch each sub-skill as the table says, always with a fixed `
 | `await-remote-review` fix | Agent → `received-review` | opus | `--pr <N> [--auto]` | inside `await-remote-review` |
 
 - `--auto` comes from `flags.auto`, except `commit-fixes`, the harden commit, and the `verify-pipeline` fix dispatch, which always pass `--auto`.
-- `--no-harden` is added when `harden` is in `flags.steps`.
 - `--skip-approval` is always passed to `pr`; it does not imply `--auto`.
 - `--draft` is passed to `pr` when `flags.draft` is `true`. The `pr` skill forwards it to `pr_apply` as `draft: true`, so a newly created PR is a draft; an already-open PR is updated, not converted.
-- The skill never calls a sub-skill's own MCP tools, for example `pr_apply`.
+- The skill never calls a sub-skill's own MCP tools, for example `pr_apply`, except `commit_apply` with `itemsOnly: true`.
 
 #### Scenario: pr dispatch under auto
 - **WHEN** `flags.auto` is `true` and `flags.draft` is `true`
@@ -271,6 +279,10 @@ The skill SHALL dispatch each sub-skill as the table says, always with a fixed `
 #### Scenario: received-review with harden configured
 - **WHEN** `harden` is in `flags.steps` and findings were collected
 - **THEN** the `received-review` prompt includes `--no-harden`
+
+#### Scenario: Flag for a configured harden step
+- **WHEN** `harden` is in `flags.steps`
+- **THEN** `--no-harden` is added to the `received-review` arguments
 
 ### Requirement: Staging before commit dispatches
 The skill SHALL leave staging for `commit` to `ship_state` `commit-check`, and SHALL run `git add -A -- ':!.sdlc-v2/'` right before the `commit-fixes` dispatch.
@@ -292,7 +304,7 @@ After `review` completes, the skill SHALL route each `#### [<SEVERITY>] <title>`
 - First, record `ship_state({action:"healing_record", step:"review", detail:{kind:"review-total", total:<M>, dimensions:<N>}})` from the `## Code Review — {N} dimension(s), {M} finding(s)` header; skip it when `M` is unreadable.
 - At or above the threshold: collect the finding for `received-review`.
 - Below the threshold: `ship_state({action:"defer", step:"review", detail:{severity:<lowercase>, file, title, line, reason:"below-threshold", description:<finding body>}})`, one call per finding.
-- When the `defer` summary has `WARNING: could not persist this item`: call `deferred_add` once with the named `detail.id`, `description:"<file>:<line> [<severity>] <title> — reason: below-threshold"`, `source:"review-below-threshold"`, and `priority` high/medium/low from severity; never retry `defer`. If that fails too, name the finding UNACCOUNTED.
+- When `defer` warns `Item file not written:`: call `deferred_add` once with the named `detail.id`, `description:"<file>:<line> [<severity>] <title> — reason: below-threshold"`, `source:"review-below-threshold"`, and `priority` high/medium/low from severity; never retry `defer`. If that fails too, name the finding UNACCOUNTED.
 - Always record `ship_state({action:"decide", step:"review", detail:{text:"bypassed N finding(s): ..."}})`, even for zero.
 
 | Parsed headings vs `M` | Action |
@@ -343,10 +355,9 @@ The skill SHALL dispatch `received-review` only when at least one finding was co
 - **THEN** the skill makes no `received-review` call and runs rebase
 
 ### Requirement: Rebase
-After `commit-fixes` and before the next configured step among `verify-openspec`, `archive-openspec`, `harden`, `pr`, the skill SHALL run `git fetch origin <base>` and skip the rebase when `git merge-base --is-ancestor origin/<base> HEAD` succeeds, where `<base>` is the resolved base branch.
+After `commit-fixes` and before the next configured step among `verify-openspec`, `archive-openspec`, `harden`, `learnings-commit`, `pr`, the skill SHALL run `git fetch origin <base>` and skip the rebase when `git merge-base --is-ancestor origin/<base> HEAD` succeeds, where `<base>` is the resolved base branch.
 
 - Otherwise `flags.rebase` `"auto"` rebases and `"skip"` never rebases; any other value is informational.
-- A conflict stops the pipeline; the user resolves it and runs `--resume`.
 - The outcome is always recorded with `ship_state({action:"decide", step:"rebase", detail:{text}})`.
 - Every later commit, including the archive commit and the `harden` commit, lands on the rebased branch. No second rebase runs.
 
@@ -365,6 +376,14 @@ After `commit-fixes` and before the next configured step among `verify-openspec`
 #### Scenario: Rebase before verify-openspec
 - **WHEN** `flags.steps` holds `verify-openspec` and `harden`
 - **THEN** the rebase runs before `verify-openspec`
+
+#### Scenario: Changed item files before a rebase
+- **WHEN** a rebase is due and item files changed
+- **THEN** the skill makes the item commit first, so the item files do not stop the rebase
+
+#### Scenario: Stop on a conflict
+- **WHEN** the rebase stops on a conflict
+- **THEN** the pipeline stops; the user resolves the conflict and runs `--resume`
 
 ### Requirement: harden step
 When `harden` is in `flags.steps`, the skill SHALL turn review findings into clusters with `ship_state({action:"harden_clusters"})`, invoke the `harden` skill once per approved cluster with the `Skill` tool, commit the edited surfaces as a separate commit, and then run one fix pass for the `fixNow` findings with its own commit.
@@ -482,7 +501,7 @@ The skill SHALL run `verify-pipeline`, `await-remote-review`, and `learnings-com
 |---|---|---|
 | `verify-pipeline` | `poll_await({target:"pipeline", pr})` loop | `skipped`, `timeout`, `green` → proceed; `failed` → dispatch `verify-pipeline`: `fix-applied` → commit `--auto`, manual-push pause, fresh re-poll, up to `flags.verifyPipelineMaxIterations`; `proposal` → show it, stop the auto-fix loop; `abort` → record and proceed |
 | `await-remote-review` | `poll_await({target:"remote_review"})` loop | `skipped`, `timeout`, `approved-clean` → proceed; `actionable` → dispatch `received-review`; a landed fix gets the manual-push pause |
-| `learnings-commit` | `learnings_log({action:"append", entry})` | Never touches git or `commit_apply` |
+| `learnings-commit` | `learnings_log({action:"append", entry})`, then the item commit | No poll |
 
 - Poll `pending` → sleep `interval_seconds`, re-poll with `state_file`.
 - Poll `error` with `ext.retryable: true` → treat as transient and re-probe with `state_file`.
@@ -506,6 +525,11 @@ The skill SHALL run `verify-pipeline`, `await-remote-review`, and `learnings-com
 #### Scenario: Remote review actionable
 - **WHEN** the `await-remote-review` poll returns `actionable`
 - **THEN** the skill dispatches `received-review` with `--pr <N>`
+
+#### Scenario: Log step before pr
+- **WHEN** `learnings-commit` is configured
+- **THEN** it runs before the `pr` step
+- **AND** a failed entry is recorded with `decide`, and the step is completed
 
 ### Requirement: Terminal cleanup and summary
 After the loop, the skill SHALL call `ship_state({action:"report", detail:{write:true}})`, then `ship_state({action:"cleanup-pipeline", detail:{force:false, ttlDays?}})`, then a final `read`, and print the run summary from that read.
@@ -556,6 +580,10 @@ After the summary, the skill SHALL call, in order, `deferred_propose_followups` 
 #### Scenario: Report disabled
 - **WHEN** the earlier `report` call returned `skipped:true`
 - **THEN** `history_record` is called without `guardrail_hits`
+
+#### Scenario: Triage closes an item
+- **WHEN** the triage closed at least one item
+- **THEN** the skill makes one item commit with `push: true`
 
 ### Requirement: Commit step route
 After `begin-step` for `commit` returns no `alreadyDone`, the skill SHALL call `ship_state` `commit-check`. With `stepCompleted: true`, it SHALL run no commit agent, no side-effect check, and no `complete-step`, and SHALL update the todo list from the returned `todos`. With `stepCompleted: false`, it SHALL dispatch the commit agent, record the side effect, and call `complete-step`.
@@ -850,3 +878,51 @@ The ship skill SHALL do the action of the table for each result of the plan file
 #### Scenario: Plan file that cannot be read
 - **WHEN** the file of `--plan` does not exist
 - **THEN** the skill prints the `PS2` message and continues
+
+### Requirement: Item commit at four points
+The skill SHALL call `commit_apply({itemsOnly: true})` at the points below. This item commit SHALL NOT depend on the step `learnings-commit` and SHALL never stop the run.
+
+```mermaid
+flowchart LR
+  A["harden"] --> B["learnings-commit"]:::changed
+  B --> C["pr"]
+  P1["item commit before a rebase"]:::new --> R["rebase"]
+  B --> P2["item commit before pr"]:::new --> C
+  C --> D["polls and follow-ups"]
+  D --> P4["item commit with push, when an item was closed"]:::new
+  classDef new fill:#1f7a3a,stroke:#0b3d1c,color:#ffffff,stroke-width:2px
+  classDef changed fill:#8a6d00,stroke:#4a3a00,color:#ffffff,stroke-width:2px
+```
+
+- The skill prints the summary of the call when `itemsSha` is not `(none)`, prints each warning, and goes on after an error.
+- The run summary names the item commits and each item file with no commit.
+- With `--dry-run`, the skill makes no call.
+
+#### Scenario: Log step switched off
+- **WHEN** `flags.steps` is `execute, commit, review, pr` and the review deferred one finding
+- **THEN** the branch holds an item commit with that finding before the pull request opens
+
+#### Scenario: Item commit fails
+- **WHEN** `commit_apply` returns an error or a warning at the point before `pr`
+- **THEN** the skill prints it and runs `pr`
+
+#### Scenario: Points of the item commit
+- **WHEN** the run reaches a point of this table and its condition is true
+- **THEN** the skill calls `commit_apply({itemsOnly: true})`
+
+| Point | Runs when |
+|---|---|
+| Directly before the rebase | a rebase is due |
+| Directly before `pr`, after `learnings-commit` when it is configured | `flags.steps` has `pr` |
+| After the last step | `flags.steps` has no `pr` |
+| After the follow-up triage, with `push: true` | the triage closed at least one item |
+
+### Requirement: Lesson after the pull request
+After the `pr` step is completed, the skill SHALL write no failure log entry. It SHALL store a `Lesson: <text>` line of a sub-skill with `ship_state({action:"decide"})`, so the run report shows it.
+
+- A fix commit after the pull request includes the item files that the fix wrote.
+
+#### Scenario: Lesson from the pr skill
+- **WHEN** the result of the `pr` step has the line `Lesson: the repository needs a ticket key in the title`
+- **THEN** the skill records that line with `decide` on step `pr`
+- **AND** it does not call `learnings_log`

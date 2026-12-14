@@ -72,7 +72,7 @@ The tool SHALL resolve each flag from input, then the `[ship]` section of the lo
 
 | Flag key | Precedence | Default |
 |---|---|---|
-| `steps` | non-empty `steps` input (`cli`) > `quick:true` → the `[ship.quick]` table (`quick`) > the `[ship.steps]` table (`local`) > default | `["execute","commit","review","archive-openspec","pr","learnings-commit"]` |
+| `steps` | non-empty `steps` input (`cli`) > `quick:true` → the `[ship.quick]` table (`quick`) > the `[ship.steps]` table (`local`) > default | `["execute","commit","review","archive-openspec","learnings-commit","pr"]` |
 | `auto`, `draft` | input `true` (`cli`) > config bool (`local`) > default | `false` |
 | `quality` | input only; key omitted when not given | none |
 | `bump` | see the bump requirement | `"patch"` |
@@ -94,7 +94,7 @@ The tool SHALL resolve each flag from input, then the `[ship]` section of the lo
 - `[ship.steps]` and `[ship.quick]` are tables of step name → `true` or `false`. The table can also be an inline table under `[ship]`, for example `steps = { harden = true }`.
 - In the `[ship.steps]` table, a step that the table does not name uses its default. In the `[ship.quick]` table, a step that the table does not name is off.
 - The tool reads each table once per call and reads the keys in sorted order.
-- `flags.steps` is always a JSON array of step names in the fixed order: `execute, commit, review, verify-openspec, archive-openspec, harden, pr, verify-pipeline, await-remote-review, learnings-commit`.
+- `flags.steps` is always a JSON array of step names in the fixed order: `execute, commit, review, verify-openspec, archive-openspec, harden, learnings-commit, pr, verify-pipeline, await-remote-review`.
 
 Step resolution from config to `flags.steps`:
 
@@ -136,7 +136,7 @@ flowchart TD
 
 #### Scenario: Step table fills defaults
 - **WHEN** config has `[ship.steps]` with only `harden = true`
-- **THEN** `flags.steps` is `["execute","commit","review","archive-openspec","harden","pr","learnings-commit"]`
+- **THEN** `flags.steps` is `["execute","commit","review","archive-openspec","harden","learnings-commit","pr"]`
 
 #### Scenario: Quick table
 - **WHEN** config has `[ship.quick]` with `execute = true` and `review = true`, and the call passes `quick:true`
@@ -202,7 +202,7 @@ The tool SHALL collect validation problems into `errors` and `warnings`, and SHA
 |---|---|---|
 | `cleanup` in the step list | error | `"cleanup" is a reserved terminal step appended automatically by the pipeline. ...` |
 | `received-review` or `commit-fixes` in the step list, from any tier | error | `"<s>" in --steps is a conditional step the pipeline dispatches itself when review findings need fixing — remove it. Valid values: ...` (`ship.steps` or `ship.quick` in place of `--steps` when not from input) |
-| Unknown step name, `sources.steps` is `cli` | error | `Unrecognized step "<s>" in --steps. Valid values: execute, commit, review, verify-openspec, archive-openspec, harden, pr, verify-pipeline, await-remote-review, learnings-commit` |
+| Unknown step name, `sources.steps` is `cli` | error | `Unrecognized step "<s>" in --steps. Valid values: execute, commit, review, verify-openspec, archive-openspec, harden, learnings-commit, pr, verify-pipeline, await-remote-review` |
 | Unknown step name from any other tier | warning | same text, with `ship.steps` or `ship.quick` in place of `--steps` |
 | `steps = [...]` (old list shape) | error | `ship.steps in .sdlc-v2/local.toml (or ~/.sdlc/local.toml) uses the old list shape (steps = [...]). The plugin now fixes the step order, so each step is an on/off flag. Replace the list with a [ship.steps] table, for example: [ship.steps] harden = true. Run /setup --only ship to rewrite it.` |
 | `quick = [...]` (old list shape) | error | the same text with `ship.quick`, `quick = [...]` and `[ship.quick]` |

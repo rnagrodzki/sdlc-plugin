@@ -390,19 +390,19 @@ Dimensions: <dimension names created or modified>
 - **THEN** the entry has no `Dimensions:` line
 
 ### Requirement: Learnings triage mode
-With `--from-learnings`, the skill SHALL read the log with `learnings_log({action: "read"})`, skip entries whose first line matches `## YYYY-MM-DD — harden:`, and run `prepare_orchestrator` (`skipConfigCheck: false`) plus the orchestrator once per remaining entry.
+With `--from-learnings`, the skill SHALL read every page of entries with `learnings_log({action: "read", limit: 200, offset})`, skip entries whose first line matches `## YYYY-MM-DD — harden:`, and run `prepare_orchestrator` (`skipConfigCheck: false`) plus the orchestrator once per remaining entry.
 
-- Entries are split on blank lines; block 0 is the header; entries keep their original 1-based index.
+- The item id names an entry. Its repeats belong to it.
 - The skill name comes from `## YYYY-MM-DD — <skill>: ...`, else `unknown`.
 - A per-entry tool error or JSON parse failure marks that entry errored; the run continues.
 - A `config-version:` error is not per-entry: the skill shows it and stops the triage, removes no learnings entry, and writes no learnings entry.
 - Results are grouped: `user-code` first, then `ambiguous`, then `plugin-defect`.
-- Messages: `No learnings to triage.` when the log is missing or empty; `All learnings entries are harden-owned — nothing to triage.` when no candidate remains.
+- Messages: `No learnings to triage.` when no entry exists; `All learnings entries are harden-owned — nothing to triage.` when no candidate remains.
 
 #### Scenario: Addressed entries are removed in one call
-- **WHEN** entries 2 and 5 each had at least one applied proposal
-- **THEN** the skill calls `learnings_log({action: "remove", indices: [2, 5]})` once
-- **AND** it makes no single-index remove calls
+- **WHEN** two entries each had at least one applied proposal
+- **THEN** the skill calls `learnings_log({action: "remove", ids: [<id 1>, <id 2>]})` once
+- **AND** it makes no remove call for a single entry
 
 #### Scenario: Stale config stops the triage
 - **WHEN** `prepare_orchestrator` returns a `config-version:` error for the first candidate entry
@@ -412,6 +412,11 @@ With `--from-learnings`, the skill SHALL read the log with `learnings_log({actio
 #### Scenario: Plugin-defect entries are kept
 - **WHEN** an entry was classified `plugin-defect`
 - **THEN** it is not removed, even if `error-report` was invoked
+
+#### Scenario: All pages before the first remove
+- **WHEN** the log has more than one page
+- **THEN** the skill reads every page before it removes an entry
+- **AND** when the read of a later page fails, it prints the error, removes nothing and ends
 
 ### Requirement: Manifest cleanup
 The skill SHALL run `rm -f "<manifestPath>"` on every exit path, including cancel, parse failure, empty proposals, the plugin-defect route and normal completion.
@@ -523,12 +528,12 @@ The skill SHALL check each guardrail proposal in memory with `validate` `candida
 ### Requirement: Auto-mode action table and pending items
 Under `--auto` the skill SHALL apply add, strengthen, consolidate, pre-flight repairs, and dead-reference repairs and removals whose tokens are all in `surfaces.deadReferences`. It SHALL store each other proposal in one deferred item for each rule section.
 
-- The pending call is `ship_state` `deferred_add` with id `harden-pending-<section>`, source `harden-pending` and `merge:true`.
+- The pending call is `ship_state` `deferred_add` with `detail.id` `harden-pending-<section>` (the key), source `harden-pending` and no `merge`. New text for an open key adds a repeat file.
 
 #### Scenario: Merge waits for a person
 - **WHEN** `--auto` is set and a proposal has action `merge` on `plan-guardrails`
 - **THEN** the skill writes no rule for it
-- **AND** it calls `deferred_add` with id `harden-pending-plan`
+- **AND** it calls `deferred_add` with the key `harden-pending-plan`
 - **AND** the 5d summary lists it under `Pending (needs a person`
 
 #### Scenario: Unproven dead reference
@@ -553,7 +558,7 @@ The harden orchestrator SHALL state a `failureClass` for each draft. A draft tha
 - **THEN** the proposal has action `strengthen` or `consolidate` and `extends` `dry`
 
 ### Requirement: Learnings and pending items as proposal input
-A learnings pattern with `patternCount` 3 or more and no covering rule SHALL become a proposal with evidence `learning`. For failure text `Pending rule edits: <id>`, the orchestrator SHALL draft again each edit of open deferred item `<id>`.
+A learnings pattern with `patternCount` 3 or more and no covering rule SHALL become a proposal with evidence `learning`. For failure text `Pending rule edits: <id>`, where `<id>` is an item id or a key, the orchestrator SHALL draft again each edit of each open deferred item that `<id>` names, repeats included. The skill SHALL close each handled item by its item id.
 
 #### Scenario: Recurring learning
 - **WHEN** the manifest has a learnings pattern with `patternCount` 3 and no rule covers it
@@ -562,6 +567,10 @@ A learnings pattern with `patternCount` 3 or more and no covering rule SHALL bec
 #### Scenario: Pending item run
 - **WHEN** the failure text is `Pending rule edits: harden-pending-plan`
 - **THEN** the proposals repeat the edits listed in that open deferred item
+
+#### Scenario: Two items with one pending key
+- **WHEN** two open items have the key `harden-pending-plan` and the user handles all their edits
+- **THEN** the skill calls `deferred_resolve` one time for each item id
 
 ### Requirement: Standalone instructions
 Without `--no-instructions` and not in `--from-learnings` mode, the skill SHALL call `instructions_resolve` with key `harden` in Step 0, and SHALL run the list after Step 7 under the name `Run instructions`.

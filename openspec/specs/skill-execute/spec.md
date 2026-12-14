@@ -245,7 +245,7 @@ sequenceDiagram
         end
         Skill->>ES: wave-done, or wave-fail
         Skill->>ES: wave-commit wave N with message
-        ES->>git: git add -A, git commit
+        ES->>git: git add of each changed path by name, item files left out, git commit
         Skill->>ES: summarize-prior-wave-context
         Note over Skill,ES: NEW base sync, only when another wave follows
         Skill->>ES: base-sync wave N
@@ -279,6 +279,11 @@ sequenceDiagram
 #### Scenario: Last wave
 - **WHEN** wave N is the last wave of the plan
 - **THEN** the skill does not call `base-sync` after it
+
+#### Scenario: Item file beside a wave commit
+- **WHEN** a wave commit runs while an item file under `.sdlc-v2/items/` is new or changed
+- **THEN** the wave commit does not hold the item file
+- **AND** the next item commit includes it
 
 ### Requirement: Worker dispatch
 The skill SHALL dispatch every task or batch of a wave directly from the main session, all in one message, with a fixed two-line prompt.
@@ -566,14 +571,14 @@ The skill SHALL run the plan itself and SHALL NOT hand any part of plan executio
 - **THEN** the skill makes no Skill-tool call
 
 ### Requirement: Learning capture
-The skill SHALL record run lessons with `learnings_log` `action: "append"` before its final report, and SHALL NOT write `.sdlc-v2/learnings/log.md` directly.
+The skill SHALL record run lessons with `learnings_log` `action: "append"` before its final report, and SHALL NOT write an item file in `.sdlc-v2/items/` directly.
 
 - Inputs: `entry` (heading `## YYYY-MM-DD — execute: <brief summary>`), `runId` from `wave-start`, `branch`.
 - Topics: misclassified tasks, wave conflicts, recovery outcomes, mid-run plan changes, wave-sizing misses, missing-context failures, model-assignment misses.
 
 #### Scenario: Lesson recorded during a ship run
 - **WHEN** execute runs inside `/ship`
-- **THEN** the append happens before execute returns, so it lands in ship's staging window
+- **THEN** the append happens before execute returns, so the next item commit of ship includes the entry
 
 ### Requirement: Run completion and report
 The skill SHALL call `execute_state` `action: "cleanup"` only when all tasks completed, and SHALL leave the state file resumable otherwise.

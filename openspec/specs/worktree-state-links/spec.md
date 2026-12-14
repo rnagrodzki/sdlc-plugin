@@ -10,7 +10,7 @@ In a linked worktree, the system SHALL make each entry in the "Link" column a sy
 
 | Link (run-generated) | Never link |
 |---|---|
-| `runs/` | `config.toml`, `.gitignore`, `review-dimensions/` (tracked by git) |
+| `runs/` | `config.toml`, `.gitignore`, `review-dimensions/`, `items/` (tracked by git) |
 | `reports/` | `local.toml`, `local.json`, `config.json`, `*.bak` (config) |
 | `history/` | `jira-templates/` (user templates) |
 | `evidence/` | `execution/` (legacy, migrated into `runs/`) |
@@ -22,12 +22,15 @@ In a linked worktree, the system SHALL make each entry in the "Link" column a sy
 | `openspec-staging/` | |
 | `timings.json` | |
 
-- Every `.sdlc-v2/` entry the MCP server or hooks write is in exactly one of the two columns.
-
 #### Scenario: Fresh linked worktree
 - **WHEN** a session starts in a linked worktree that has no `.sdlc-v2/runs`
 - **THEN** `.sdlc-v2/runs` is a symlink whose target is `<main-worktree>/.sdlc-v2/runs`
 - **AND** `.sdlc-v2/config.toml` is a regular file, not a symlink
+
+#### Scenario: Item directory of a linked worktree
+- **WHEN** a session starts in a linked worktree
+- **THEN** `.sdlc-v2/items` is not a symlink
+- **AND** the stray-state check accepts a real `.sdlc-v2/items` folder
 
 #### Scenario: Live view
 - **WHEN** execute writes a state file under `<main-worktree>/.sdlc-v2/runs/`
@@ -44,6 +47,10 @@ In a linked worktree, the system SHALL make each entry in the "Link" column a sy
 #### Scenario: Staging folder is linked in a linked worktree
 - **WHEN** a session starts in a linked worktree that has no `.sdlc-v2/openspec-staging`
 - **THEN** `.sdlc-v2/openspec-staging` is a symlink whose target is `<main-worktree>/.sdlc-v2/openspec-staging`
+
+#### Scenario: Entry in one column only
+- **WHEN** the MCP server or a hook writes a `.sdlc-v2/` entry
+- **THEN** the entry is in exactly one of the two columns
 
 ### Requirement: Link creation trigger
 The SessionStart hook SHALL create missing links whenever the session's active worktree is a linked worktree, and SHALL create no link in the main worktree. The main worktree is the checkout whose `.git` is a folder.
