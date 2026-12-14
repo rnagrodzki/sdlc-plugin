@@ -518,7 +518,7 @@ func TestClearCache_EmptyResultShape(t *testing.T) {
 }
 
 // TestClearCache_KeepsEverythingElse asserts that ClearCache changes nothing
-// outside its four classes. History, learnings, timings, the run archive, live
+// outside its four classes. History, item files, timings, the run archive, live
 // evidence, current reports, config, and the cache binary and dashboard roots
 // keep their content and modification time. Only the old rotation and the
 // server log change.
@@ -529,7 +529,7 @@ func TestClearCache_KeepsEverythingElse(t *testing.T) {
 
 	ccState(t, env.root, "ship", "20261009T081534Z", "2026-10-09T08:15:34Z")
 	ccWrite(t, env.data(paths.HistorySubdir, "runs.jsonl"), 30, old)
-	ccWrite(t, env.data(paths.LearningsSubdir, "learning-1.md"), 31, old)
+	ccWrite(t, env.data(paths.ItemsSubdir, "deferred-20261009T081534Z-a1b2c3.md"), 31, old)
 	ccWrite(t, env.data(paths.TimingsFile), 32, old)
 	ccWrite(t, env.data(paths.RunArchiveSubdir, "ship-x", "ship-x.json"), 33, old)
 	ccWrite(t, env.data(paths.RunArchiveSubdir, "ship-x", "reports", "ship-20250101T000000-report.md"), 34, old)

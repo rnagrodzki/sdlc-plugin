@@ -333,8 +333,8 @@ var dashboardToolDescription = "Start, check, or stop the local sdlc dashboard: 
 	"archive a finished run (moves its files to " + paths.DataDir + "/run-archive/ and deletes its working files; the moved files stay there), " +
 	"clear a repo's cache (deletes rotated evidence files, reports of runs that no longer exist and old sdlc-* folders under .sdlc-v2/scratch/, and empties the server log), " +
 	"delete a preplan topic file (" + paths.DataDir + "/preplan/<slug>.md; no recovery), " +
-	"delete a deferred item (rewrites " + paths.DataDir + "/history/deferred.json; to recover, add it again with ship_state deferred_add), " +
-	"delete a learning (rewrites " + paths.DataDir + "/learnings/log.md; to recover, add it again with learnings_log append), " +
+	"delete one or many deferred items or learnings (removes their files in " + paths.DataDir + "/items/ of the main worktree; the page makes no commit; a file that it cannot delete stays and the page shows the cause; to recover, restore the file with git when a commit holds it), " +
+	"edit the text or the priority of one item (rewrites its file in " + paths.DataDir + "/items/ and makes no commit; to recover, edit it again), " +
 	"set the status of a preplan topic file (rewrites its **Status:** line; to recover, set the old status again), " +
 	"delete History rows (rewrites " + paths.DataDir + "/history/runs.jsonl; no recovery), " +
 	"dismiss a wait (deletes one record in " + paths.DataDir + "/evidence/attention/; the session still waits for its answer), " +

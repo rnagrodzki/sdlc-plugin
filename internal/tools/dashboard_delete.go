@@ -1,7 +1,6 @@
 package tools
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -9,8 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/rnagrodzki/sdlc-plugin/internal/fsx"
-	"github.com/rnagrodzki/sdlc-plugin/internal/history"
 	"github.com/rnagrodzki/sdlc-plugin/internal/mcpserver"
 	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
 )
@@ -25,16 +22,13 @@ type DashboardDeleteOut struct {
 // Seams for injected read and write failures. Tests replace them to force a
 // remove error, a read error or a write error without a broken filesystem.
 var (
-	dashboardDeleteRemove    = os.Remove
-	dashboardDeleteReadFile  = os.ReadFile
-	dashboardDeleteWriteJSON = fsx.AtomicWriteJSON
+	dashboardDeleteRemove   = os.Remove
+	dashboardDeleteReadFile = os.ReadFile
 )
 
-// dashboardDeleteReadMax is the size limit, in bytes, of a store file that a
-// dashboard delete reads. A bigger file is refused before it is read. The
-// value is history.DeferredFileMax, so the limit of deferred.json has one
-// source.
-const dashboardDeleteReadMax = history.DeferredFileMax
+// dashboardDeleteReadMax is the size limit, in bytes, of a file that a
+// dashboard delete reads. A bigger file is refused before it is read.
+const dashboardDeleteReadMax = 8 << 20
 
 // dashboardDeleteReadMaxText is dashboardDeleteReadMax for a message.
 const dashboardDeleteReadMaxText = "8 MiB"
@@ -49,11 +43,6 @@ const (
 	dashboardDeletePreplanFolderSuggestion = "Remove the folder by hand."
 	dashboardDeletePreplanReadSuggestion   = "Check read permission on .sdlc-v2/preplan/ and retry."
 	dashboardDeletePreplanWriteSuggestion  = "Check write permission on .sdlc-v2/preplan/ and retry."
-	dashboardDeleteDeferredReadSuggestion  = "Check read permission on .sdlc-v2/history/deferred.json and retry."
-	dashboardDeleteDeferredParseSuggestion = "Fix the JSON syntax in .sdlc-v2/history/deferred.json by hand, then retry."
-	dashboardDeleteDeferredLargeSuggestion = "Remove resolved items from .sdlc-v2/history/deferred.json by hand until it is smaller than " + dashboardDeleteReadMaxText + ", then retry."
-	dashboardDeleteDeferredWriteSuggestion = "Check write permission on .sdlc-v2/history/ and free disk space, then retry."
-	dashboardDeleteDeferredIDMessage       = "The id field is required"
 )
 
 // dashboardReadCapped reads the store file at path for a dashboard delete.
@@ -162,69 +151,4 @@ func DashboardDeletePreplan(root, slug string) (DashboardDeleteOut, error) {
 		}
 	}
 	return DashboardDeleteOut{Deleted: true, Message: fmt.Sprintf("Deleted the preplan topic %s.", slug)}, nil
-}
-
-// DashboardDeleteDeferred deletes the first item with the given id from
-// deferred.json of root, whatever its status. The file is read through
-// dashboardReadCapped and rewritten through a temp file and a rename, as
-// indented JSON with a final newline. An absent file, an empty file and an
-// unknown id give AlreadyGone and no error; the message tells an empty store
-// from an unknown id.
-//
-// Errors: an empty id gives a DomainError. A file that is too large or does
-// not parse gives a DataError, and the file keeps its bytes. A failed Stat,
-// read or write gives an InfraError.
-func DashboardDeleteDeferred(root, id string) (DashboardDeleteOut, error) {
-	if id == "" {
-		return DashboardDeleteOut{}, &mcpserver.DomainError{
-			Msg:        dashboardDeleteDeferredIDMessage,
-			Suggestion: dashboardDeleteReloadSuggestion,
-		}
-	}
-
-	path := history.NewFileWriter(paths.HistoryDir(root)).DeferredPath()
-	empty := DashboardDeleteOut{AlreadyGone: true, Message: fmt.Sprintf("The deferred store has no items. The deferred item %s is already gone.", id)}
-
-	data, missing, err := dashboardReadCapped(path, "the file deferred.json",
-		dashboardDeleteDeferredLargeSuggestion, dashboardDeleteDeferredReadSuggestion)
-	if err != nil {
-		return DashboardDeleteOut{}, err
-	}
-	if missing || len(strings.TrimSpace(string(data))) == 0 {
-		return empty, nil
-	}
-
-	var items []history.DeferredIssue
-	if err := json.Unmarshal(data, &items); err != nil {
-		return DashboardDeleteOut{}, &mcpserver.DataError{
-			Msg:        fmt.Sprintf("Could not parse deferred.json: %s", err),
-			Suggestion: dashboardDeleteDeferredParseSuggestion,
-			Cause:      err,
-		}
-	}
-
-	at := -1
-	for i := range items {
-		if items[i].ID == id {
-			at = i
-			break
-		}
-	}
-	if at < 0 {
-		return DashboardDeleteOut{AlreadyGone: true, Message: fmt.Sprintf("No deferred item has the id %s. Another session may have deleted it.", id)}, nil
-	}
-
-	// A new non-nil slice, so that the last item removed writes [] and not null.
-	kept := make([]history.DeferredIssue, 0, len(items)-1)
-	kept = append(kept, items[:at]...)
-	kept = append(kept, items[at+1:]...)
-
-	if err := dashboardDeleteWriteJSON(path, kept); err != nil {
-		return DashboardDeleteOut{}, &mcpserver.InfraError{
-			Msg:        fmt.Sprintf("Could not write deferred.json: %s", err),
-			Suggestion: dashboardDeleteDeferredWriteSuggestion,
-			Cause:      err,
-		}
-	}
-	return DashboardDeleteOut{Deleted: true, Message: fmt.Sprintf("Deleted the deferred item %s.", id)}, nil
 }

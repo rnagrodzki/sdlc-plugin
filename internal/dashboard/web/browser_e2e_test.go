@@ -28,6 +28,7 @@ import (
 	"github.com/rnagrodzki/sdlc-plugin/internal/config"
 	"github.com/rnagrodzki/sdlc-plugin/internal/dashboard"
 	"github.com/rnagrodzki/sdlc-plugin/internal/history"
+	"github.com/rnagrodzki/sdlc-plugin/internal/items"
 	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
 	"github.com/rnagrodzki/sdlc-plugin/internal/setupmeta"
 	"github.com/rnagrodzki/sdlc-plugin/internal/state"
@@ -2807,5 +2808,315 @@ func TestBrowserE2E_VerticalRules(t *testing.T) {
 				t.Errorf("the 640 px block of %s lacks the rule\n  %s\nblock: %s", tc.file, tc.rule, got)
 			}
 		})
+	}
+}
+
+// The Activity tab item tests (Tasks 25 and 26). Each one seeds item files in a
+// temp repo, drives the page, and reads the item files from disk.
+
+// browserSeedItem stores one item file with items.Create and returns the item
+// with its id. The file name holds a random part, so two items of one second
+// have two names.
+func browserSeedItem(t *testing.T, root string, in items.Item) items.Item {
+	t.Helper()
+	got, err := items.Create(root, in, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("seed item %q: %v", in.Key, err)
+	}
+	if !got.New {
+		t.Fatalf("seed item %q: Create stored no new file", in.Key)
+	}
+	return got.Item
+}
+
+// browserItemFiles returns the content of each file of the item directory of
+// root, by file name.
+func browserItemFiles(t *testing.T, root string) map[string]string {
+	t.Helper()
+	dir := items.Dir(root)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make(map[string]string, len(entries))
+	for _, e := range entries {
+		b, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[e.Name()] = string(b)
+	}
+	return out
+}
+
+// browserItemFile returns the path of the file of item id in root.
+func browserItemFile(root, id string) string {
+	return filepath.Join(items.Dir(root), id+".md")
+}
+
+// browserItemsPage serves root, opens the dashboard and shows the Activity tab
+// with at least rows item rows (deferred and learning rows together).
+func browserItemsPage(t *testing.T, root string, rows int) (string, *browserPage) {
+	t.Helper()
+	isolateCacheDir(t)
+	chrome := browserPath(t)
+	base, page := browserLaunch(t, chrome, []string{root})
+	page.do("open the dashboard", chromedp.Navigate(base+"/"))
+	page.wait("the first snapshot", `document.getElementById('conn').getAttribute('data-state') === 'snapshot'`)
+	page.click("the Activity tab", browserSelActivityTab)
+	page.wait("the item rows", `document.querySelectorAll('[data-item-pick]').length >= `+strconv.Itoa(rows))
+	return base, page
+}
+
+// browserSetValue sets the value of the field sel and sends the event, as a
+// user input does. SetValue of chromedp fires no input or change event.
+func browserSetValue(page *browserPage, what, sel, value, event string) {
+	page.t.Helper()
+	got := browserMust[string](page, what, `(function () {
+		var node = document.querySelector(`+browserJSON(sel)+`);
+		node.value = `+browserJSON(value)+`;
+		node.dispatchEvent(new Event(`+browserJSON(event)+`, { bubbles: true }));
+		return node.value;
+	})()`)
+	if got != value {
+		page.t.Fatalf("%s: the field holds %q; want %q", what, got, value)
+	}
+}
+
+// browserOpenItem opens the detail viewer of the deferred item id and waits
+// until the editor shows its text.
+func browserOpenItem(page *browserPage, id, body string) {
+	page.t.Helper()
+	page.click("the row of item "+id, `[data-detail=`+browserJSON("deferred:"+id)+`]`)
+	page.wait("the editor to show the text of the file", `(function () {
+		var field = document.querySelector('#detail-dialog .edit-field');
+		return !!field && !field.hidden && field.value === `+browserJSON(body)+`;
+	})()`)
+}
+
+const (
+	browserSelEditField    = "#detail-dialog .edit-field"
+	browserSelEditPriority = "#detail-dialog .edit-priority"
+	browserSelEditSave     = "#detail-dialog .edit-save"
+	browserSelEditMessage  = "#detail-dialog .edit-message"
+	browserSelEditTheirs   = "#detail-dialog .edit-theirs-text"
+)
+
+// TestBrowser_ActivityDeleteSelected filters the deferred items by severity,
+// selects all shown rows, and deletes them. The files of the shown items are
+// gone. The files of the other items stay with their bytes.
+func TestBrowser_ActivityDeleteSelected(t *testing.T) {
+	root := t.TempDir()
+	seed := func(key, priority, severity string) items.Item {
+		return browserSeedItem(t, root, items.Item{
+			Kind: items.KindDeferred, Key: key, Priority: priority, Severity: severity,
+			Source: "review", Body: "Text of " + key,
+		})
+	}
+	shownA := seed("sev-high-a", history.PriorityHigh, "high")
+	shownB := seed("sev-high-b", history.PriorityMedium, "high")
+	keptC := seed("sev-low-c", history.PriorityLow, "low")
+	keptD := seed("sev-low-d", history.PriorityHigh, "low")
+	learning := browserSeedItem(t, root, items.Item{Kind: items.KindLearning, Key: "kept-learning", Body: "A learning stays."})
+	before := browserItemFiles(t, root)
+
+	_, page := browserItemsPage(t, root, 5)
+	page.click("the severity chip high", `button[data-act-severity="high"]`)
+	page.wait("two deferred rows", `document.querySelectorAll('[data-detail^="deferred:"]').length === 2`)
+	page.click("select all shown", `input[data-item-pick-all="deferred"]`)
+	page.wait("two rows selected", `(function () {
+		var del = document.querySelector('button[data-item-delete="deferred"]');
+		return !del.disabled && del.closest('.list-panel').querySelector('.act-picked').textContent === '2 selected';
+	})()`)
+	page.listenClose("confirm-dialog")
+	page.click("Delete selected", `button[data-item-delete="deferred"]`)
+	page.wait("the confirm question", `document.getElementById('confirm-dialog').open`)
+	page.click("Confirm", "#confirm-ok")
+	page.waitClosed("confirm-dialog")
+
+	page.waitFor("the two shown items to be gone", func() bool {
+		_, errA := os.Stat(browserItemFile(root, shownA.ID))
+		_, errB := os.Stat(browserItemFile(root, shownB.ID))
+		return errors.Is(errA, os.ErrNotExist) && errors.Is(errB, os.ErrNotExist)
+	})
+	after := browserItemFiles(t, root)
+	for _, kept := range []items.Item{keptC, keptD, learning} {
+		name := kept.ID + ".md"
+		if after[name] == "" || after[name] != before[name] {
+			t.Errorf("file %s changed or is gone; it must stay as it was", name)
+		}
+	}
+	if len(after) != 3 {
+		t.Errorf("item files after the delete = %d; want 3 (the two low items and the learning)", len(after))
+	}
+}
+
+// TestBrowser_ActivityEditItem opens a deferred item, changes its text and
+// priority, and saves. The file holds both new values and every other field as
+// it was.
+func TestBrowser_ActivityEditItem(t *testing.T) {
+	root := t.TempDir()
+	orig := browserSeedItem(t, root, items.Item{
+		Kind: items.KindDeferred, Key: "edit-me", Priority: history.PriorityHigh, Severity: "medium",
+		Source: "review", File: "internal/api/handler.go", Line: 17, Reason: history.ReasonBelowThreshold,
+		Branch: "feat/edit", Body: "The first text.",
+	})
+
+	_, page := browserItemsPage(t, root, 1)
+	browserOpenItem(page, orig.ID, orig.Body)
+	if got := page.text(browserSelEditPriority + " option:checked"); got != history.PriorityHigh {
+		t.Fatalf("the priority menu shows %q; want %q", got, history.PriorityHigh)
+	}
+	const newBody = "The text after the edit.\nA second line."
+	browserSetValue(page, "type the text", browserSelEditField, newBody, "input")
+	browserSetValue(page, "pick the priority", browserSelEditPriority, history.PriorityLow, "change")
+	page.wait("Save to be active", `!document.querySelector(`+browserJSON(browserSelEditSave)+`).disabled`)
+	page.click("Save", browserSelEditSave)
+	page.wait("the saved message", `document.querySelector(`+browserJSON(browserSelEditMessage)+`).textContent.indexOf('Saved.') === 0`)
+
+	raw, err := os.ReadFile(browserItemFile(root, orig.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := items.ParseItem(orig.ID, raw)
+	if err != nil {
+		t.Fatalf("the saved file does not parse: %v", err)
+	}
+	want := orig
+	want.Body = newBody
+	want.Priority = history.PriorityLow
+	if got != want {
+		t.Errorf("saved item = %+v\nwant       %+v", got, want)
+	}
+}
+
+// TestBrowser_ActivityStaleEdit changes the file on disk while the editor holds
+// a text of the user. A save is refused. The editor then shows the new text of
+// the file, and the text of the user below it. The file keeps the other change.
+func TestBrowser_ActivityStaleEdit(t *testing.T) {
+	root := t.TempDir()
+	orig := browserSeedItem(t, root, items.Item{
+		Kind: items.KindDeferred, Key: "stale-me", Priority: history.PriorityHigh, Severity: "medium",
+		Source: "review", Body: "The first text.",
+	})
+
+	_, page := browserItemsPage(t, root, 1)
+	browserOpenItem(page, orig.ID, orig.Body)
+	const mine = "My text, typed in the editor."
+	browserSetValue(page, "type the text", browserSelEditField, mine, "input")
+	browserSetValue(page, "pick the priority", browserSelEditPriority, history.PriorityMedium, "change")
+
+	// A second writer saves the item with the version that it read.
+	read, err := items.Get(root, orig.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const theirs = "The text of the other writer."
+	low := history.PriorityLow
+	if _, err := items.Save(root, orig.ID, read.Version, theirs, &low); err != nil {
+		t.Fatal(err)
+	}
+	onDisk, err := os.ReadFile(browserItemFile(root, orig.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The page sees the file in a new snapshot, and the editor keeps the text of the user.
+	page.wait("the new snapshot", `document.querySelector('[data-detail='+JSON.stringify('deferred:'+`+browserJSON(orig.ID)+`)+']').textContent.indexOf(`+browserJSON(theirs)+`) !== -1`)
+	if got := browserMust[string](page, "the field", `document.querySelector(`+browserJSON(browserSelEditField)+`).value`); got != mine {
+		t.Fatalf("the field after the snapshot = %q; want the text of the user %q", got, mine)
+	}
+
+	page.click("Save", browserSelEditSave)
+	page.wait("the new text of the file in the field", `document.querySelector(`+browserJSON(browserSelEditField)+`).value === `+browserJSON(theirs))
+	if got := page.text(browserSelEditTheirs); got != mine {
+		t.Errorf("the text of the user below the field = %q; want %q", got, mine)
+	}
+	if got := page.text(browserSelEditMessage); !strings.Contains(got, "The file changed after you opened the item") {
+		t.Errorf("the message = %q; want the conflict text", got)
+	}
+	after, err := os.ReadFile(browserItemFile(root, orig.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(after, onDisk) {
+		t.Errorf("the file changed after the refused save:\n%s\nwant\n%s", after, onDisk)
+	}
+}
+
+// TestBrowser_ActivityFocus focuses each new control of the Activity tab, then
+// waits for a new snapshot that draws the tab again. The control is a new node
+// and holds the focus. The test changes no item file that it seeded.
+func TestBrowser_ActivityFocus(t *testing.T) {
+	root := t.TempDir()
+	for i, sev := range []string{"high", "low"} {
+		browserSeedItem(t, root, items.Item{
+			Kind: items.KindDeferred, Key: "focus-" + strconv.Itoa(i), Priority: history.PriorityHigh, Severity: sev,
+			Source: "review", Body: "Focus text " + strconv.Itoa(i),
+		})
+	}
+	before := browserItemFiles(t, root)
+
+	_, page := browserItemsPage(t, root, 2)
+	// The delete button is active only with a selected row.
+	page.click("a select box", `input[data-item-pick]`)
+	page.wait("one row selected", `!document.querySelector('button[data-item-delete="deferred"]').disabled`)
+
+	controls := []struct{ name, js string }{
+		{"select box of a row", `document.querySelector('input[data-item-pick]')`},
+		{"select all shown", `document.querySelector('input[data-item-pick-all="deferred"]')`},
+		{"Delete selected", `document.querySelector('button[data-item-delete="deferred"]')`},
+		{"bin of a row", `document.querySelector('button.act-del')`},
+		{"priority chip", `document.querySelector('button[data-act-priority="high"]')`},
+		{"severity chip", `document.querySelector('button[data-act-severity="low"]')`},
+	}
+	for i, c := range controls {
+		browserMust[bool](page, "focus the "+c.name, `(function () {
+			var node = `+c.js+`;
+			node.focus();
+			window.__old = node;
+			return document.activeElement === node;
+		})()`)
+		// A learning is a change of the Activity input, so the next snapshot draws the tab again.
+		browserSeedItem(t, root, items.Item{
+			Kind: items.KindLearning, Key: "trigger-" + strconv.Itoa(i), Body: "A new learning " + strconv.Itoa(i) + ".",
+		})
+		page.wait("a new "+c.name+" that holds the focus", `(function () {
+			var node = `+c.js+`;
+			return !!node && node !== window.__old && !document.contains(window.__old) && document.activeElement === node;
+		})()`)
+	}
+
+	after := browserItemFiles(t, root)
+	for name, content := range before {
+		if after[name] != content {
+			t.Errorf("file %s changed; the focus must change no file", name)
+		}
+	}
+	if want := len(before) + len(controls); len(after) != want {
+		t.Errorf("item files = %d; want %d (the seeds and one learning for each control)", len(after), want)
+	}
+	if got := page.text(".act-picked"); got != "1 selected" {
+		t.Errorf("the selection after the snapshots = %q; want %q", got, "1 selected")
+	}
+}
+
+// TestViewJS_DeleteBatchMax reads view.js and compares DELETE_BATCH_MAX with
+// items.MaxIDs, the most ids that the server takes in one delete. It needs no
+// browser.
+func TestViewJS_DeleteBatchMax(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("static", "view.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`var DELETE_BATCH_MAX = (\d+);`).FindSubmatch(src)
+	if m == nil {
+		t.Fatal("view.js has no line `var DELETE_BATCH_MAX = <number>;`")
+	}
+	got, err := strconv.Atoi(string(m[1]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != items.MaxIDs {
+		t.Errorf("DELETE_BATCH_MAX = %d in view.js; want items.MaxIDs = %d", got, items.MaxIDs)
 	}
 }
