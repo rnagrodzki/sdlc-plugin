@@ -385,6 +385,8 @@ func dashboardRecentLearnings(root string, now time.Time) ([]DashboardLearning, 
 			Heading: dashboardLearningHeading(entry),
 			RunID:   runID,
 			Branch:  branch,
+			// [] when empty, never null.
+			RepeatIDs: []string{},
 		})
 	}
 
@@ -545,6 +547,8 @@ func dashboardBuildDeferred(w *history.FileWriter) ([]DashboardDeferred, error) 
 				File:        it.File,
 				Line:        it.Line,
 				Reason:      it.Reason,
+				// [] when empty, never null.
+				RepeatIDs: []string{},
 			})
 		}
 	}

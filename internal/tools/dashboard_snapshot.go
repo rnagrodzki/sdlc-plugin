@@ -532,28 +532,41 @@ type DashboardCommandGroup struct {
 	LastAt   string   `json:"lastAt"`
 }
 
-// DashboardLearning is one learnings entry of a repo.
+// DashboardLearning is one learnings entry of a repo. Repeats counts the
+// later entries that repeat this one, and RepeatIDs lists their ids. RepeatIDs
+// is [] when empty, never null. InGit is true when git holds the item file.
 type DashboardLearning struct {
-	Date    string `json:"date"`
-	Heading string `json:"heading"`
-	RunID   string `json:"runId"`
-	Branch  string `json:"branch"`
+	ID        string   `json:"id"`
+	Created   string   `json:"created"`
+	Date      string   `json:"date"`
+	Heading   string   `json:"heading"`
+	RunID     string   `json:"runId"`
+	Branch    string   `json:"branch"`
+	Repeats   int      `json:"repeats"`
+	RepeatIDs []string `json:"repeatIds"`
+	InGit     bool     `json:"inGit"`
 }
 
 // DashboardDeferred is one open deferred item of a repo. Priority is
 // "high", "medium", or "low". Created, Source, Severity, File, Line and
 // Reason mirror history.DeferredIssue. None of them has omitempty: a value
 // the record does not hold serializes as "" or 0, never null or a missing key.
+// Repeats counts the later items that repeat this one, and RepeatIDs lists
+// their ids. RepeatIDs is [] when empty, never null. InGit is true when git
+// holds the item file.
 type DashboardDeferred struct {
-	ID          string `json:"id"`
-	Priority    string `json:"priority"`
-	Description string `json:"description"`
-	Created     string `json:"created"`
-	Source      string `json:"source"`
-	Severity    string `json:"severity"`
-	File        string `json:"file"`
-	Line        int    `json:"line"`
-	Reason      string `json:"reason"`
+	ID          string   `json:"id"`
+	Priority    string   `json:"priority"`
+	Description string   `json:"description"`
+	Created     string   `json:"created"`
+	Source      string   `json:"source"`
+	Severity    string   `json:"severity"`
+	File        string   `json:"file"`
+	Line        int      `json:"line"`
+	Reason      string   `json:"reason"`
+	Repeats     int      `json:"repeats"`
+	RepeatIDs   []string `json:"repeatIds"`
+	InGit       bool     `json:"inGit"`
 }
 
 // CollectDashboardSnapshot reads the pipeline state of every repo in roots
@@ -564,8 +577,8 @@ type DashboardDeferred struct {
 // snapshot.
 //
 // The large append-only source files of a repo (evidence lines, runs.jsonl,
-// the learnings log and deferred.json) are parsed again only when their size
-// or modification time changes. After the collect, the parse cache drops the
+// and the item files) are parsed again only when their names, sizes or
+// modification times change. After the collect, the parse cache drops the
 // data of each repo that is not in roots.
 func CollectDashboardSnapshot(roots []string, now time.Time, version string) DashboardSnapshot {
 	snap := DashboardSnapshot{

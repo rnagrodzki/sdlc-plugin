@@ -22,24 +22,21 @@ import (
 // returning null for the same input.
 var ErrNoFrontmatter = errors.New("frontmatter: missing YAML frontmatter block (--- delimiters)")
 
-// Parse extracts the leading "---\n...\n---" frontmatter block from src and
-// decodes it as YAML, returning the decoded mapping and the trimmed
-// remainder of the document as body.
+// Split cuts src at its leading "---\n...\n---" frontmatter block. It returns
+// the YAML text between the two delimiter lines and the text after the closing
+// delimiter, with no YAML decoding and no trimming of the body.
 //
 // Extraction mirrors the source regexes exactly, including their quirks:
 //   - the block must start at byte 0 with "---\n" (extractFrontmatter's
 //     "^---\n" anchor has no multiline flag, so it does not match a
 //     "---" line appearing after leading whitespace or blank lines)
-//   - the frontmatter content runs up to the first subsequent occurrence of
-//     "\n---" (a non-greedy match, not anchored to end-of-line)
-//   - body is everything after that closing delimiter, with at most one
-//     leading newline stripped, then trimmed of surrounding whitespace
-//     (extractBody's trailing ".trim()")
+//   - the header runs up to the first subsequent occurrence of "\n---" (a
+//     non-greedy match, not anchored to end-of-line)
+//   - the body is everything after that closing delimiter, with at most one
+//     leading newline stripped. Split leaves the rest of the body unchanged.
 //
-// When src has no frontmatter block, Parse returns ErrNoFrontmatter. When
-// the frontmatter block cannot be decoded as YAML, Parse returns the
-// underlying yaml.v3 error.
-func Parse(src []byte) (meta map[string]any, body []byte, err error) {
+// When src has no frontmatter block, Split returns ErrNoFrontmatter.
+func Split(src []byte) (header, body []byte, err error) {
 	const openDelim = "---\n"
 	const closeDelim = "\n---"
 
@@ -53,11 +50,31 @@ func Parse(src []byte) (meta map[string]any, body []byte, err error) {
 	if closeIdx == -1 {
 		return nil, nil, ErrNoFrontmatter
 	}
-	rawFrontmatter := rest[:closeIdx]
+	afterClose := rest[closeIdx+len(closeDelim):]
+	afterClose = strings.TrimPrefix(afterClose, "\n")
+
+	return []byte(rest[:closeIdx]), []byte(afterClose), nil
+}
+
+// Parse extracts the leading "---\n...\n---" frontmatter block from src and
+// decodes it as YAML, returning the decoded mapping and the trimmed
+// remainder of the document as body.
+//
+// Parse splits src with Split, so it has the same extraction rules. The body
+// is trimmed of surrounding whitespace (extractBody's trailing ".trim()").
+//
+// When src has no frontmatter block, Parse returns ErrNoFrontmatter. When
+// the frontmatter block cannot be decoded as YAML, Parse returns the
+// underlying yaml.v3 error.
+func Parse(src []byte) (meta map[string]any, body []byte, err error) {
+	header, rawBody, err := Split(src)
+	if err != nil {
+		return nil, nil, err
+	}
 
 	meta = map[string]any{}
-	if strings.TrimSpace(rawFrontmatter) != "" {
-		if err := yaml.Unmarshal([]byte(rawFrontmatter), &meta); err != nil {
+	if strings.TrimSpace(string(header)) != "" {
+		if err := yaml.Unmarshal(header, &meta); err != nil {
 			return nil, nil, err
 		}
 		if meta == nil {
@@ -65,9 +82,5 @@ func Parse(src []byte) (meta map[string]any, body []byte, err error) {
 		}
 	}
 
-	afterClose := rest[closeIdx+len(closeDelim):]
-	afterClose = strings.TrimPrefix(afterClose, "\n")
-	bodyStr := strings.TrimSpace(afterClose)
-
-	return meta, []byte(bodyStr), nil
+	return meta, []byte(strings.TrimSpace(string(rawBody))), nil
 }

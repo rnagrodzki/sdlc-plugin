@@ -167,6 +167,20 @@ func TestDashboardFixture_MatchesContract(t *testing.T) {
 	}
 }
 
+// dashboardFixtureCoverItem records which item cases a row of kind covers:
+// in git, not in git, and with a repeat. A repeat counts only when the repeat
+// count matches the list of repeat ids.
+func dashboardFixtureCoverItem(seen map[string]bool, kind string, inGit bool, repeats int, repeatIDs []string) {
+	if inGit {
+		seen[kind+" item in git"] = true
+	} else {
+		seen[kind+" item not in git"] = true
+	}
+	if repeats > 0 && len(repeatIDs) == repeats {
+		seen[kind+" item with a repeat"] = true
+	}
+}
+
 // dashboardFixtureNullAllowed reports whether a null at path is legal. Only
 // the completedAt of a pipeline may be null: a step time is absent, never
 // null.
@@ -215,6 +229,12 @@ func TestDashboardFixture_CoversContentTable(t *testing.T) {
 		}
 		for _, h := range repo.History {
 			seen["outcome:"+h.Outcome] = true
+		}
+		for _, d := range repo.Deferred {
+			dashboardFixtureCoverItem(seen, "deferred", d.InGit, d.Repeats, d.RepeatIDs)
+		}
+		for _, l := range repo.Learnings {
+			dashboardFixtureCoverItem(seen, "learning", l.InGit, l.Repeats, l.RepeatIDs)
 		}
 		if dashboardFixturePairedPlan(repo.History) {
 			seen["paired plan time"] = true
@@ -292,6 +312,8 @@ func TestDashboardFixture_CoversContentTable(t *testing.T) {
 		"running pipeline with attention", "guardrail counts", "result line", "round totals", "repair limit",
 		"finding outcome", "review plan", "dimension with a wave", "skipped dimension with a reason",
 		"running plan with attention", "lone wait of each kind", "review queue with every status", "paired plan time",
+		"deferred item in git", "deferred item not in git", "deferred item with a repeat",
+		"learning item in git", "learning item not in git", "learning item with a repeat",
 	}
 	for _, step := range []string{StepPending, StepInProgress, StepCompleted, StepSkipped, StepFailed} {
 		required = append(required, "step:"+step)

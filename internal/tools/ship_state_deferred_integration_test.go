@@ -17,6 +17,8 @@ import (
 
 	"github.com/rnagrodzki/sdlc-plugin/internal/history"
 	"github.com/rnagrodzki/sdlc-plugin/internal/mcpserver"
+	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
+	"github.com/rnagrodzki/sdlc-plugin/internal/state"
 )
 
 // callRegisteredShipStateText calls the registered ship_state tool over an
@@ -562,5 +564,170 @@ func assertDeferredListError(t *testing.T, err error, msg, sugg string) {
 	}
 	if de.Msg != msg || de.Suggestion != sugg {
 		t.Errorf("error = {%q, %q}, want {%q, %q}", de.Msg, de.Suggestion, msg, sugg)
+	}
+}
+
+// TestIntegration_ShipStateDeferSetsFixRow calls the registered ship_state
+// tool for init, for healing_record kind fix-progress with status queued, and
+// then for defer on the same finding. The fix row on disk must move from
+// queued to deferred and carry the deferredId of the run entry, which is the
+// id of the row in deferred.json. The output of the defer call must echo the
+// row write with the prior status.
+func TestIntegration_ShipStateDeferSetsFixRow(t *testing.T) {
+	const branch = "feat/defer-row-int"
+	dir := shipStateIntegrationRepo(t, branch)
+	if res, text := callRegisteredShipStateText(t, map[string]any{"action": "init"}); res.IsError {
+		t.Fatalf("init: %s", text)
+	}
+
+	res, text := callRegisteredShipStateText(t, map[string]any{
+		"action": "healing_record",
+		"step":   "received-review",
+		"detail": map[string]any{
+			"kind": "fix-progress", "origin": "local-review", "severity": "low",
+			"file": "a.go", "line": 12, "title": "t", "status": "queued",
+		},
+	})
+	if res.IsError {
+		t.Fatalf("healing_record returned a tool error:\n%s", text)
+	}
+
+	res, text = callRegisteredShipStateText(t, map[string]any{
+		"action": "defer",
+		"detail": map[string]any{"severity": "low", "file": "a.go", "line": 12, "title": "t"},
+	})
+	if res.IsError {
+		t.Fatalf("defer returned a tool error:\n%s", text)
+	}
+	if want := "Fix-progress row set to deferred (was queued)."; !strings.Contains(text, want) {
+		t.Errorf("defer output missing %q:\n%s", want, text)
+	}
+
+	st, err := state.Find(dir, "ship", branch)
+	if err != nil || st == nil {
+		t.Fatalf("state.Find = %v, %v — want the ship state", st, err)
+	}
+	findings, _ := st.Data["deferredFindings"].([]any)
+	if len(findings) != 1 {
+		t.Fatalf("deferredFindings = %v, want one entry", findings)
+	}
+	entry, _ := findings[0].(map[string]any)
+	entryID, _ := entry["deferredId"].(string)
+	rows := readDeferredFile(t, dir)
+	if len(rows) != 1 || entryID == "" || rows[0].ID != entryID {
+		t.Fatalf("deferredFindings[0].deferredId = %q, deferred.json rows = %+v, want one row with that id", entryID, rows)
+	}
+
+	healing, _ := st.Data["healing"].(map[string]any)
+	fixRows, _ := healing["fixProgress"].([]any)
+	if len(fixRows) != 1 {
+		t.Fatalf("fixProgress = %v, want one row", fixRows)
+	}
+	row, _ := fixRows[0].(map[string]any)
+	if row["status"] != "deferred" || row["deferredId"] != entryID {
+		t.Errorf("fix row = %v, want status deferred and deferredId %s", row, entryID)
+	}
+}
+
+// TestShipState_HistoryErrorMsgsNameWriterPath pins the file path printed in
+// each history InfraError. The path comes from the FileWriter accessors, so it
+// must equal where the writer puts the file.
+func TestShipState_HistoryErrorMsgsNameWriterPath(t *testing.T) {
+	cases := []struct {
+		name string
+		in   ShipStateIn
+		file string
+	}{
+		{"history_record", ShipStateIn{Action: "history_record", Detail: map[string]any{"skill": "ship", "outcome": "success"}}, "runs.jsonl"},
+		{"deferred_add", ShipStateIn{Action: "deferred_add", Detail: map[string]any{"id": "d1", "description": "x"}}, "deferred.json"},
+		{"deferred_resolve", ShipStateIn{Action: "deferred_resolve", Detail: map[string]any{"id": "d1"}}, "deferred.json"},
+		{"deferred_list", ShipStateIn{Action: "deferred_list"}, "deferred.json"},
+		{"deferred_propose_followups", ShipStateIn{Action: "deferred_propose_followups"}, "deferred.json"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(root, paths.DataDir), 0o755); err != nil {
+				t.Fatalf("setup: %v", err)
+			}
+			// A regular file where the history directory belongs makes every
+			// history read and write fail, on any platform.
+			historyPath := filepath.Join(root, paths.DataDir, "history")
+			if err := os.WriteFile(historyPath, []byte("x"), 0o644); err != nil {
+				t.Fatalf("setup: %v", err)
+			}
+
+			_, err := shipState(root, root, tc.in, fixedNow(time.Now()))
+
+			var infraErr *mcpserver.InfraError
+			if !errors.As(err, &infraErr) {
+				t.Fatalf("error = %v (%T), want *mcpserver.InfraError", err, err)
+			}
+			if want := filepath.Join(historyPath, tc.file); !strings.Contains(infraErr.Msg, want) {
+				t.Errorf("Msg = %q, want it to contain %q", infraErr.Msg, want)
+			}
+		})
+	}
+}
+
+// TestShipState_Defer_NoStateForBranch pins the one deliberate exception to
+// the no-state-means-data-error rule above: defer falls back to a
+// history-only record (see TestShipState_Defer_StatelessFallback) instead of
+// failing, so it must succeed here where every other action errors.
+func TestShipState_Defer_NoStateForBranch(t *testing.T) {
+	dir := t.TempDir()
+	useMemHistory(t)
+	_, err := shipState(dir, dir, ShipStateIn{
+		Action: "defer",
+		Detail: shipErrWithBranch(map[string]any{"severity": "low", "file": "a.go", "title": "t"}),
+	}, shipErrNow)
+	if err != nil {
+		t.Fatalf("defer with no ship state: want success via the history-only fallback, got: %v", err)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// history_record / deferred_*: storage failures that need no permission bits
+// ---------------------------------------------------------------------------
+
+// TestShipState_HistoryStorageFailures verifies the error type of each
+// history_record and deferred_* action when the history path is a regular file,
+// and when deferred.json is corrupt (a DataError, because only a hand edit of
+// the file fixes it).
+func TestShipState_HistoryStorageFailures(t *testing.T) {
+	const (
+		historyIsFile   = "history path is a regular file"
+		corruptDeferred = "deferred.json is corrupt"
+	)
+	tests := []struct {
+		name     string
+		setup    string
+		in       ShipStateIn
+		wantKind shipErrKind
+	}{
+		{"history_record", historyIsFile, ShipStateIn{Action: "history_record", Detail: map[string]any{"skill": "ship", "outcome": "success"}}, shipErrInfra},
+		{"deferred_add", historyIsFile, ShipStateIn{Action: "deferred_add", Detail: map[string]any{"id": "d1", "description": "later"}}, shipErrInfra},
+		{"deferred_list", historyIsFile, ShipStateIn{Action: "deferred_list"}, shipErrInfra},
+		{"deferred_propose_followups", historyIsFile, ShipStateIn{Action: "deferred_propose_followups"}, shipErrInfra},
+		{"deferred_resolve", historyIsFile, ShipStateIn{Action: "deferred_resolve", Detail: map[string]any{"id": "d1"}}, shipErrInfra},
+		// A corrupt deferred.json is a DataError for every deferred_* action,
+		// as for deferred_add (see TestShipStateDeferredAdd_StoreFailures in
+		// ship_state_test.go): only a hand edit of the file fixes it.
+		{"deferred_list on corrupt file", corruptDeferred, ShipStateIn{Action: "deferred_list"}, shipErrData},
+		{"deferred_propose_followups on corrupt file", corruptDeferred, ShipStateIn{Action: "deferred_propose_followups"}, shipErrData},
+		{"deferred_resolve on corrupt file", corruptDeferred, ShipStateIn{Action: "deferred_resolve", Detail: map[string]any{"id": "d1"}}, shipErrData},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			switch tt.setup {
+			case historyIsFile:
+				writeFile(t, historyDir(root), "not a directory")
+			case corruptDeferred:
+				writeFile(t, filepath.Join(historyDir(root), "deferred.json"), "{garbage")
+			}
+			_, err := shipState(root, root, tt.in, shipErrNow)
+			requireShipErr(t, err, tt.wantKind)
+		})
 	}
 }

@@ -508,10 +508,12 @@ func TestDashboardActivity_Deferred_CarriesMetadata(t *testing.T) {
 			ID: "d-full", Priority: history.PriorityHigh, Description: "full item",
 			Created: "2026-10-02T00:00:00Z", Source: "review",
 			Severity: "high", File: "internal/tools/x.go", Line: 42, Reason: history.ReasonNeedsDirection,
+			RepeatIDs: []string{},
 		},
 		{
 			ID: "d-bare", Priority: history.PriorityHigh, Description: "bare item",
 			Created: "2026-10-03T00:00:00Z", Source: "ship",
+			RepeatIDs: []string{},
 		},
 	}
 	if !reflect.DeepEqual(got, want) {
