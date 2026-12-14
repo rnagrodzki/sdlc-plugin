@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.6.7] - 2026-12-14
+
+### RC 1
+
+- Release scripts start git and gh with argument lists and no shell, so crafted tag names, prefixes and paths cannot run commands.
+- Only exact RC tags count when the scripts pick the next RC number. The Go code and the scripts now agree on the RC tag form.
+- The promotion commit includes the changelog cleanup of the RC sections.
+- A failed git or gh call now reports its cause instead of reading as a negative answer.
+
+### RC 2
+
+Ship and execute refuse a preplan topic file or a file with no task headings. Use `/sdlc:plan` first.
+
+### RC 3
+
+- Deferred items and learnings are stored as committed item files instead of a local store
+- Ship commits item files at four pipeline points, and the log step runs before pr
+- Dashboard reads items from item files and adds Activity tab item lists with editing
+- Old deferred and learnings stores, routes, and readers are removed
+- Guardrail checks added for skill replies and MCP handlers
+
 ## [0.6.6] - 2026-12-12
 
 ### RC 1
