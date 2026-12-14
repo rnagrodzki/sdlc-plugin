@@ -240,8 +240,8 @@ func TestExecState_IssueDraft_WritesItemFile(t *testing.T) {
 	if !out.Added || out.TotalDrafts != 1 {
 		t.Errorf("out = %+v, want Added=true TotalDrafts=1", out)
 	}
-	if _, err := os.Stat(filepath.Join(root, paths.DataDir, "history", "deferred.json")); !os.IsNotExist(err) {
-		t.Errorf("deferred.json exists (err %v), want it not written", err)
+	if _, err := os.Stat(paths.HistoryDir(root)); !os.IsNotExist(err) {
+		t.Errorf("history directory exists (err %v), want nothing written there", err)
 	}
 }
 

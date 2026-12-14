@@ -2531,7 +2531,7 @@ func healingLineKey(v any) any {
 //     With detail.deferredId it first deletes the item files of that id in
 //     workDir (an item with no file counts as resolved), then sets
 //     fixedInRun:true on the deferredFindings entries with that deferredId
-//     (healingResolveDeferred). A failed delete gives a warning and no error.
+//     (healingCloseDeferred). A failed delete gives a warning and no error.
 //   - hardened upserts data.healing.hardened by trigger: a "done" record
 //     replaces a "started" one in place, and every other repeat is a
 //     duplicate. Triggers match as hardenTriggerMatches says: equal, or a
@@ -2614,7 +2614,7 @@ func shipStateHealingRecord(root, workDir string, in ShipStateIn, now func() tim
 		// The item files go before the state write, so a failed state write
 		// leaves the item closed and the flag unset: a retry finds no file
 		// (no-op) and sets the flag.
-		deferred, err = healingResolveDeferred(workDir, st, deferredID)
+		deferred, err = healingCloseDeferred(workDir, st, deferredID)
 		if err != nil {
 			return nil, err
 		}
@@ -2658,7 +2658,7 @@ func healingNoLiveRun(kind string, record map[string]any) ShipHealingRecordOut {
 	return out
 }
 
-// healingDeferredResult is the outcome of healingResolveDeferred.
+// healingDeferredResult is the outcome of healingCloseDeferred.
 type healingDeferredResult struct {
 	// AlreadyResolved is true when the item had no file before this call.
 	AlreadyResolved bool
@@ -2670,7 +2670,7 @@ type healingDeferredResult struct {
 	Warning string
 }
 
-// healingResolveDeferred handles the deferredId of a fixed record on the live
+// healingCloseDeferred handles the deferredId of a fixed record on the live
 // run st. It finds every deferredFindings entry with that deferredId, deletes
 // the item files of that id in workDir, and then sets fixedInRun:true on each
 // entry in memory (the caller writes st). An id with no file counts as resolved
@@ -2681,7 +2681,7 @@ type healingDeferredResult struct {
 // An id that no entry carries is a DomainError. A deferredFindings key that is
 // not a list is a DataError that names st.Path. On any error no entry and no
 // file is changed.
-func healingResolveDeferred(workDir string, st *state.State, id string) (healingDeferredResult, error) {
+func healingCloseDeferred(workDir string, st *state.State, id string) (healingDeferredResult, error) {
 	var out healingDeferredResult
 	findings, isList := st.Data["deferredFindings"].([]any)
 	if raw, present := st.Data["deferredFindings"]; present && raw != nil && !isList {

@@ -9996,11 +9996,11 @@ func TestShipStateHealingRecord_FixedDeferredIDStateWriteFails(t *testing.T) {
 	}
 }
 
-// TestHealingResolveDeferred_SetsEveryEntryWithTheID pins that every run
+// TestHealingCloseDeferred_SetsEveryEntryWithTheID pins that every run
 // entry with the deferredId gets the flag (two defers in one group), entries
 // with another id or of another type are left as they are, and a second call
 // reports no flag change.
-func TestHealingResolveDeferred_SetsEveryEntryWithTheID(t *testing.T) {
+func TestHealingCloseDeferred_SetsEveryEntryWithTheID(t *testing.T) {
 	const d1, d2 = "20260101T000000Z-aaaaaa", "20260101T000000Z-bbbbbb"
 	root := t.TempDir()
 	writeItemFile(t, root, d1, "deferred", "k1", "x")
@@ -10009,7 +10009,7 @@ func TestHealingResolveDeferred_SetsEveryEntryWithTheID(t *testing.T) {
 	a, b := map[string]any{"deferredId": d1}, map[string]any{"deferredId": d1}
 	st := &state.State{Path: "ship.json", Data: map[string]any{"deferredFindings": []any{a, "not an object", other, b}}}
 
-	got, err := healingResolveDeferred(root, st, d1)
+	got, err := healingCloseDeferred(root, st, d1)
 	if want := (healingDeferredResult{FlagChanged: true}); err != nil || got != want {
 		t.Fatalf("first call = %+v, %v, want %+v", got, err, want)
 	}
@@ -10022,18 +10022,18 @@ func TestHealingResolveDeferred_SetsEveryEntryWithTheID(t *testing.T) {
 	if files := itemFileNames(t, root); !slices.Equal(files, []string{d2 + ".md"}) {
 		t.Errorf("item files = %v, want only %s.md", files, d2)
 	}
-	got, err = healingResolveDeferred(root, st, d1)
+	got, err = healingCloseDeferred(root, st, d1)
 	if want := (healingDeferredResult{AlreadyResolved: true}); err != nil || got != want {
 		t.Errorf("second call = %+v, %v, want %+v", got, err, want)
 	}
 }
 
-// TestHealingResolveDeferred_DeferredFindingsNotAList pins how a damaged
+// TestHealingCloseDeferred_DeferredFindingsNotAList pins how a damaged
 // deferredFindings key is told from a missing one: a key that exists and is
 // not a list (a string, an object, a number) is a DataError that names the
 // state path and the recovery, and a key that is absent or null is the
 // unknown-id DomainError. The item file stays in every case.
-func TestHealingResolveDeferred_DeferredFindingsNotAList(t *testing.T) {
+func TestHealingCloseDeferred_DeferredFindingsNotAList(t *testing.T) {
 	const d1 = "20260101T000000Z-aaaaaa"
 	tests := []struct {
 		name     string
@@ -10053,7 +10053,7 @@ func TestHealingResolveDeferred_DeferredFindingsNotAList(t *testing.T) {
 			writeItemFile(t, root, d1, "deferred", "k1", "x")
 			st := &state.State{Path: "ship.json", Data: tt.data}
 
-			_, err := healingResolveDeferred(root, st, d1)
+			_, err := healingCloseDeferred(root, st, d1)
 			text, _ := requireShipErr(t, err, tt.wantKind)
 			if !strings.Contains(text, tt.wantText) {
 				t.Errorf("error text = %q, want it to contain %q", text, tt.wantText)

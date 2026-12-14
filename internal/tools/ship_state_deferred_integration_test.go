@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
@@ -69,22 +68,6 @@ func shipStateIntegrationRepo(t *testing.T, branch string) string {
 	checkoutBranch(t, dir, branch)
 	t.Chdir(dir)
 	return dir
-}
-
-// readDeferredFile reads .sdlc-v2/history/deferred.json under root straight
-// from disk, so a test sees the persisted rows and not a store's view of them.
-// Only execute_state issue-draft still writes that file.
-func readDeferredFile(t *testing.T, root string) []history.DeferredIssue {
-	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(root, ".sdlc-v2", "history", "deferred.json"))
-	if err != nil {
-		t.Fatalf("read deferred.json: %v", err)
-	}
-	var rows []history.DeferredIssue
-	if err := json.Unmarshal(raw, &rows); err != nil {
-		t.Fatalf("decode deferred.json %q: %v", raw, err)
-	}
-	return rows
 }
 
 // shipStateCall calls the registered ship_state tool and returns its text. A
@@ -150,53 +133,6 @@ func TestIntegration_ShipStateDefer_NeedsDirectionRepeats(t *testing.T) {
 		t.Errorf("item files after the repeated text = %v, want them unchanged: %v", after, before)
 	}
 	wantTexts(t, third, "Deferred item "+id+" already holds this text. No item file written.", "No new text, no file. Continue.")
-}
-
-// TestIntegration_ShipStateDeferredActions_NeverUseDeferredJSON calls each of
-// the six deferred actions through the registered tool while deferred.json does
-// not parse. No action reads the file, so each call succeeds, and no action
-// writes it.
-func TestIntegration_ShipStateDeferredActions_NeverUseDeferredJSON(t *testing.T) {
-	const branch = "feat/no-json-int"
-	dir := shipStateIntegrationRepo(t, branch)
-	historyPath := historyDir(dir)
-	writeFile(t, filepath.Join(historyPath, "deferred.json"), "{garbage")
-	shipStateCall(t, "init", nil)
-
-	finding := map[string]any{"severity": "medium", "file": "internal/a.go", "title": "unchecked error"}
-	shipStateCall(t, "defer", finding)
-	deferID := storedDeferred(t, dir)[0].ID
-	if got := shipStateDeferredEntries(t, dir, branch)[0]["deferredId"]; got != deferID {
-		t.Errorf("deferredFindings[0].deferredId = %v, want %s", got, deferID)
-	}
-
-	out := shipStateCall(t, "deferred_add", map[string]any{"id": "harden-pending-plan", "description": "plan A is pending"})
-	wantTexts(t, out, "Item file written. The next commit_apply commits it.", "changed: true")
-	out = shipStateCall(t, "deferred_list", nil)
-	wantTexts(t, out, deferID, "harden-pending-plan", "openCount: 2")
-	out = shipStateCall(t, "deferred_propose_followups", nil)
-	wantTexts(t, out, deferID, "openCount: 2")
-
-	out = shipStateCall(t, "healing_record", map[string]any{
-		"kind": "fixed", "origin": "local-review", "file": "internal/a.go", "title": "unchecked error",
-		"severity": "medium", "deferredId": deferID,
-	})
-	wantTexts(t, out, "deferred item "+deferID+" resolved. Continue the fix pass.")
-	out = shipStateCall(t, "deferred_resolve", map[string]any{"id": "harden-pending-plan"})
-	wantTexts(t, out, "Item files deleted. The next commit_apply commits the delete.")
-	out = shipStateCall(t, "deferred_list", nil)
-	wantTexts(t, out, "openCount: 0", "(none)", "No open deferred items.")
-
-	if files := itemFileNames(t, dir); len(files) != 0 {
-		t.Errorf("item files = %v, want none", files)
-	}
-	if got := string(shipErrReadFile(t, filepath.Join(historyPath, "deferred.json"))); got != "{garbage" {
-		t.Errorf("deferred.json = %q, want it unchanged", got)
-	}
-	entries, err := os.ReadDir(historyPath)
-	if err != nil || len(entries) != 1 {
-		t.Errorf("history directory = %v, %v, want deferred.json only", entries, err)
-	}
 }
 
 // TestIntegration_ShipStateDeferredActions_LinkedWorktree calls each of the six

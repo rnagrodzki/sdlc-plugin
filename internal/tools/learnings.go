@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -13,7 +12,6 @@ import (
 
 	"github.com/rnagrodzki/sdlc-plugin/internal/items"
 	"github.com/rnagrodzki/sdlc-plugin/internal/mcpserver"
-	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
 	"github.com/rnagrodzki/sdlc-plugin/internal/worktree"
 )
 
@@ -28,12 +26,6 @@ const (
 	learningsReadDefault = 50
 	learningsOffsetMax   = items.ListMaxFiles // 20000
 )
-
-// learningsLogPath returns the absolute path to the old learnings log file. No
-// action of learnings_log reads or writes it.
-func learningsLogPath(root string) string {
-	return filepath.Join(root, paths.DataDir, paths.LearningsSubdir, "log.md")
-}
 
 // LearningsLogIn is the input for the learnings_log tool.
 type LearningsLogIn struct {
@@ -347,35 +339,6 @@ func learningsRemove(worktreeRoot string, ids []string) (LearningsLogOut, error)
 		out.Next += " " + itemsAccessRecovery
 	}
 	return out, nil
-}
-
-// learningsSplitEntries splits log content into its header and its entries.
-// Entries are blocks separated by a blank line ("\n\n"); the first block is
-// the header and is never an entry. A block holding only whitespace (left by
-// three or more newlines in a row) is not an entry either.
-func learningsSplitEntries(content string) (header string, entries []string) {
-	blocks := strings.Split(content, "\n\n")
-	entries = make([]string, 0, len(blocks)-1)
-	for _, b := range blocks[1:] {
-		if strings.TrimSpace(b) != "" {
-			entries = append(entries, b)
-		}
-	}
-	return blocks[0], entries
-}
-
-// learningsJoin rebuilds a learnings log from its header and kept entries. The
-// caller passes each kept entry without trailing newlines.
-func learningsJoin(header string, kept []string) string {
-	var out strings.Builder
-	out.WriteString(strings.TrimRight(header, "\n"))
-	out.WriteString("\n")
-	if len(kept) > 0 {
-		out.WriteString("\n")
-		out.WriteString(strings.Join(kept, "\n\n"))
-		out.WriteString("\n")
-	}
-	return out.String()
 }
 
 // learningsRecentWindow bounds how many of the most-recently appended

@@ -103,8 +103,9 @@ func ProjectDir(root string) string {
 
 // HistoryDir returns the absolute path to the durable history directory for a
 // given project root. It is what internal/history.NewFileWriter expects; the
-// individual file names inside it (runs.jsonl, deferred.json) belong to that
-// package and are reached through FileWriter.RunsPath / FileWriter.DeferredPath.
+// file name inside it (runs.jsonl) belongs to that package and is reached
+// through FileWriter.RunsPath. Deferred items are not stored here: they are
+// item files (see ItemsDir).
 func HistoryDir(root string) string {
 	return filepath.Join(root, DataDir, HistorySubdir)
 }
