@@ -113,8 +113,8 @@ func TestExecState_Init(t *testing.T) {
 	if data["skill"] != "execute" {
 		t.Errorf("skill = %v, want execute", data["skill"])
 	}
-	if data["planPath"] != "plan.md" {
-		t.Errorf("planPath = %v, want plan.md", data["planPath"])
+	if want := filepath.Join(root, "plan.md"); data["planPath"] != want {
+		t.Errorf("planPath = %v, want the absolute path %v", data["planPath"], want)
 	}
 
 	if m["migration"] != nil {
@@ -392,35 +392,197 @@ func TestExecState_Init_NoPlannedTasksWithoutReadablePlan(t *testing.T) {
 	}
 }
 
-// TestExecState_Init_PlannedTasksEmptyForPlanWithoutTaskHeadings covers a
-// readable plan that has no "### Task N:" heading: the key is present and
-// empty, so a reader can tell it from a run that never read a plan.
-func TestExecState_Init_PlannedTasksEmptyForPlanWithoutTaskHeadings(t *testing.T) {
-	root := t.TempDir()
-	seedInitConfig(t, root)
-	planPath := filepath.Join(root, "plan.md")
-	writeFile(t, planPath, "# Plan\n\nNo task headings here.\n")
+// treeListing returns every path under root, with its size, as one sorted
+// list. Two listings that are equal mean that nothing was written.
+func treeListing(t *testing.T, root string) []string {
+	t.Helper()
+	var out []string
+	err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		out = append(out, fmt.Sprintf("%s %d", path, info.Size()))
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(out)
+	return out
+}
 
-	result, err := executeState(root, root, ExecuteStateIn{
+// planRefusalFix is the Suggestion that a PS1 refusal holds for path. A PS3
+// refusal adds planRefusalNoHand.
+func planRefusalFix(path string) string {
+	return fmt.Sprintf("Run /sdlc:plan %q first. Then give the plan file that plan writes to /sdlc:ship --plan or /sdlc:execute.", path)
+}
+
+const planRefusalNoHand = " Do not add task headings by hand."
+
+// assertInitRefused runs init on planPath and expects a DomainError with the
+// whole wantMsg and wantFix, no wrapped cause, and no changed file.
+func assertInitRefused(t *testing.T, root, workDir, planPath, wantMsg, wantFix string) {
+	t.Helper()
+	before := treeListing(t, root)
+	_, err := executeState(root, workDir, ExecuteStateIn{
 		Action:   "init",
 		Branch:   "feat/test",
 		Quality:  "standard",
 		PlanPath: planPath,
 	}, fixedClock(testNow))
-	if err != nil {
+	assertPlanRefusal(t, err, wantMsg, wantFix)
+	if after := treeListing(t, root); !reflect.DeepEqual(before, after) {
+		t.Errorf("init wrote files after a refusal:\nbefore %v\nafter  %v", before, after)
+	}
+	if _, statErr := os.Stat(filepath.Join(root, "openspec", "changes")); statErr == nil {
+		t.Errorf("init created an OpenSpec change folder after a refusal")
+	}
+}
+
+// TestExecState_Init_RefusesTopicFile covers a preplan topic file: found by
+// its folder, and found by its first line in a folder of another name.
+func TestExecState_Init_RefusesTopicFile(t *testing.T) {
+	t.Run("in the preplan folder", func(t *testing.T) {
+		root := t.TempDir()
+		seedInitConfig(t, root)
+		path := filepath.Join(root, paths.DataDir, paths.PreplanSubdir, "idea.md")
+		writeFile(t, path, "# Topic\n\n### Task 1: A heading in a topic file\n")
+		assertInitRefused(t, root, root, path,
+			path+" is a preplan topic file, not a plan. It does not lock all technical decisions.",
+			planRefusalFix(path))
+	})
+	t.Run("by the first line", func(t *testing.T) {
+		root := t.TempDir()
+		seedInitConfig(t, root)
+		path := filepath.Join(root, "idea.md")
+		writeFile(t, path, preplanTopicMarker+" idea\n\n### Task 1: A heading in a topic file\n")
+		assertInitRefused(t, root, root, path,
+			path+" is a preplan topic file, not a plan. It does not lock all technical decisions.",
+			planRefusalFix(path))
+	})
+}
+
+// TestExecState_Init_RefusesPlanWithoutTaskHeadings covers a readable file
+// with no task heading, and an empty file. Both are refused with the PS3 text.
+func TestExecState_Init_RefusesPlanWithoutTaskHeadings(t *testing.T) {
+	cases := map[string]string{
+		"no task headings":   "# Plan\n\nNo task headings here.\n",
+		"heading in a fence": "# Plan\n\n```markdown\n### Task 1: In a fence\n```\n",
+		"empty file":         "",
+	}
+	for name, content := range cases {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			seedInitConfig(t, root)
+			path := filepath.Join(root, "plan.md")
+			writeFile(t, path, content)
+			assertInitRefused(t, root, root, path,
+				path+` is not an implementation plan: it has no "### Task N: <title>" heading outside a code fence.`,
+				planRefusalFix(path)+planRefusalNoHand)
+		})
+	}
+}
+
+// TestExecState_Init_EmptyPlanPathStartsRun covers init with no planPath: it
+// starts a run and writes no plannedTasks.
+func TestExecState_Init_EmptyPlanPathStartsRun(t *testing.T) {
+	root := t.TempDir()
+	seedInitConfig(t, root)
+	if _, err := executeState(root, root, ExecuteStateIn{
+		Action: "init", Branch: "feat/test", Quality: "standard",
+	}, fixedClock(testNow)); err != nil {
 		t.Fatalf("init: %v", err)
 	}
+	if _, present := readExecState(t, root, "feat/test")["plannedTasks"]; present {
+		t.Error("plannedTasks present, want the key absent")
+	}
+}
 
+// TestExecState_Init_RelativePlanPathUsesWorktree covers a relative planPath:
+// it resolves from the active worktree, not from the main root, and the state
+// stores the absolute path of the file that init read.
+func TestExecState_Init_RelativePlanPathUsesWorktree(t *testing.T) {
+	root, worktree := t.TempDir(), t.TempDir()
+	seedInitConfig(t, root)
+	writeFile(t, filepath.Join(worktree, "plan.md"), "# Plan\n\n### Task 1: From the worktree\n")
+
+	if _, err := executeState(root, worktree, ExecuteStateIn{
+		Action: "init", Branch: "feat/test", Quality: "standard", PlanPath: "plan.md",
+	}, fixedClock(testNow)); err != nil {
+		t.Fatalf("init: %v", err)
+	}
+	want := []any{map[string]any{"id": "1", "name": "From the worktree"}}
 	data := readExecState(t, root, "feat/test")
-	got, present := data["plannedTasks"]
-	if !present {
-		t.Fatal("plannedTasks key absent, want an empty array")
+	if got := data["plannedTasks"]; !reflect.DeepEqual(got, want) {
+		t.Errorf("plannedTasks = %#v, want %#v", got, want)
 	}
-	list, ok := got.([]any)
-	if !ok || len(list) != 0 {
-		t.Errorf("plannedTasks = %#v, want []", got)
+	if want := filepath.Join(worktree, "plan.md"); data["planPath"] != want {
+		t.Errorf("planPath = %v, want %v", data["planPath"], want)
 	}
-	assertStateMatchesSchema(t, result.(map[string]any)["filePath"].(string))
+}
+
+// TestExecState_Init_UnreadablePlanWarningMasksToken covers a token in the
+// path of an absent plan file: the run starts and the whole Warnings list is
+// the one masked warning.
+func TestExecState_Init_UnreadablePlanWarningMasksToken(t *testing.T) {
+	root := t.TempDir()
+	seedInitConfig(t, root)
+	path := filepath.Join(root, "Bearer abcdefghijklmnopqrstuvwxyz", "missing.md")
+
+	result, err := executeState(root, root, ExecuteStateIn{
+		Action: "init", Branch: "feat/test", Quality: "standard", PlanPath: path,
+	}, fixedClock(testNow))
+	if err != nil {
+		t.Fatalf("init: %v (an absent plan must stay warning-only)", err)
+	}
+	want := []string{"init: openspec ref stamp skipped: plan unreadable: cannot read " +
+		filepath.Join(root, "Bearer [REDACTED]", "missing.md") +
+		": no such file or directory. Check the path, or give a readable regular file of at most 8 MiB."}
+	if got := initResultWarnings(t, result); !reflect.DeepEqual(got, want) {
+		t.Errorf("warnings = %q, want %q", got, want)
+	}
+}
+
+// TestExecState_Init_PlanSizeLimit covers the 8 MiB plan limit at the limit and
+// one byte over it. A plan at the limit is read, so plannedTasks is stored. A
+// plan over the limit is unreadable: one warning, and the run starts.
+func TestExecState_Init_PlanSizeLimit(t *testing.T) {
+	head := "### Task 1: At the limit\n"
+	tests := []struct {
+		name      string
+		size      int
+		wantTasks bool
+	}{
+		{name: "at the limit", size: maxPlanFileBytes, wantTasks: true},
+		{name: "one byte over", size: maxPlanFileBytes + 1, wantTasks: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			seedInitConfig(t, root)
+			path := filepath.Join(root, "plan.md")
+			writeFile(t, path, head+strings.Repeat("x", tt.size-len(head)))
+
+			result, err := executeState(root, root, ExecuteStateIn{
+				Action: "init", Branch: "feat/test", Quality: "standard", PlanPath: path,
+			}, fixedClock(testNow))
+			if err != nil {
+				t.Fatalf("init: %v", err)
+			}
+			_, hasTasks := readExecState(t, root, "feat/test")["plannedTasks"]
+			if hasTasks != tt.wantTasks {
+				t.Errorf("plannedTasks present = %v, want %v", hasTasks, tt.wantTasks)
+			}
+			var want []string
+			if !tt.wantTasks {
+				want = []string{"init: openspec ref stamp skipped: plan unreadable: cannot read " + path +
+					": file is 8388609 bytes, over the 8 MiB limit (8388608 bytes). Check the path, or give a readable regular file of at most 8 MiB."}
+			}
+			if got := initResultWarnings(t, result); !slices.Equal(got, want) {
+				t.Errorf("warnings = %q, want %q", got, want)
+			}
+		})
+	}
 }
 
 // TestExecState_Init_StoresPlannedWaves covers the plannedWaves stamp: init
@@ -591,7 +753,7 @@ func TestExecState_Init_MissingOpenspecTasksWarns(t *testing.T) {
 	root := t.TempDir()
 	seedInitConfig(t, root)
 	planPath := filepath.Join(root, "plan.md")
-	writeFile(t, planPath, "# Plan\n\n**Source:** openspec/changes/add-widget/\n")
+	writeFile(t, planPath, "# Plan\n\n**Source:** openspec/changes/add-widget/\n"+demoTask)
 
 	result, err := executeState(root, root, ExecuteStateIn{
 		Action:   "init",
@@ -616,7 +778,7 @@ func TestExecState_Init_StampsOpenspecTaskRefs(t *testing.T) {
 	root := t.TempDir()
 	seedInitConfig(t, root)
 	planPath := filepath.Join(root, "plan.md")
-	writeFile(t, planPath, "# Plan\n\n**Source:** openspec/changes/add-widget/\n")
+	writeFile(t, planPath, "# Plan\n\n**Source:** openspec/changes/add-widget/\n"+demoTask)
 	tasksPath := filepath.Join(root, "openspec", "changes", "add-widget", "tasks.md")
 	writeFile(t, tasksPath, "- [ ] First task\n")
 
@@ -875,13 +1037,18 @@ func TestExecState_Init_PipelineAuto(t *testing.T) {
 // aborting init before any state file is written.
 // ---------------------------------------------------------------------------
 
+// demoTask is one task heading. A plan needs at least one task heading, or
+// ship_prepare, wave-compute and init refuse it. Append it to a test plan
+// that has only header lines.
+const demoTask = "\n### Task 1: Demo task\n"
+
 // matPlanHeaders returns a plan with both the **Source:** header (consumed by
 // the ref-stamp step) and the **OpenSpec-Staging:** header (consumed by
 // openspec.Materialize), naming the same change — the shape a real staged
 // plan has after openspec_instructions then openspec_stage.
 func matPlanHeaders(change string) string {
 	return "# Plan\n\n**Source:** openspec/changes/" + change + "/\n" +
-		"**OpenSpec-Staging:** .sdlc-v2/openspec-staging/" + change + "/\n\n## Tasks\n"
+		"**OpenSpec-Staging:** .sdlc-v2/openspec-staging/" + change + "/\n\n## Tasks\n" + demoTask
 }
 
 // writeMaterializeStaging writes files into
@@ -10515,7 +10682,7 @@ func TestExecuteInitOpenspecHeaders(t *testing.T) {
 		}{
 			{
 				name:           "create only",
-				plan:           "# Plan\n\n**Source:** openspec/changes/add-widget/\n**OpenSpec-Create:** add-widget\n",
+				plan:           "# Plan\n\n**Source:** openspec/changes/add-widget/\n**OpenSpec-Create:** add-widget\n" + demoTask,
 				wantMsg:        `names OpenSpec change "add-widget" (**OpenSpec-Create:**), but its artifacts are not authored`,
 				wantSuggestion: "Run /sdlc:plan on the plan again to finish the OpenSpec authoring, or remove the **OpenSpec-Create:** and **Source:** lines to ship without OpenSpec.",
 			},
@@ -10563,8 +10730,8 @@ func TestExecuteInitOpenspecHeaders(t *testing.T) {
 
 	t.Run("passes", func(t *testing.T) {
 		plans := map[string]string{
-			"saved":       "# Plan\n\n**OpenSpec-Create:** add-widget\n**OpenSpec-Saved:** openspec/changes/add-widget/ (branch feat/test)\n",
-			"source only": "# Plan\n\n**Source:** conversation context\n",
+			"saved":       "# Plan\n\n**OpenSpec-Create:** add-widget\n**OpenSpec-Saved:** openspec/changes/add-widget/ (branch feat/test)\n" + demoTask,
+			"source only": "# Plan\n\n**Source:** conversation context\n" + demoTask,
 		}
 		for name, plan := range plans {
 			t.Run(name, func(t *testing.T) {

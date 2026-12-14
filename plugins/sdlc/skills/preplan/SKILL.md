@@ -84,11 +84,11 @@ Every exit state names its next instruction:
 | cancelled at the soft gate | Step 4 | go to the cancel step: set status `paused`, keep the file, end |
 | tool error at the soft gate | Step 4 | print the error's `## Do this` text as it is, then go to the cancel step |
 | `contractChecked` is false on the `preplan_check` call after a repair | Step 4 | print `next`, then go to the cancel step |
-| user stops at the handoff | Step 5 | end. Status stays `ready for plan` |
+| user stops at the handoff | Step 5 | print the **Next-step message**, then end. Status stays `ready for plan` |
 | plan skill ends | Step 5 | end |
 | plan skill stops with an error | Step 5 | print the error. Status stays `ready for plan`. Tell the user to run `/sdlc:plan` with the picked paths. End |
-| new idea starts | Step 5 | the new preplan run continues in this session. This file stays `ready for plan`, unless the topic name matches this file; the new run then sets it to `in progress` (Step 2) |
-| new idea cancelled | Step 5 | end. Status stays `ready for plan` |
+| new idea starts | Step 5 | print the **Next-step message**, unless the topic name matches this file. Then the new preplan run continues in this session. This file stays `ready for plan`, unless the topic name matches this file; the new run then sets it to `in progress` (Step 2) |
+| new idea cancelled | Step 5 | print the **Next-step message**, then end. Status stays `ready for plan` |
 
 ### Topic file writes
 
@@ -348,8 +348,8 @@ When Step 4 goes back to Step 3 with `final` set, tell the user what is missing:
 Step 5 starts after a Step 4 pass with no empty section, or after the soft gate. Call `plan_support({ action: "preplan_write", topic: "<topic>", topicStatus: "ready for plan" })`. Keep `readyTopicFiles`, `readyLeftOut` and `summary`. Then show the end card (see **Topic card**). Then Glob `openspec/config.yaml` in the project root. Then ask with AskUserQuestion. Restate the topic, the number of live proposals (`passCount + keptCount` of the last check), and the path `preplanFile`. Options:
 
 - **Start plan now** — runs `/sdlc:plan` in this session with this topic file and the other ready topic files that the user picks. This topic file is always included. The plan skill reads each topic file as a requirements file.
-- **Start a new idea** — asks the next topic name, then runs `/sdlc:preplan <topic>` in this session. This topic file stays `ready for plan`, unless the topic name matches this file; the new run then sets it to `in progress` (Step 2).
-- **Stop** — ends this skill. The topic file stays `ready for plan`.
+- **Start a new idea** — asks the next topic name, prints the next step for this file when the name is a different topic, then runs `/sdlc:preplan <topic>` in this session. This topic file stays `ready for plan`, unless the topic name matches this file; the new run then sets it to `in progress` (Step 2).
+- **Stop** — prints the next step for this file, then ends this skill. The topic file stays `ready for plan`.
 - **Check against OpenSpec** — offered only when the Glob finds `openspec/config.yaml`. Runs `Skill(sdlc:verify-requirements, "--topic <topic>")` in this session, prints its report, then asks the handoff question again. With no `openspec/config.yaml`, the question has the 3 options above. With the file, it has these 4. The handoff has no option that goes back to Step 3. To change the topic file after a finding, the user picks **Start a new idea** with this topic name, or stops and runs `/sdlc:preplan <topic>`. The new run sets the status to `in progress` (Step 2) and asks from Step 3.
 
 When this step asks the handoff question again, make no second status write and no second card call: the end card is already in the chat.
@@ -367,14 +367,28 @@ Step 5 routes (one row matches each result):
 | Start plan now | absent, empty, or the first path is not `preplanFile` | print `Ready topic files not listed. The plan starts with this topic file only.` Print each sentence of `summary` that starts with `Ready topic files` too | `Skill(sdlc:plan, "\"<preplanFile>\"")` |
 | Start plan now | `preplanFile` only | print each sentence of `summary` that starts with `Ready topic files`. When there is none, print nothing | `Skill(sdlc:plan, "\"<preplanFile>\"")` |
 | Start plan now | 2 to 4 paths, `preplanFile` first | AskUserQuestion, multiSelect, one option for each path. Label the `preplanFile` option "always included". The text says `readyLeftOut` more files are ready and can go to `/sdlc:plan` as arguments. The text also holds each sentence of `summary` that starts with `Ready topic files` | `Skill(sdlc:plan, "\"<p1>\" \"<p2>\"")`: `preplanFile` first, then each picked other path, in option order, each path in double quotes. A deselect of `preplanFile` does not remove it. No pick or free text: `preplanFile` only |
-| Start a new idea | any | AskUserQuestion: "What is the short name of the next topic? An existing topic name reopens that file." with a cancel option | `Skill(sdlc:preplan, "<topic>")`. Cancel: end |
-| Stop | any | none | end. Status stays `ready for plan` |
+| Start a new idea | any | AskUserQuestion: "What is the short name of the next topic? An existing topic name reopens that file." with a cancel option. Then print the **Next-step message**, unless the answer names this same topic | `Skill(sdlc:preplan, "<topic>")`. Cancel: print the **Next-step message**, then end |
+| Stop | any | print the **Next-step message** | end. Status stays `ready for plan` |
 | Check against OpenSpec | any | `Skill(sdlc:verify-requirements, "--topic <topic>")`. Print its report. The check changes no file | Step 5: ask the handoff question again, with the same options |
 | the OpenSpec check stops with an error | any | print the error | Step 5: ask the handoff question again. Status stays `ready for plan` |
 | any other answer to the handoff question, for example free text or no pick | any | restate the options that the question holds (3, or 4 with `Check against OpenSpec`) | Step 5: ask the handoff question again |
 | plan skill stops with an error | any | the plan skill stops its own explorers first (plan **Error Recovery**). Print the error. Tell the user to run `/sdlc:plan <paths>` | end. Status stays `ready for plan` |
 | plan skill returns without an error | any | none | end. Status stays `ready for plan` |
 | the new preplan run returns | any | none | end. This file stays `ready for plan`, unless the topic name matches this file; the new run then sets it to `in progress` (Step 2) |
+
+### Next-step message
+
+Print this text as the last text of this skill for this topic file. Replace `<preplanFile>` with the path. Print `<plan file that plan writes>` as it is, because the plan file does not exist yet:
+
+```text
+Topic file ready: <preplanFile>
+This is not an implementation plan. It does not lock all technical decisions.
+Next: /sdlc:plan "<preplanFile>"
+Then: /sdlc:ship --plan <plan file that plan writes>
+Do not give this topic file to /sdlc:ship or /sdlc:execute. Both stop.
+```
+
+Print it on **Stop**, and on **Start a new idea** after the answer to the topic question. Do not print it when the answer names this same topic: the new run opens this file again and sets it to `in progress`. Print it also when the user cancels that question. Do not print it when the user starts plan. Do not print it when the user cancels preplan before the file is ready.
 
 ## Cancel
 

@@ -140,6 +140,22 @@ sends them to `/sdlc:pr` in an `Approved PR draft (publish unchanged):` block.
 again. With no approved draft, or on a resume in a new session, `/sdlc:pr`
 drafts the text itself.
 
+## Plan file check at the start of a run
+
+With `--plan`, a new run or a dry run checks the type of the file before ship makes a branch or a state file.
+
+| File | Result |
+|---|---|
+| A plan: one or more `### Task N: <title>` headings outside a code fence, and not a topic file | The run continues |
+| A preplan topic file, also with task headings | Ship prints the `/sdlc:plan` command and stops |
+| Another file with no such heading, for example notes, a spec, or a file that has the heading only in a code fence | The same stop |
+| A file that ship cannot read: absent, no permission, a folder or another file that is not a regular file, or over 8 MiB | Ship prints a warning and continues. When the pipeline has the execute step, that step then fails, because `wave-compute` cannot read the plan |
+| The check itself returns an error, for example when no worktree is found | Ship prints the error and its fix, then stops. It makes no branch and no state file |
+
+`--auto`, `--dry-run` and `--steps` do not skip the stop. `--resume`, `--gc` and `--init-config` do not read `--plan`, so this check does not run. `ship_prepare` refuses the same files.
+
+If the file changes during the run and the execute step refuses it, that step fails. Correct the plan file, then run `/sdlc:ship --resume`.
+
 ## OpenSpec checks at the start of a run
 
 `ship_prepare` is the tool that starts a run. For a run with an OpenSpec

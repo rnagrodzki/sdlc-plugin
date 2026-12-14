@@ -262,3 +262,34 @@ func TestPreplanSkillTopicCardRule(t *testing.T) {
 		flagParityAssertToolsResolve(t, "preplan", "dashboard_card")
 	})
 }
+
+// TestPreplanSkillNextStepMessage pins the next-step message of the preplan
+// skill: the 5 lines of the message, the Step 5 options and route rows that
+// print it, and the three exit rows that print it. The user must learn that
+// the topic file is not a plan, and that /sdlc:plan comes next.
+func TestPreplanSkillNextStepMessage(t *testing.T) {
+	const rel = "skills/preplan/SKILL.md"
+	skill := executeSkillsReadFile(t, filepath.Join(executeSkillsRepoRoot(t), rel))
+
+	for _, want := range []string{
+		// The message, with its 5 lines.
+		"\n### Next-step message\n\n",
+		"```text\nTopic file ready: <preplanFile>\nThis is not an implementation plan. It does not lock all technical decisions.\nNext: /sdlc:plan \"<preplanFile>\"\nThen: /sdlc:ship --plan <plan file that plan writes>\nDo not give this topic file to /sdlc:ship or /sdlc:execute. Both stop.\n```\n",
+		"Print it on **Stop**, and on **Start a new idea** after the answer to the topic question. Do not print it when the answer names this same topic: the new run opens this file again and sets it to `in progress`. Print it also when the user cancels that question. Do not print it when the user starts plan. Do not print it when the user cancels preplan before the file is ready.",
+
+		// The Step 5 options.
+		"- **Start a new idea** — asks the next topic name, prints the next step for this file when the name is a different topic, then runs `/sdlc:preplan <topic>` in this session.",
+		"- **Stop** — prints the next step for this file, then ends this skill.",
+
+		// The two route rows.
+		"with a cancel option. Then print the **Next-step message**, unless the answer names this same topic | `Skill(sdlc:preplan, \"<topic>\")`. Cancel: print the **Next-step message**, then end |",
+		"| Stop | any | print the **Next-step message** | end. Status stays `ready for plan` |",
+
+		// The three exit rows.
+		"| user stops at the handoff | Step 5 | print the **Next-step message**, then end. Status stays `ready for plan` |",
+		"| new idea starts | Step 5 | print the **Next-step message**, unless the topic name matches this file. Then the new preplan run continues",
+		"| new idea cancelled | Step 5 | print the **Next-step message**, then end. Status stays `ready for plan` |",
+	} {
+		hardenSkillsAssertOnce(t, rel, skill, want)
+	}
+}

@@ -127,7 +127,7 @@ The file has a status line. It shows where the topic stands:
 | Status | Meaning |
 |---|---|
 | `in progress` | The dialogue is running. This is the status of a new file. |
-| `ready for plan` | You finished the dialogue. The file can go to `/sdlc:plan`. |
+| `ready for plan` | You finished the dialogue. The file can go to `/sdlc:plan`. It is not an implementation plan: `/sdlc:ship` and `/sdlc:execute` stop on it. |
 | `paused` | The skill stopped before the end of the dialogue and kept the file. |
 
 The skill sets `paused` in these cases:

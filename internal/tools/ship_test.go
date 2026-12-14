@@ -3133,7 +3133,7 @@ func TestShipPrepareMaterialize_DryRun(t *testing.T) {
 // **OpenSpec-Staging:** header leaves Openspec nil, so the JSON output has
 // no "openspec" key.
 func TestShipPrepareMaterialize_NoStagingHeader(t *testing.T) {
-	dir, planPath := shipMaterializeFixture(t, "# Plan\n\n**Source:** conversation context\n")
+	dir, planPath := shipMaterializeFixture(t, "# Plan\n\n**Source:** conversation context\n"+demoTask)
 
 	out, err := shipPrepare(dir, dir, ShipPrepareIn{SkipConfigCheck: true, PlanFile: planPath})
 	if err != nil {
@@ -3155,7 +3155,7 @@ func TestShipPrepareMaterialize_NoStagingHeader(t *testing.T) {
 // plan Source fills it when no input is given; an explicit input wins and
 // warns when it differs; no input and no Source leaves it nil.
 func TestShipPrepareOpenspecChangeFromPlan(t *testing.T) {
-	sourceOnly := "# Plan\n\n**Source:** openspec/changes/add-widget/\n"
+	sourceOnly := "# Plan\n\n**Source:** openspec/changes/add-widget/\n" + demoTask
 	mismatchWarning := `openspecChange "other-change" differs from plan Source "add-widget"; using "other-change"`
 
 	cases := []struct {
@@ -3169,8 +3169,8 @@ func TestShipPrepareOpenspecChangeFromPlan(t *testing.T) {
 		{name: "plan source", plan: sourceOnly, wantChange: "add-widget", wantSource: "plan"},
 		{name: "input wins and warns", plan: sourceOnly, input: "other-change", wantChange: "other-change", wantSource: "cli", wantWarning: true},
 		{name: "input matches plan", plan: sourceOnly, input: "add-widget", wantChange: "add-widget", wantSource: "cli"},
-		{name: "no input no source", plan: "# Plan\n", wantChange: nil},
-		{name: "unsafe plan source ignored", plan: "# Plan\n\n**Source:** openspec/changes/../\n", wantChange: nil},
+		{name: "no input no source", plan: "# Plan\n" + demoTask, wantChange: nil},
+		{name: "unsafe plan source ignored", plan: "# Plan\n\n**Source:** openspec/changes/../\n" + demoTask, wantChange: nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -3213,7 +3213,7 @@ func TestShipPrepareOpenspecHeaders(t *testing.T) {
 	}{
 		{
 			name: "create only is refused",
-			plan: "# Plan\n\n**Source:** openspec/changes/add-widget/\n**OpenSpec-Create:** add-widget\n",
+			plan: "# Plan\n\n**Source:** openspec/changes/add-widget/\n**OpenSpec-Create:** add-widget\n" + demoTask,
 			wantError: []string{
 				`plan <plan> names OpenSpec change "add-widget" (**OpenSpec-Create:**), but its artifacts are not authored: the plan has no **OpenSpec-Staging:** or **OpenSpec-Saved:** line`,
 				"Run /sdlc:plan on the plan again to finish the OpenSpec authoring, or remove the **OpenSpec-Create:** and **Source:** lines to ship without OpenSpec.",
@@ -3229,11 +3229,11 @@ func TestShipPrepareOpenspecHeaders(t *testing.T) {
 		},
 		{
 			name: "saved line passes",
-			plan: "# Plan\n\n**OpenSpec-Create:** add-widget\n**OpenSpec-Saved:** openspec/changes/add-widget/ (branch feat/openspec)\n",
+			plan: "# Plan\n\n**OpenSpec-Create:** add-widget\n**OpenSpec-Saved:** openspec/changes/add-widget/ (branch feat/openspec)\n" + demoTask,
 		},
 		{
 			name: "source only passes",
-			plan: "# Plan\n\n**Source:** conversation context\n",
+			plan: "# Plan\n\n**Source:** conversation context\n" + demoTask,
 		},
 	}
 	for _, tc := range cases {
@@ -3267,6 +3267,201 @@ func TestShipPrepareOpenspecHeaders(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestShipPrepareRefusesNonPlan: a topic file and a file with no task heading
+// each add the message, then the fix, to errors. No state file is written, and
+// the OpenSpec header check does not run on the refused file (exactly 2 entries,
+// although the topic file has an **OpenSpec-Create:** line).
+func TestShipPrepareRefusesNonPlan(t *testing.T) {
+	const (
+		ps1 = " is a preplan topic file, not a plan. It does not lock all technical decisions."
+		ps3 = ` is not an implementation plan: it has no "### Task N: <title>" heading outside a code fence.`
+	)
+	cases := []struct {
+		name    string
+		rel     string // path of the file, relative to the repo
+		content string
+		wantMsg string // the text after the path
+		wantFix string // the text after the PS1 fix
+	}{
+		{
+			name:    "topic file in the preplan folder",
+			rel:     filepath.Join(paths.DataDir, paths.PreplanSubdir, "2026-12-12-topic.md"),
+			content: preplanTopicMarker + " a topic\n\n**OpenSpec-Create:** add-widget\n",
+			wantMsg: ps1,
+		},
+		{
+			name:    "topic file with the marker outside the preplan folder",
+			rel:     "topic.md",
+			content: preplanTopicMarker + " a topic\n\n**OpenSpec-Create:** add-widget\n",
+			wantMsg: ps1,
+		},
+		{
+			name:    "file with no task heading",
+			rel:     "notes.md",
+			content: "# Notes\n\n**OpenSpec-Create:** add-widget\n\nNo tasks here.\n",
+			wantMsg: ps3,
+			wantFix: planRefusalNoHand,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			initGitFixture(t, dir)
+			gitCommit(t, dir, "initial")
+			checkoutBranch(t, dir, "feat/openspec")
+			planPath := filepath.Join(dir, tc.rel)
+			if err := os.MkdirAll(filepath.Dir(planPath), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, planPath, tc.content)
+
+			out, err := shipPrepare(dir, dir, ShipPrepareIn{SkipConfigCheck: true, PlanFile: planPath})
+			if err != nil {
+				t.Fatalf("shipPrepare: %v", err)
+			}
+			want := []string{planPath + tc.wantMsg, planRefusalFix(planPath) + tc.wantFix}
+			if !reflect.DeepEqual(out.Errors, want) {
+				t.Errorf("Errors = %q, want %q", out.Errors, want)
+			}
+			if out.StateFile != "" {
+				t.Errorf("StateFile = %q, want none", out.StateFile)
+			}
+			st, findErr := state.Find(dir, "ship", "feat/openspec")
+			if findErr != nil {
+				t.Fatalf("state.Find: %v", findErr)
+			}
+			if st != nil {
+				t.Fatalf("ship state file exists at %s after a refusal; want none", st.Path)
+			}
+			if _, statErr := os.Stat(filepath.Join(dir, "openspec")); statErr == nil {
+				t.Error("openspec folder exists after a refusal; want no OpenSpec write")
+			}
+		})
+	}
+}
+
+// shipPlanWarnings returns the plan unreadable warnings of out.
+func shipPlanWarnings(out ShipPrepareOut) []string {
+	var got []string
+	for _, w := range out.Warnings {
+		if strings.HasPrefix(w, "plan unreadable") {
+			got = append(got, w)
+		}
+	}
+	return got
+}
+
+// TestShipPrepareUnreadablePlan: an absent file, a folder and a plan one byte
+// over 8 MiB each give one warning with the path, the cause and the next step,
+// and no refusal. A token in the path is masked in the warning. A plan of
+// exactly 8 MiB is read. A relative planFile resolves from the active worktree.
+func TestShipPrepareUnreadablePlan(t *testing.T) {
+	cases := []struct {
+		name      string
+		setup     func(t *testing.T, dir string) string // returns the planFile to pass
+		wantPath  string                                // the path in the warning, relative to the repo
+		wantCause string                                // empty for a plan that is read
+	}{
+		{
+			name:      "absent file with a token in the path",
+			wantPath:  filepath.Join("Bearer [REDACTED]", "plan.md"),
+			wantCause: "no such file or directory",
+			setup: func(t *testing.T, dir string) string {
+				return filepath.Join(dir, "Bearer abcdefghijklmnopqrstuvwxyz", "plan.md")
+			},
+		},
+		{
+			name:      "folder",
+			wantPath:  "plan-dir",
+			wantCause: "not a regular file",
+			setup: func(t *testing.T, dir string) string {
+				p := filepath.Join(dir, "plan-dir")
+				if err := os.MkdirAll(p, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				return p
+			},
+		},
+		{
+			name: "plan of exactly 8 MiB",
+			setup: func(t *testing.T, dir string) string {
+				p := filepath.Join(dir, "big.md")
+				writeFile(t, p, planSourceSized(maxPlanFileBytes))
+				return p
+			},
+		},
+		{
+			name:      "plan one byte over 8 MiB",
+			wantPath:  "big.md",
+			wantCause: "file is 8388609 bytes, over the 8 MiB limit (8388608 bytes)",
+			setup: func(t *testing.T, dir string) string {
+				p := filepath.Join(dir, "big.md")
+				writeFile(t, p, planSourceSized(maxPlanFileBytes+1))
+				return p
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			initGitFixture(t, dir)
+			gitCommit(t, dir, "initial")
+			checkoutBranch(t, dir, "feat/openspec")
+
+			out, err := shipPrepare(dir, dir, ShipPrepareIn{SkipConfigCheck: true, PlanFile: tc.setup(t, dir), DryRun: true})
+			if err != nil {
+				t.Fatalf("shipPrepare: %v", err)
+			}
+			for _, e := range out.Errors {
+				if strings.Contains(e, "preplan topic file") || strings.Contains(e, "not an implementation plan") {
+					t.Errorf("unexpected refusal in errors: %q", e)
+				}
+			}
+			var want []string
+			if tc.wantCause != "" {
+				want = []string{"plan unreadable, openspec change detection and materialize skipped: cannot read " +
+					filepath.Join(dir, tc.wantPath) + ": " + tc.wantCause +
+					". Check the path, or give a readable regular file of at most 8 MiB."}
+			}
+			if got := shipPlanWarnings(out); !reflect.DeepEqual(got, want) {
+				t.Errorf("plan warnings = %q, want %q", got, want)
+			}
+		})
+	}
+
+	t.Run("relative planFile resolves from the active worktree", func(t *testing.T) {
+		dir := t.TempDir()
+		initGitFixture(t, dir)
+		gitCommit(t, dir, "initial")
+		checkoutBranch(t, dir, "feat/openspec")
+		writeFile(t, filepath.Join(dir, "plan.md"), "# Plan\n\n**OpenSpec-Create:** add-widget\n"+demoTask)
+		// The main worktree has a file of the same name that ship_prepare refuses.
+		mainRoot := t.TempDir()
+		writeFile(t, filepath.Join(mainRoot, "plan.md"), preplanTopicMarker+" a topic\n")
+
+		out, err := shipPrepare(mainRoot, dir, ShipPrepareIn{SkipConfigCheck: true, PlanFile: "plan.md", DryRun: true})
+		if err != nil {
+			t.Fatalf("shipPrepare: %v", err)
+		}
+		// The plan was read: the OpenSpec header check ran on its content.
+		var found bool
+		for _, e := range out.Errors {
+			if strings.Contains(e, "OpenSpec-Create") {
+				found = true
+			}
+			if strings.Contains(e, "preplan topic file") {
+				t.Errorf("the main worktree file was read: %q", e)
+			}
+		}
+		if !found {
+			t.Errorf("Errors = %q, want the OpenSpec header error of the relative plan", out.Errors)
+		}
+		if got := shipPlanWarnings(out); len(got) != 0 {
+			t.Errorf("unexpected warnings: %q", got)
+		}
+	})
 }
 
 // ---------------------------------------------------------------------------
@@ -3402,7 +3597,7 @@ func TestShipPrepareOverlap_DryRun(t *testing.T) {
 
 // TestShipPrepareOverlap_NoChangeNamed: no named change stores no key.
 func TestShipPrepareOverlap_NoChangeNamed(t *testing.T) {
-	dir, planPath := shipMaterializeFixture(t, "# Plan\n\n**Source:** conversation context\n")
+	dir, planPath := shipMaterializeFixture(t, "# Plan\n\n**Source:** conversation context\n"+demoTask)
 
 	if _, err := shipPrepare(dir, dir, ShipPrepareIn{SkipConfigCheck: true, PlanFile: planPath}); err != nil {
 		t.Fatalf("shipPrepare: %v", err)

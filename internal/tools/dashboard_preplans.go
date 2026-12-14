@@ -28,7 +28,7 @@ const (
 
 // dashboardPreplanTopicRe matches the "# Preplan: <topic>" heading line of a
 // topic file, capturing the topic text.
-var dashboardPreplanTopicRe = regexp.MustCompile(`(?m)^# Preplan:[ \t]*(.*)$`)
+var dashboardPreplanTopicRe = regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(preplanTopicMarker) + `[ \t]*(.*)$`)
 
 // dashboardPreplanStatusRe matches the "**Status:** <status>" line of a topic
 // file, capturing the status text.

@@ -228,18 +228,7 @@ fails as a DomainError with a recovery step."""
 
 [plan.guardrails.no-real-fs-git-in-tests]
 severity = "error"
-description = """
-Tests must not write outside t.TempDir, call real gh, or reach the network. \
-Real filesystem operations inside t.TempDir (os.WriteFile, os.MkdirTemp) \
-are allowed. Real git commands are allowed in a temporary repository \
-created under t.TempDir. Reason: a temp dir is isolated and removed \
-automatically, and a fake git can pass while real git use is broken. Use \
-dependency injection with fakes for gh, for the network, and for a failure \
-a real filesystem cannot produce on demand (a full disk, a permission error \
-in the middle of a write). When a plan's test tasks need such a failure, \
-the plan must cite an existing injectable seam (a function parameter or \
-dependency) in the code under test, or include a task to introduce one and \
-order it before the test tasks."""
+description = "Tests must not write outside t.TempDir, call real gh, or reach the network. Real filesystem operations inside t.TempDir (os.WriteFile, os.MkdirTemp) are allowed. Real git commands are allowed in a temporary repository created under t.TempDir. Reason: a temp dir is isolated and removed automatically, and a fake git can pass while real git use is broken. Use dependency injection with fakes for gh, for the network, and for a failure a real filesystem cannot produce on demand (a full disk, a permission error in the middle of a write). When a plan's test tasks need such a failure, the plan must cite an existing injectable seam (a function parameter or dependency) in the code under test, or include a task to introduce one and order it before the test tasks. A test row that uses chmod and skips as root, or skips when the host lacks mkfifo, is not coverage: the plan names a seam or a condition that root cannot bypass, such as a regular file where a directory is required."
 
 [plan.guardrails.mcp-output-drives-behavior]
 severity = "error"
@@ -909,7 +898,7 @@ description = 'Before marking a task done that adds or changes Go code with a sw
 severity = 'error'
 
 [execute.guardrails.test-assertion-form-pinned]
-description = 'Before marking a task done that adds or changes a test for an output text, a count or a failure, check the form of each assertion. (1) A test of a Summary, Next, warning or Msg text asserts the whole text, so it pins every part and the order of the parts and fields. A strings.Contains of one phrase passes when another part is dropped, reworded or moved; use it only to skip a part that varies by design, such as a path or a time, and assert every other part. (2) A counter or list that reports repeated, conflicting or left-out items (for example the N of an N-more tail) is tested with a count of 1, a count of 2 and a count above 2, and with the list at the cap, at the cap plus one and well past it. A test with one repeat does not show that N adds up. (3) In a table-driven test every row for a failure asserts the wrapped cause with errors.Is or errors.As, not only the message; each injected failure has its own sentinel. Record each assertion form checked and the test names in task verification.'
+description = 'Before marking a task done that adds or changes a test for an output text, a count or a failure, check the form of each assertion. (1) A test of a Summary, Next, warning, Msg or Suggestion text asserts the whole text, so it pins every part and the order of the parts and fields. A strings.Contains of one phrase passes when another part is dropped, reworded or moved; use it only to skip a part that varies by design, such as a path or a time, and assert every other part. (2) A counter or list that reports repeated, conflicting or left-out items (for example the N of an N-more tail) is tested with a count of 1, a count of 2 and a count above 2, and with the list at the cap, at the cap plus one and well past it. One repeat does not show that N adds up. (3) In a table-driven test every row for a failure asserts the wrapped cause with errors.Is or errors.As, not only the message; each injected failure has its own sentinel. Record each assertion form checked and the test names in task verification.'
 severity = 'error'
 
 [execute.guardrails.failed-call-error-keeps-reason]
@@ -1126,4 +1115,16 @@ severity = 'error'
 
 [execute.guardrails.cross-language-value-rule-parity]
 description = 'Before marking a task done that adds or changes a rule that decides what a value is (the accepted form of a tag, a version, a branch name, a path or an id), grep the repo for each other place that decides the same thing: a Go function, a CommonJS payload under internal/tools/payloads and its .github/scripts mirror, a regex in a workflow, a doc example. List each place and its pattern. Every place accepts and rejects the same inputs, or task verification names the difference and its reason. Build the patterns from one source when the language allows it. When it does not, one shared table of accepted and rejected forms (for example a pre-release suffix, a leading v, trailing text, an empty string) is fed to each place by a test that asserts the same result from each. A place with its own typed-in pattern and no shared table fails the task. Record each place, its pattern and the test name in task verification.'
+severity = 'error'
+
+[execute.guardrails.error-return-form-checked]
+description = 'Before marking a task done that adds or changes a Go function that returns an error, read each return path. (1) The declared result type is error, never a concrete pointer type such as *DomainError: a nil pointer stored in an error value is not equal to nil, so a success reads as a failure. (2) Each error from a call that probes or reads a resource (os.Stat, os.ReadFile, a directory read) is checked and handled by its kind, never dropped with _ or by testing only the success value. (3) An error that a registered tool returns to the caller is a typed class (DomainError, InfraError or DataError) with a Suggestion, never a bare errors.New or fmt.Errorf. Add one test for each return path through the registered tool. Assert the class, the Suggestion and the cause with errors.As, and assert on a success path that the returned error is nil. Record each function and test name in task verification.'
+severity = 'error'
+
+[execute.guardrails.path-input-classified-by-probed-state]
+description = 'Before marking a task done that adds or changes Go code that classifies or refuses a path or file that a caller supplies (a finding code, a kind, a refusal, a hint), list each input state and read what the code returns for it: an absent path, a folder, a symlink, a file that is not regular, an unreadable file, a file at the size cap, a file one byte over it, a file whose bytes are not valid UTF-8 when the code reads its text, a relative path, and a path with a space or a quote. The code probes the target (os.Stat or an open) before it classifies, and never decides from a name or a folder prefix alone. Each state gets its own result and its own recovery text. A relative path is refused, or resolved by one stated rule. Add one test for each state through the registered tool and assert the whole output. Build each size from the named constant; the at-cap file passes and the over-cap file is refused. Record each state, its result and the test names in task verification.'
+severity = 'error'
+
+[execute.guardrails.test-assertion-form-pinned-3]
+description = 'Before marking a task done that adds or changes a test that proves a warning, a refusal or a masked value by an absence (a raw token that is not printed, a field that is not set, a row that is not listed), check the form of the assertion. (1) The test also asserts the positive result that takes the place of the absent value: the whole warning or Msg text, the masked form, or the kept row. An assertion of an absence alone passes when the whole warning or output is missing. (2) The fixture holds the value that must be hidden, so the absence check can fail. (3) Confirm that the test fails when the code that makes the warning is deleted. Record each absence assertion, its paired positive assertion and the test names in task verification.'
 severity = 'error'

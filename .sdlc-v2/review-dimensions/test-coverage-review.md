@@ -234,13 +234,26 @@ new changes to that same bar:
   incomplete coverage — the text may change and silent drift would occur.
   Exclude errors.New/fmt.Errorf return values (which follow Go convention
   and stay lowercase); focus on text that reaches the user or LLM renderer.
-  The assertion covers the whole text. A Summary, Next or warning that holds
-  several parts is asserted in full, which also pins the order of the parts
-  and of the output fields. A lone `strings.Contains` of one phrase passes
-  when another part is dropped, reworded or moved; use it only to skip a
-  part that varies by design (a path or a time) and assert every other
-  part. This extends the outcome-and-warning bullet below, which asks for
+  The assertion covers the whole text. A Summary, Next, Msg, Suggestion or
+  warning that holds several parts is asserted in full, which also pins the
+  order of the parts and of the output fields. A lone `strings.Contains` of
+  one phrase (for example a `Suggestion` checked only for a limit such as
+  `8 MiB`) passes when another part is dropped, reworded or moved; use it only
+  to skip a part that varies by design (a path or a time) and assert every
+  other part. A failure test that asserts only the Go type of the error, with
+  a bare type assertion, leaves the `Msg`, the `Suggestion` and the cause
+  unpinned. This extends the outcome-and-warning bullet below, which asks for
   the full text in one case.
+- A test that proves a warning, a refusal or a masked value by an absence (a
+  raw token that is not printed, a field that is not set, a row that is not
+  listed) also asserts the positive result: the whole warning or `Msg` text,
+  the masked form, or the kept row. An assertion of an absence alone passes
+  when the whole warning is missing or the output is empty. The fixture holds
+  the value that must be hidden, so the absence check can fail, and the test
+  fails when the code that makes the warning is deleted. This extends the
+  message-text bullet above, which asks for the whole text of a warning.
+  Example: an unreadable-plan warning pinned only by a check that the raw
+  token is not in the output.
 - When a guard or refusal condition evaluates a collection (sections,
   files, keys, rows in a table), test coverage must exercise both
   single-element and multi-element cases. A single-element test that passes
@@ -362,7 +375,13 @@ new changes to that same bar:
   in which the candidates differ, such as two directories with different
   content. The test asserts that the chosen candidate is read or changed and
   that the other one is left alone. A test with one candidate, or with equal
-  candidates, passes whichever one the code reads.
+  candidates, passes whichever one the code reads. A path given in relative
+  form counts: when each candidate (for example two worktrees) can resolve it,
+  the test puts a file of that relative name in each candidate with different
+  content, and asserts that the content of the chosen one is read. A fixture
+  where the name exists in one candidate only, or holds equal content, cannot
+  tell the candidates apart. Example: a relative plan-file test with the same
+  file in both worktrees.
 - A test of code that copies, maps or counts fields of one record into another
   gives each source field its own value, and asserts each output field against
   its source. A fixture that holds the same value in two fields, or the same
@@ -397,11 +416,15 @@ new changes to that same bar:
 - A parser or check that classifies the lines of a text it reads (a review
   overview, a Markdown file, a stored list), with or without a replace, needs
   damaged-input tests. One test per form drives the parser with a row or
-  heading with leading spaces, CRLF line ends, a block that never closes (an
-  unclosed code fence or `<details>` element), a row with a missing cell, and
-  a number that is missing, not a number or out of range. Each test asserts
-  the whole parsed result and the count of skipped rows, or the warning that
-  names them, and compares the result with the plain form of the same input.
+  heading with leading spaces, CRLF line ends, bytes that are not valid UTF-8,
+  a block that never closes (an unclosed code fence or `<details>` element), a
+  row with a missing cell, and a number that is missing, not a number or out
+  of range. A function that turns the bytes of a file into text, such as a
+  reader of a plan file, also gets a file that holds only bytes that are not
+  valid UTF-8, and a test asserts the refusal or the warning for it. Each test
+  asserts the whole parsed result and the count of skipped rows, or the
+  warning that names them, and compares the result with the plain form of the
+  same input.
   A test set with well-formed rows only passes when the parser drops a damaged
   row with no signal or reads a number error as zero. Each marker form that
   the parser or the writer recognizes (a start line, an end line, a flag

@@ -51,7 +51,7 @@ type ExecuteStateIn struct {
 	WaveIntervalSeconds int            `json:"waveIntervalSeconds,omitempty" jsonschema_description:"init only: this run's heartbeat liveness cadence in seconds (the invoking CLI's --wave-interval). Recorded on init and later read back by wave-await to size its heartbeat/reclaim-grace window. When omitted, falls back to a ship-state cross-read of flags.executeWaveInterval, then internal/shipmeta.ShipBuiltInDefaults.ExecuteWaveInterval (60s)."`
 	PlannedTaskIds      []string       `json:"plannedTaskIds,omitempty" jsonschema_description:"IDs of every task planned for this run (init only), used later to detect run completeness."`
 	PlannedWavesJSON    string         `json:"plannedWavesJson,omitempty" jsonschema_description:"init only. JSON-encoded string: array of {number, taskIds}. Wave 0 holds the pre-wave tasks. Task IDs are JSON strings, not numbers. Stored as the plannedWaves state key; when omitted, init writes no plannedWaves key. Display data only: the dashboard reads it to list waves that have not started, and the waves need not cover every ID in plannedTaskIds. init fails with a DomainError and writes no state when the value is not exactly one JSON array of {number, taskIds} (an unknown key, a missing number, or data after the array is an error), the array is empty, a number is below 0 or repeats, a wave has no task IDs, a task ID appears more than once in the schedule, or a task ID is not in plannedTaskIds. The task-ID check against plannedTaskIds is skipped when plannedTaskIds is empty. Example: '[{\"number\":0,\"taskIds\":[\"1\"]},{\"number\":1,\"taskIds\":[\"2\",\"3\"]}]'"`
-	PlanPath            string         `json:"planPath,omitempty" jsonschema_description:"Path to the plan file to parse into a wave schedule (wave-compute), or to record on a newly initialized run (init)."`
+	PlanPath            string         `json:"planPath,omitempty" jsonschema_description:"Path to the plan file to parse into a wave schedule (wave-compute), or to record on a newly initialized run (init). Both refuse a preplan topic file and a file with no \"### Task N: <title>\" heading. A relative path resolves against the active worktree."`
 	PlanHash            string         `json:"planHash,omitempty" jsonschema_description:"Hash of the plan file content, recorded on a newly initialized run (init only) to detect later plan drift."`
 	ExtraDepsJSON       string         `json:"extraDepsJson,omitempty" jsonschema_description:"wave-compute only: JSON array of {task, dependsOn, reason} objects merged with each task's explicit \"Depends on\" field before the wave schedule is computed."`
 	Wave                *int           `json:"wave,omitempty" jsonschema_description:"Wave number the action applies to (wave-start, wave-done, wave-fail, wave-committed, wave-commit, base-sync, base-sync-resolve, task-done, task-fail, wave-split, wave-await; also task-redispatch, optional, to scope the row search to one wave instead of scanning every wave)."`
@@ -567,9 +567,9 @@ func RegisterExecuteStateTools(s *mcpserver.Server) {
 
 Pass "action" to select an operation. Each action uses a subset of the input fields (unlisted fields are ignored):
 
-- wave-compute: Stateless — parses the plan file at planPath and computes the wave schedule (no state file read/write). Requires planPath. Optional: extraDepsJson (JSON array of {task, dependsOn, reason} merged with each task's explicit "Depends on" field). Returns {route, preWave, waves[{number, tasks[], expectedFiles[], verificationHint}]}.
+- wave-compute: Stateless — parses the plan file at planPath and computes the wave schedule (no state file read/write). Requires planPath. Optional: extraDepsJson (JSON array of {task, dependsOn, reason} merged with each task's explicit "Depends on" field). Returns {route, preWave, waves[{number, tasks[], expectedFiles[], verificationHint}]}. A planPath that is a preplan topic file, or that has no "### Task N: <title>" heading outside a code fence, returns DomainError; its suggestion names /sdlc:plan. A file that cannot be read, that is not a regular file, or that is over `+maxPlanFileText+`, returns InfraError, because there is no schedule without the plan text. A relative planPath resolves against the active worktree.
 - resolve-config: resolves this run's effective auto mode, quality tier, commit-waves setting and high-risk auto-approval from CLI flags, this branch's ship state, local.toml [executePrefs] (auto, quality, highRiskAutoApprove) and config.toml [execute] (commitWaves). Reads and writes no run state file, but is not side-effect-free: it first moves auto, quality or highRiskAutoApprove from config.toml [execute] to local.toml [executePrefs] (reported in warnings); fails with a data error (message plus suggestion) when that move is not safe. Optional: branch (enables the ship-state cross-read for the pipeline auto flag and for shipDispatched), quality (--quality), auto (--auto), commitWaves (--commit-waves, "true"|"false"). An out-of-enum quality warns and falls through to config, then the auto default, rather than failing. Returns {auto, quality (always present; empty means "ask the user for a tier"), commitWaves (bool; CLI > config execute.commitWaves > default true), highRiskAutoApprove, sources, t3ThreadId?, shipDispatched, warnings?}.
-- init: Create execution state. init runs the same config auto-migration gate as ship_prepare first (migrates and backs up an outdated config, or fails with a /setup pointer if none exists); result may include a "migration" report. When the plan has an **OpenSpec-Staging:** header, first creates and git-adds openspec/changes/<name>/ of the active worktree before the state file is written at all — a materialize failure aborts init with no state file created. A plan with an **OpenSpec-Create:** line and no **OpenSpec-Staging:** or **OpenSpec-Saved:** line, or with an OpenSpec Appendix that starts with [TBD, returns DomainError before any write. A staging folder whose stage.json names another plan returns DomainError, and no file changes. `+materializeReadText("<name>")+` Returns {filePath, prunedOrphans (the files that this call deleted, [] when none), pipelineAuto (true when this branch's ship state has flags.auto=true — reported for diagnostics only; the execute SKILL.md high-risk gate no longer reads it, because resolve-config performs the same ship-state cross-read at Step 0 and folds the result into its effective auto value), openspec? ({change, materialized: "created"|"already"}; present only when the plan staged a change), warnings? (e.g. this branch's ship state exists but is unreadable), migration?}. Requires branch, quality. Optional: totalTasks, plannedTaskIds, plannedWavesJson (JSON-encoded array of {number, taskIds}, stored as plannedWaves; wave 0 holds the pre-wave tasks; task IDs are JSON strings; display data only, so the waves need not cover every planned task ID; a malformed value, an empty array, a negative or repeated number, an empty taskIds, a task ID given more than once, or a task ID missing from a non-empty plannedTaskIds fails with a DomainError and writes no state), planPath, planHash, commitWaves ("true"|"false"; any other value is stored as "true"), sessionId (Claude Code session ID stamped on the state), waveTimeoutSeconds and waveIntervalSeconds (this run's wave deadline and heartbeat cadence; when omitted or 0 they fall back to this branch's ship state flags.executeWaveTimeout/executeWaveInterval, then 1800s/60s). When planPath is readable, init also stores plannedTasks in the state: one {id, name} for each "### Task N:" heading, in plan order (display data only; verify-completeness still reads plannedTaskIds). The key is absent when planPath is empty or the plan is unreadable. Each state write deletes every older execute-<branch-slug>-*.json file of the branch that is not kept; a failed delete is not listed in prunedOrphans. Kept: a completed run, and a run whose sessionId differs from the sessionId of this call when both are non-empty. GC deletes a kept file later. In a T3 Code thread (T3CODE_THREAD_ID of the server process is a valid thread id), init also stamps t3ThreadId on the new state; no other action writes it. Absent outside T3 Code.
+- init: Create execution state. init runs the same config auto-migration gate as ship_prepare first (migrates and backs up an outdated config, or fails with a /setup pointer if none exists); result may include a "migration" report. When the plan has an **OpenSpec-Staging:** header, first creates and git-adds openspec/changes/<name>/ of the active worktree before the state file is written at all — a materialize failure aborts init with no state file created. A plan with an **OpenSpec-Create:** line and no **OpenSpec-Staging:** or **OpenSpec-Saved:** line, or with an OpenSpec Appendix that starts with [TBD, returns DomainError before any write. A staging folder whose stage.json names another plan returns DomainError, and no file changes. A planPath that is a preplan topic file, or that has no "### Task N: <title>" heading outside a code fence, returns DomainError before any write; its suggestion names /sdlc:plan. A file that cannot be read, that is not a regular file, or that is over `+maxPlanFileText+`, gives one entry in the warnings field (the path, the cause and the next step), and the run starts, because init reads the plan only for the OpenSpec change and the task names. A relative planPath resolves against the active worktree, and the state stores the absolute path. `+materializeReadText("<name>")+` Returns {filePath, prunedOrphans (the files that this call deleted, [] when none), pipelineAuto (true when this branch's ship state has flags.auto=true — reported for diagnostics only; the execute SKILL.md high-risk gate no longer reads it, because resolve-config performs the same ship-state cross-read at Step 0 and folds the result into its effective auto value), openspec? ({change, materialized: "created"|"already"}; present only when the plan staged a change), warnings? (e.g. this branch's ship state exists but is unreadable), migration?}. Requires branch, quality. Optional: totalTasks, plannedTaskIds, plannedWavesJson (JSON-encoded array of {number, taskIds}, stored as plannedWaves; wave 0 holds the pre-wave tasks; task IDs are JSON strings; display data only, so the waves need not cover every planned task ID; a malformed value, an empty array, a negative or repeated number, an empty taskIds, a task ID given more than once, or a task ID missing from a non-empty plannedTaskIds fails with a DomainError and writes no state), planPath, planHash, commitWaves ("true"|"false"; any other value is stored as "true"), sessionId (Claude Code session ID stamped on the state), waveTimeoutSeconds and waveIntervalSeconds (this run's wave deadline and heartbeat cadence; when omitted or 0 they fall back to this branch's ship state flags.executeWaveTimeout/executeWaveInterval, then 1800s/60s). When planPath is readable, init also stores plannedTasks in the state: one {id, name} for each "### Task N:" heading, in plan order (display data only; verify-completeness still reads plannedTaskIds). The key is absent when planPath is empty or the plan is unreadable. init refuses a plan with no task headings, so [] appears only in a run of an older version. Each state write deletes every older execute-<branch-slug>-*.json file of the branch that is not kept; a failed delete is not listed in prunedOrphans. Kept: a completed run, and a run whose sessionId differs from the sessionId of this call when both are non-empty. GC deletes a kept file later. In a T3 Code thread (T3CODE_THREAD_ID of the server process is a valid thread id), init also stamps t3ThreadId on the new state; no other action writes it. Absent outside T3 Code.
 - wave-start: Begin a wave. Returns narration (summary, display with task list + ETA, next). Requires wave. Optional: branch, tasksJson, runId (for fact sheets), detail ("concise"|"full"). If the run recorded a planHash at init, the plan file's current sha256 is compared against it first; a mismatch returns {halt:true, reason:"plan hash mismatch"} instead of narration and does not start the wave. An unreadable/missing plan file does not halt — it proceeds with a warning in the response's "warnings" field. Seeds server-owned dispatch state (dispatchedAt, workerName, batchId/batchIndex, attempt:1) for every valid tasksJson entry that doesn't already have one — a task that already has server state (wave-start called again on resume) is left untouched. Seeding failure is non-fatal and appends to "warnings".
 - wave-done: Complete a wave. Returns narration (summary, display with outcomes, timing, next wave preview + ETA). Records wave duration to TimingsStore. Requires wave. Optional: branch, decisions, status ("completed" default, or "partial"), timedOut (stamps timedOut:true on the wave), detail ("concise"|"full").
 - wave-fail: Fail a wave. Returns narration (summary, display with failure cause). Requires wave. Optional: branch, timedOut, error (failure cause, recorded as an issue and in failedWave), detail ("concise"|"full").
@@ -647,7 +647,7 @@ func executeState(root, workDir string, in ExecuteStateIn, now func() time.Time)
 
 	switch in.Action {
 	case "wave-compute":
-		return execActionWaveCompute(in)
+		return execActionWaveCompute(root, workDir, in)
 	case "resolve-config":
 		return execActionResolveConfig(root, in)
 	case "init":
@@ -2550,7 +2550,7 @@ func execActionInit(root, workDir string, in ExecuteStateIn, now func() time.Tim
 		migrationReport = &MigrationReport{Changes: changes, BackupPath: backupPath}
 	}
 
-	// Read the plan once, before state.Init, so a staged OpenSpec change
+	// Check and read the plan once, before state.Init, so a staged OpenSpec change
 	// (see openspec.Materialize) can be created before the run state file is
 	// written — a materialize failure must leave no execute-state file
 	// behind — and the same content is reused below for the ref-stamp step
@@ -2559,20 +2559,28 @@ func execActionInit(root, workDir string, in ExecuteStateIn, now func() time.Tim
 	// earlyWarnings here and merged into initWarnings once execPipelineAuto
 	// below returns its own slice.
 	var planContent string
+	// planPath is the absolute path of the file that was checked. The state
+	// stores it, because later steps read the file from another folder.
+	var planPath string
 	var earlyWarnings []string
 	if in.PlanPath != "" {
-		content, readErr := os.ReadFile(in.PlanPath)
-		if readErr != nil {
+		// A refused plan stops here: before the materialize step and
+		// state.Init, so nothing is written.
+		src := classifyPlanSource(root, workDir, in.PlanPath)
+		if err := src.refusal(); err != nil {
+			return nil, err
+		}
+		planPath = src.Path
+		if src.ReadErr != nil {
 			// A caller-supplied planPath that cannot be read is worth
 			// surfacing: both the materialize check and the ref stamp are
 			// silently skipped, and without a warning the caller has no way
 			// to tell that from "the plan is not an openspec plan". Still
 			// non-fatal — init must succeed.
 			earlyWarnings = append(earlyWarnings,
-				fmt.Sprintf("init: openspec ref stamp skipped: plan unreadable: %v", readErr))
-		} else {
-			planContent = string(content)
+				"init: openspec ref stamp skipped: plan unreadable: "+src.unreadableText())
 		}
+		planContent = src.Content
 	}
 
 	// Materialize a plan's staged OpenSpec change before state.Init writes
@@ -2591,7 +2599,7 @@ func execActionInit(root, workDir string, in ExecuteStateIn, now func() time.Tim
 			}
 		}
 		if _, ok := openspec.StagedChangeFromPlan(planContent); ok {
-			res, mErr := openspec.Materialize(workDir, root, planContent, in.PlanPath)
+			res, mErr := openspec.Materialize(workDir, root, planContent, planPath)
 			if mErr != nil {
 				return nil, mapMaterializeError(mErr)
 			}
@@ -2616,7 +2624,7 @@ func execActionInit(root, workDir string, in ExecuteStateIn, now func() time.Tim
 	st.Data["startedAt"] = now().UTC().Format(time.RFC3339)
 	st.Data["branch"] = in.Branch
 	st.Data["worktree"] = workDir
-	st.Data["planPath"] = nilIfEmptyStr(in.PlanPath)
+	st.Data["planPath"] = nilIfEmptyStr(planPath)
 	st.Data["planHash"] = nilIfEmptyStr(in.PlanHash)
 	st.Data["quality"] = in.Quality
 	st.Data["commitWaves"] = in.CommitWaves

@@ -791,7 +791,7 @@ func TestPlanGates_ActionWiring(t *testing.T) {
 		t.Errorf("Action tag does not name plan_gates: %q", f.Tag)
 	}
 	f, _ = typ.FieldByName("File")
-	if !strings.Contains(f.Tag.Get("jsonschema_description"), "plan_format, plan_style and plan_gates") {
+	if !strings.Contains(f.Tag.Get("jsonschema_description"), "plan_format, plan_style, plan_gates and plan_source") {
 		t.Errorf("File description does not name plan_gates: %q", f.Tag.Get("jsonschema_description"))
 	}
 	_, err := validate(t.TempDir(), ValidateIn{Action: "nope"})

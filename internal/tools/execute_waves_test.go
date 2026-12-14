@@ -1,7 +1,9 @@
 package tools
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +11,7 @@ import (
 	"time"
 
 	"github.com/rnagrodzki/sdlc-plugin/internal/mcpserver"
+	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
 	"github.com/rnagrodzki/sdlc-plugin/internal/wave"
 )
 
@@ -101,7 +104,7 @@ const multiWaveFixture = `# Plan
 func TestExecActionWaveCompute_MultiWave(t *testing.T) {
 	path := waveComputeWritePlan(t, multiWaveFixture)
 
-	res, err := execActionWaveCompute(ExecuteStateIn{PlanPath: path})
+	res, err := execActionWaveCompute(t.TempDir(), t.TempDir(), ExecuteStateIn{PlanPath: path})
 	if err != nil {
 		t.Fatalf("execActionWaveCompute: %v", err)
 	}
@@ -210,7 +213,7 @@ func TestExecActionWaveCompute_ExtraDepsMergedWithDependsOn(t *testing.T) {
 	path := waveComputeWritePlan(t, independentTasksFixture)
 
 	// Baseline: no extraDeps, all four tasks land in wave 1.
-	baseline, err := execActionWaveCompute(ExecuteStateIn{PlanPath: path})
+	baseline, err := execActionWaveCompute(t.TempDir(), t.TempDir(), ExecuteStateIn{PlanPath: path})
 	if err != nil {
 		t.Fatalf("execActionWaveCompute (baseline): %v", err)
 	}
@@ -222,7 +225,7 @@ func TestExecActionWaveCompute_ExtraDepsMergedWithDependsOn(t *testing.T) {
 	// extraDepsJson makes Task 4 depend on Task 1 -> Task 4 must move to a
 	// later wave than Task 1, even though the plan's own "Depends on" field
 	// says "none" for Task 4.
-	withExtra, err := execActionWaveCompute(ExecuteStateIn{
+	withExtra, err := execActionWaveCompute(t.TempDir(), t.TempDir(), ExecuteStateIn{
 		PlanPath:      path,
 		ExtraDepsJSON: `[{"task":4,"dependsOn":1,"reason":"inferred"}]`,
 	})
@@ -273,7 +276,7 @@ func TestExecActionWaveCompute_DirectRoute(t *testing.T) {
 `
 	path := waveComputeWritePlan(t, fixture)
 
-	res, err := execActionWaveCompute(ExecuteStateIn{PlanPath: path})
+	res, err := execActionWaveCompute(t.TempDir(), t.TempDir(), ExecuteStateIn{PlanPath: path})
 	if err != nil {
 		t.Fatalf("execActionWaveCompute: %v", err)
 	}
@@ -299,7 +302,7 @@ func TestExecActionWaveCompute_CleansDotSlashPath(t *testing.T) {
 	}
 	path := waveComputeWritePlan(t, fixture)
 
-	res, err := execActionWaveCompute(ExecuteStateIn{PlanPath: path})
+	res, err := execActionWaveCompute(t.TempDir(), t.TempDir(), ExecuteStateIn{PlanPath: path})
 	if err != nil {
 		t.Fatalf("execActionWaveCompute: %v", err)
 	}
@@ -339,7 +342,7 @@ func TestExecActionWaveCompute_SlashWordsAndFolders(t *testing.T) {
 		task(4, "Modify: `internal/dir/` — add another file")
 	path := waveComputeWritePlan(t, fixture)
 
-	res, err := execActionWaveCompute(ExecuteStateIn{PlanPath: path})
+	res, err := execActionWaveCompute(t.TempDir(), t.TempDir(), ExecuteStateIn{PlanPath: path})
 	if err != nil {
 		t.Fatalf("execActionWaveCompute: %v", err)
 	}
@@ -373,7 +376,7 @@ func TestExecActionWaveCompute_SlashWordsAndFolders(t *testing.T) {
 }
 
 func TestExecActionWaveCompute_MissingPlanPath(t *testing.T) {
-	_, err := execActionWaveCompute(ExecuteStateIn{})
+	_, err := execActionWaveCompute(t.TempDir(), t.TempDir(), ExecuteStateIn{})
 	if err == nil {
 		t.Fatal("want error for missing planPath, got nil")
 	}
@@ -384,24 +387,130 @@ func TestExecActionWaveCompute_MissingPlanPath(t *testing.T) {
 
 func TestExecActionWaveCompute_InvalidExtraDepsJSON(t *testing.T) {
 	path := waveComputeWritePlan(t, independentTasksFixture)
-	_, err := execActionWaveCompute(ExecuteStateIn{PlanPath: path, ExtraDepsJSON: "{not json"})
+	_, err := execActionWaveCompute(t.TempDir(), t.TempDir(), ExecuteStateIn{PlanPath: path, ExtraDepsJSON: "{not json"})
 	if err == nil {
 		t.Fatal("want error for invalid extraDepsJson, got nil")
 	}
 }
 
 func TestExecActionWaveCompute_PlanFileNotFound(t *testing.T) {
-	_, err := execActionWaveCompute(ExecuteStateIn{PlanPath: filepath.Join(t.TempDir(), "missing.md")})
-	if err == nil {
-		t.Fatal("want error for missing plan file, got nil")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "Bearer abcdefghijklmnopqrstuvwxyz", "missing.md")
+	_, err := execActionWaveCompute(t.TempDir(), t.TempDir(), ExecuteStateIn{PlanPath: path})
+	masked := filepath.Join(dir, "Bearer [REDACTED]", "missing.md")
+	assertWaveComputeUnreadable(t, err, fs.ErrNotExist,
+		fmt.Sprintf("wave-compute: read plan file %q: stat %s: no such file or directory", masked, masked))
+}
+
+// assertWaveComputeUnreadable checks the whole error of an unreadable plan: an
+// InfraError with wantMsg and the fixed Suggestion, that wraps wantCause.
+func assertWaveComputeUnreadable(t *testing.T, err, wantCause error, wantMsg string) {
+	t.Helper()
+	var infra *mcpserver.InfraError
+	if !errors.As(err, &infra) {
+		t.Fatalf("err is %T (%v), want *mcpserver.InfraError", err, err)
+	}
+	if infra.Msg != wantMsg {
+		t.Errorf("Msg = %q, want %q", infra.Msg, wantMsg)
+	}
+	if want := "Pass a planPath that is a readable regular file of at most 8 MiB, then retry."; infra.Suggestion != want {
+		t.Errorf("Suggestion = %q, want %q", infra.Suggestion, want)
+	}
+	if !errors.Is(err, wantCause) {
+		t.Errorf("err = %v, want errors.Is %v", err, wantCause)
 	}
 }
 
-func TestExecActionWaveCompute_NoTasksInPlan(t *testing.T) {
-	path := waveComputeWritePlan(t, "# Just a heading, no ### Task sections\n")
-	_, err := execActionWaveCompute(ExecuteStateIn{PlanPath: path})
-	if err == nil {
-		t.Fatal("want error for plan with no tasks, got nil")
+// A plan of exactly 8 MiB is read: the error is about its task fields, not
+// about the file.
+func TestExecActionWaveCompute_PlanFileAtLimit(t *testing.T) {
+	path := waveComputeWritePlan(t, planSourceSized(maxPlanFileBytes))
+	_, err := execActionWaveCompute(t.TempDir(), t.TempDir(), ExecuteStateIn{PlanPath: path})
+	var de *mcpserver.DomainError
+	if !errors.As(err, &de) {
+		t.Fatalf("err is %T (%v), want *mcpserver.DomainError", err, err)
+	}
+	if want := "wave-compute: plan task metadata invalid: Task 1: missing **Complexity:**; Task 1: missing **Risk:**"; de.Msg != want {
+		t.Errorf("Msg = %q, want %q", de.Msg, want)
+	}
+}
+
+func TestExecActionWaveCompute_PlanFileOverLimit(t *testing.T) {
+	path := waveComputeWritePlan(t, planSourceSized(maxPlanFileBytes+1))
+	_, err := execActionWaveCompute(t.TempDir(), t.TempDir(), ExecuteStateIn{PlanPath: path})
+	assertWaveComputeUnreadable(t, err, errPlanTooLarge,
+		fmt.Sprintf("wave-compute: read plan file %q: file is 8388609 bytes, over the 8 MiB limit (8388608 bytes)", path))
+}
+
+// A file that is not a plan is refused with the whole PS1 or PS3 text, which
+// names the refused path.
+func TestExecActionWaveCompute_RefusesNonPlan(t *testing.T) {
+	const (
+		ps1 = " is a preplan topic file, not a plan. It does not lock all technical decisions."
+		ps3 = ` is not an implementation plan: it has no "### Task N: <title>" heading outside a code fence.`
+	)
+	cases := []struct {
+		name    string
+		rel     string // path of the file, relative to the main worktree
+		content string
+		wantMsg string // the text after the path
+		wantFix string // the text after the PS1 fix
+	}{
+		{"no task heading", "plan.md", "# Just a heading, no ### Task sections\n", ps3, planRefusalNoHand},
+		{"topic file in the preplan folder", filepath.Join(paths.DataDir, paths.PreplanSubdir, "idea.md"), independentTasksFixture, ps1, ""},
+		{"topic marker with task headings", "idea.md", preplanTopicMarker + " idea\n\n" + independentTasksFixture, ps1, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			path := filepath.Join(root, tc.rel)
+			writeFile(t, path, tc.content)
+			_, err := execActionWaveCompute(root, root, ExecuteStateIn{PlanPath: path})
+			assertPlanRefusal(t, err, path+tc.wantMsg, planRefusalFix(path)+tc.wantFix)
+		})
+	}
+}
+
+// Bad extraDepsJson wins over each plan error.
+func TestExecActionWaveCompute_ExtraDepsWinsOverPlanErrors(t *testing.T) {
+	root := t.TempDir()
+	missing := filepath.Join(root, "missing.md")
+	noTasks := waveComputeWritePlan(t, "# no tasks\n")
+	topic := waveComputeWritePlan(t, preplanTopicMarker+" idea\n")
+	for name, path := range map[string]string{"absent": missing, "no tasks": noTasks, "topic": topic} {
+		t.Run(name, func(t *testing.T) {
+			_, err := execActionWaveCompute(root, root, ExecuteStateIn{PlanPath: path, ExtraDepsJSON: "{not json"})
+			de, ok := err.(*mcpserver.DomainError)
+			if !ok || !strings.Contains(de.Msg, "extraDepsJson is not valid JSON") {
+				t.Fatalf("err = %v, want the extraDepsJson error", err)
+			}
+		})
+	}
+}
+
+// A direct call of the parser with no task returns an empty list and no error.
+func TestWaveComputeParseTasks_NoTasks(t *testing.T) {
+	tasks, err := waveComputeParseTasks("# no tasks\n")
+	if err != nil {
+		t.Fatalf("err = %v, want nil", err)
+	}
+	if len(tasks) != 0 {
+		t.Fatalf("tasks = %v, want an empty list", tasks)
+	}
+}
+
+// A relative planPath resolves from the active worktree, not the main root.
+func TestExecActionWaveCompute_RelativePathUsesWorktree(t *testing.T) {
+	mainRoot, worktree := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(worktree, "plan.md"), []byte(independentTasksFixture), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := execActionWaveCompute(mainRoot, worktree, ExecuteStateIn{PlanPath: "plan.md"}); err != nil {
+		t.Fatalf("relative path in the worktree: %v", err)
+	}
+	_, err := execActionWaveCompute(worktree, mainRoot, ExecuteStateIn{PlanPath: "plan.md"})
+	if _, ok := err.(*mcpserver.InfraError); !ok {
+		t.Fatalf("relative path outside the worktree: err is %T, want *mcpserver.InfraError", err)
 	}
 }
 
@@ -416,7 +525,7 @@ func TestExecActionWaveCompute_MissingComplexityField(t *testing.T) {
 - Create: ` + "`a.go`" + `
 `
 	path := waveComputeWritePlan(t, fixture)
-	_, err := execActionWaveCompute(ExecuteStateIn{PlanPath: path})
+	_, err := execActionWaveCompute(t.TempDir(), t.TempDir(), ExecuteStateIn{PlanPath: path})
 	if err == nil {
 		t.Fatal("want error for task missing **Complexity:**, got nil")
 	}
@@ -444,7 +553,7 @@ func TestExecActionWaveCompute_CycleDetected(t *testing.T) {
 - Create: ` + "`b.go`" + `
 `
 	path := waveComputeWritePlan(t, fixture)
-	_, err := execActionWaveCompute(ExecuteStateIn{PlanPath: path})
+	_, err := execActionWaveCompute(t.TempDir(), t.TempDir(), ExecuteStateIn{PlanPath: path})
 	if err == nil {
 		t.Fatal("want error for circular dependency, got nil")
 	}

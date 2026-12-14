@@ -23,7 +23,7 @@ Runs the fastest quality tier without stopping for confirmation.
 | Flag | Description | Default |
 |------|-------------|---------|
 | `<plan-file-path>` | Path to the plan file. Required unless you resume. | none |
-| `--plan <path>` | Another way to give the plan file path. | none |
+| `--plan <path>` | Another way to give the plan file path. The file must be an implementation plan: the skill stops on a preplan topic file and on a file with no task heading. See [Plan file check](#plan-file-check). | none |
 | `--quality <level>` | Quality tier: `full`, `balanced`, or `minimal`. See [Quality tiers](#quality-tiers). | A prompt. When `executePrefs.quality` is set, that value fixes the tier and no prompt shows. See [Configuration](#configuration). |
 | `--resume` | Resume from the saved progress after an interruption. | off |
 | `--rebase <mode>` | Rebase onto the base branch before the run: `auto`, `skip`, or `prompt`. `auto` rebases when the branch is behind and continues on the current base after a conflict. `prompt` asks first. | `skip` |
@@ -75,6 +75,25 @@ quality = "balanced"
 
 **`executePrefs` and `automation`.** Both sections are in `.sdlc-v2/local.toml`, and they do different jobs. `automation.mode` gates whether `/sdlc:ship` hands control to `/sdlc:execute`. `executePrefs` governs the prompts inside `/sdlc:execute` once it has control.
 
+## Plan file check
+
+The skill checks the type of the plan file before it makes a branch or rebases.
+
+| File | Result |
+|---|---|
+| A plan: one or more `### Task N: <title>` headings outside a code fence, and not a topic file | The run continues |
+| A preplan topic file, also with task headings | The skill prints the `/sdlc:plan` command and stops |
+| Another file with no such heading | The same stop |
+| A file that the skill cannot read: absent, no permission, not a regular file, or over 8 MiB | The skill prints a warning and continues. The run stops later, when it loads the plan or builds the waves |
+| The check itself returns an error | The skill prints the error and its fix, then stops |
+
+- No flag continues with a file that is not a plan. `--auto` does not skip the check.
+- The check runs only for a path that you give, with or without `--resume`. A path from the saved state gets no check here.
+- A stop with `--resume --plan <path>` changes nothing in the saved run. You can still resume it.
+- When `/sdlc:ship` started the run, a stop is a failed step of ship.
+
+`wave-compute` and `init`, the tools that build the waves and start the run, refuse the same files.
+
 ## Follow-up instructions
 
 When all tasks completed, a standalone run does the execute list of the
@@ -97,6 +116,9 @@ state: the skill runs the list in the session and keeps no record.
 | Exit | The list runs | Next |
 |---|---|---|
 | a config error in `[instructions]` at Step 0 | no | the error and its fix. No wave runs and no state is written. Correct the file, then run the skill again. |
+| the plan file is a topic file or has no task heading (Step 0 [check](#plan-file-check), or `wave-compute` or `init` refusal) | no | the error and its fix. The Step 0 check stops before the branch and the rebase. No new state is written, and a saved run stays resumable. Run `/sdlc:plan`, then run the skill again with the plan file. |
+| the Step 0 check returns an error | no | the error and its fix. No branch, no rebase and no new state is written. Fix the cause, then run the skill again. |
+| `wave-compute` cannot read the plan file, or the file is over 8 MiB | no | the error and its fix. No wave runs and no new state is written. Correct the path, then run the skill again. |
 | a wave `cancel` | no | the state stays resumable |
 | a failed or partial run | no | the state stays resumable, and the instructions stay pending |
 | all tasks completed | yes, before cleanup | cleanup, then the summary line |

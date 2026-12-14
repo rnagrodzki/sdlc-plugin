@@ -23,6 +23,7 @@ sequenceDiagram
     participant User
     participant Skill as Skill execute
     participant ES as execute_state
+    participant V as validate
     participant FS
     User->>Skill: /execute plan-path flags
     Skill->>ES: action read, current branch
@@ -30,6 +31,8 @@ sequenceDiagram
     Skill->>ES: action resolve-config
     ES-->>Skill: auto, quality, highRiskAutoApprove, commitWaves, sources, warnings
     Skill->>Skill: plan-argument gate
+    Skill->>V: action plan_source, path from an argument only
+    V-->>Skill: no finding, PS1, PS2, PS3 or an error
     Skill->>FS: Read plan file
 ```
 
@@ -760,3 +763,51 @@ In a standalone run on the wave route, the execute skill SHALL call `dashboard_c
 - **WHEN** a card `next` names `dashboard({action:"ensure"` and no ensure ran in this run
 - **THEN** the skill calls `dashboard` `ensure` with `runId` and no `open`
 - **AND** it prints `Dashboard: <url>#<runId>`
+
+### Requirement: Plan file check at the start of a run
+When the plan path comes from an argument, the execute skill SHALL call `validate({action: "plan_source", file: "<path>"})` after the plan-argument gate and before it makes a branch or rebases. `--auto` and `--resume` with a plan path SHALL NOT skip the check. A path from the state file gets no check.
+
+#### Scenario: Position of the check
+- **WHEN** the user runs `/sdlc:execute docs/plan.md --rebase auto` and the file is a plan
+- **THEN** the skill calls `validate` with `plan_source` before the workspace step and before the rebase
+
+#### Scenario: Resume with the saved path
+- **WHEN** `--resume` is passed with no plan path
+- **THEN** the skill does not call `validate` with `plan_source`
+
+### Requirement: Result of the plan file check
+The execute skill SHALL do the action of the table for each result of the plan file check, with no question to the user.
+
+| Result | Action |
+|---|---|
+| `PS1` or `PS3` | print `message` and `fix`, then stop |
+| `PS2` | print `message`, then continue |
+| no finding | print nothing, then continue |
+| tool error | print the error and its Suggestion, then stop |
+
+#### Scenario: Topic file
+- **WHEN** the user runs `/sdlc:execute .sdlc-v2/preplan/2026-12-12-a.md`
+- **THEN** the skill prints the `PS1` message and fix and stops
+- **AND** it makes no branch, no rebase and no execute state file
+- **AND** it prints `Run card: not shown, the run did not start.`
+
+#### Scenario: Started by ship
+- **WHEN** ship started the run and the check stops
+- **THEN** the skill prints no run card line
+
+#### Scenario: Plan file that cannot be read
+- **WHEN** the file of the plan argument does not exist
+- **THEN** the skill prints the `PS2` message and continues to the workspace step
+
+### Requirement: Plan file refused by a tool
+When `wave-compute` or `init` refuses the plan file, the execute skill SHALL print the error and its Suggestion and SHALL stop with no code change. It SHALL print `Run card: not shown, the run did not start.` only on a new run that ship did not start.
+
+#### Scenario: Agent skipped the first check
+- **WHEN** the first check did not run and `wave-compute` refuses a topic file
+- **THEN** the skill prints the error and its Suggestion and stops
+- **AND** no task of the file runs
+
+#### Scenario: Refused on resume
+- **WHEN** `wave-compute` refuses the saved plan file of a resumed run
+- **THEN** the skill prints no run card line
+- **AND** the state of the run does not change

@@ -3,7 +3,6 @@ package tools
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"strconv"
 	"strings"
 
@@ -24,7 +23,7 @@ import (
 // Complexity/Risk/DependsOn/Files/Verify metadata, merges in.ExtraDepsJSON
 // with each task's explicit "Depends on" field, and calls wave.ComputeWaves
 // to produce the wave schedule.
-func execActionWaveCompute(in ExecuteStateIn) (any, error) {
+func execActionWaveCompute(root, workDir string, in ExecuteStateIn) (any, error) {
 	if in.PlanPath == "" {
 		return nil, &mcpserver.DomainError{
 			Msg:        "wave-compute: planPath is required",
@@ -45,16 +44,19 @@ func execActionWaveCompute(in ExecuteStateIn) (any, error) {
 		}
 	}
 
-	content, err := os.ReadFile(in.PlanPath)
-	if err != nil {
+	src := classifyPlanSource(root, workDir, in.PlanPath)
+	if err := src.refusal(); err != nil {
+		return nil, err
+	}
+	if src.ReadErr != nil {
 		return nil, &mcpserver.InfraError{
-			Msg:        fmt.Sprintf("wave-compute: read plan file %q: %s", in.PlanPath, err.Error()),
-			Suggestion: "Check that planPath exists and is readable, then retry.",
-			Cause:      err,
+			Msg:        fmt.Sprintf("wave-compute: read plan file %q: %s", maskedText(in.PlanPath), maskedText(src.ReadErr.Error())),
+			Suggestion: "Pass a planPath that is a readable regular file of at most " + maxPlanFileText + ", then retry.",
+			Cause:      src.ReadErr,
 		}
 	}
 
-	tasks, err := waveComputeParseTasks(string(content))
+	tasks, err := waveComputeParseTasks(src.Content)
 	if err != nil {
 		return nil, err
 	}
@@ -77,13 +79,6 @@ func execActionWaveCompute(in ExecuteStateIn) (any, error) {
 // than reimplementing plan parsing.
 func waveComputeParseTasks(content string) ([]wave.TaskInput, error) {
 	planTasks := extractTasks(content)
-	if len(planTasks) == 0 {
-		return nil, &mcpserver.DomainError{
-			Msg:        `wave-compute: no tasks found in plan (expected "### Task N: <title>" headings)`,
-			Suggestion: `Add at least one "### Task N: <title>" heading to the plan file at planPath, then retry.`,
-		}
-	}
-
 	var issues []string
 	tasks := make([]wave.TaskInput, 0, len(planTasks))
 

@@ -11,13 +11,15 @@ Default severity: medium
 
 - A new or changed exported function, and an unexported helper with logic of its own, has a test that calls it with its edge inputs.
 - A new MCP tool handler has a unit test. A handler that writes files or git state also has an integration-tagged test.
-- Each fallible call has a test in which it fails. The test asserts the message and the cause with `errors.Is` or `errors.As`, not only a non-nil error.
+- Each fallible call has a test in which it fails. The test asserts the whole `Msg` and `Suggestion` text and the cause with `errors.Is` or `errors.As`, not only a non-nil error, the Go type of the error, or one `strings.Contains` phrase of the text.
+- A test that proves a warning or a refusal by an absence (a raw token that is not printed) also asserts the whole warning or the masked form. An absence check alone passes when the warning is missing.
 - Each rejection branch, each case of an error switch and its default arm has its own test.
 - A test reaches the code that its name claims. A name or comment that claims more than the assertions pin is a finding.
 - A new or changed output field is asserted through the registered tool, in its set form and its empty form. Null never appears where an empty list is expected.
 - Each value of a closed set (a mode, a kind, a config setting, a table entry) has a test. Count the values in the code and in the tests.
 - Two or more inputs that decide one result are tested in combination, not one at a time.
 - Code that handles sibling members (a plan list and an execute list, a user file and a project file) is tested for each member, with fixtures that differ.
+- Code that reads a target chosen from several candidates (the main root or the active worktree, a user file or a project file, a relative path that each root can resolve) is tested with a fixture that differs in each candidate. The test asserts which one is read.
 - A limit is tested at the limit and at limit+1. Both inputs come from the constant, not from a typed number.
 - A pattern or range is tested at its shortest and longest accepted form, one below, one above, and with a wrong character.
 - A negative test differs from a valid input only in the property under test.
