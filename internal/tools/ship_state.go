@@ -21,6 +21,7 @@ import (
 	"github.com/rnagrodzki/sdlc-plugin/internal/fsx"
 	"github.com/rnagrodzki/sdlc-plugin/internal/hardensurfaces"
 	"github.com/rnagrodzki/sdlc-plugin/internal/history"
+	"github.com/rnagrodzki/sdlc-plugin/internal/items"
 	"github.com/rnagrodzki/sdlc-plugin/internal/mcpserver"
 	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
 	"github.com/rnagrodzki/sdlc-plugin/internal/pipeline"
@@ -48,7 +49,7 @@ import (
 type ShipStateIn struct {
 	Action    string         `json:"action" jsonschema:"enum=init,enum=begin-step,enum=complete-step,enum=commit-check,enum=openspec-check,enum=openspec-tasks,enum=start,enum=complete,enum=skip,enum=fail,enum=decide,enum=defer,enum=wait,enum=read,enum=next,enum=todos,enum=cleanup,enum=cleanup-pipeline,enum=gc,enum=migrate,enum=history_record,enum=deferred_add,enum=deferred_list,enum=deferred_propose_followups,enum=deferred_resolve,enum=log-cli,enum=healing_record,enum=harden_clusters,enum=report,enum=instructions-next,enum=instruction-record" jsonschema_description:"Operation to perform: init, begin-step, complete-step, commit-check, openspec-check, openspec-tasks, start (legacy), complete (legacy), skip, fail, decide, defer, wait, healing_record, harden_clusters, report, instructions-next, instruction-record, read, next, todos, cleanup, cleanup-pipeline, gc, migrate, history_record, deferred_add, deferred_list, deferred_propose_followups, deferred_resolve, or log-cli. Each action uses a subset of the other fields (unlisted fields are ignored)."`
 	Step      string         `json:"step,omitempty" jsonschema_description:"Pipeline step name. Required by begin-step, complete-step, start, complete, skip, fail, decide, wait; ignored by other actions."`
-	Detail    map[string]any `json:"detail,omitempty" jsonschema_description:"Action-specific extra fields (e.g. branch, flags, outcome, result, reason, description, error, text (decide: plain text, 1 to 2000 characters after trimming), seconds (wait only: a whole number from 1 to 3600), ids (deferred_list only: a JSON array of 1 to 50 non-empty strings. Every other action refuses detail.seconds and detail.ids with a DomainError that names the action sent and the action that takes the key), severity, file, title, line, force, merge, ttlDays, dryRun, from, to, detail; log-cli reads branch, command, exitCode, outputHead, step; healing_record reads kind, total, dimensions, origin, severity, file, line, title, deferredId (kind fixed: the deferred row to resolve; the deferredFindings entries with it get fixedInRun:true), status, phase, trigger, classification, applied (at most 100 entries {surface, action, targetFile, rationale?, patch?}; rationale at most 600 runes; a patch over 1536 bytes is cut and gets patchCut:true, which the caller never sends), skipped, held (optional, at most 100 entries {surface, action, targetFile, reason, deferredId?}; [] is valid; reason is one of pending-stored | pending-not-stored | not-processed; deferredId is a non-empty string, required for reason pending-stored and absent for the other reasons; entries can share one deferredId; not checked against the harden summary or the deferred items; a longer list or a bad entry is a DomainError and writes nothing), branch; harden_clusters reads findings, branch. Each finding may also carry line, deferredId and fixedInRun. report reads write, format, branch; instructions-next and instruction-record read key (one of execute, commit, review, received-review, commit-fixes, verify-openspec, archive-openspec, harden, pr, verify-pipeline, await-remote-review, learnings-commit, ship; example: key: commit) and branch. instruction-record also reads instructionNumber (1 to the record count), instructionAll (true closes each open record of the key; needs instructionStatus not run and an outcome; a pending record becomes not run with the outcome, a running record becomes failed with outcome result not recorded, not run again), instructionStatus (done, failed, not run), instructionOutcome (max 1000 characters after trimming, required for failed and not run; a longer outcome is a DomainError, never cut). Every other action refuses instructionNumber, instructionAll, instructionStatus and instructionOutcome; deferred_add reads id, description, created, source, priority, merge (true to merge into the open item with the same id)). See the action list for which sub-fields each action reads."`
+	Detail    map[string]any `json:"detail,omitempty" jsonschema_description:"Action-specific extra fields (e.g. branch, flags, outcome, result, reason, description, error, text (decide: plain text, 1 to 2000 characters after trimming), seconds (wait only: a whole number from 1 to 3600), ids (deferred_list only: a JSON array of 1 to 50 non-empty strings, each an item id or a key. Every other action refuses detail.seconds and detail.ids with a DomainError that names the action sent and the action that takes the key), severity, file, title, line, force, ttlDays, dryRun, from, to, detail; log-cli reads branch, command, exitCode, outputHead, step; healing_record reads kind, total, dimensions, origin, severity, file, line, title, deferredId (kind fixed: the id of the deferred item to close; the deferredFindings entries with it get fixedInRun:true), status, phase, trigger, classification, applied (at most 100 entries {surface, action, targetFile, rationale?, patch?}; rationale at most 600 runes; a patch over 1536 bytes is cut and gets patchCut:true, which the caller never sends), skipped, held (optional, at most 100 entries {surface, action, targetFile, reason, deferredId?}; [] is valid; reason is one of pending-stored | pending-not-stored | not-processed; deferredId is a non-empty string, required for reason pending-stored and absent for the other reasons; entries can share one deferredId; not checked against the harden summary or the deferred items; a longer list or a bad entry is a DomainError and writes nothing), branch; harden_clusters reads findings, branch. Each finding may also carry line, deferredId and fixedInRun. report reads write, format, branch; instructions-next and instruction-record read key (one of execute, commit, review, received-review, commit-fixes, verify-openspec, archive-openspec, harden, pr, verify-pipeline, await-remote-review, learnings-commit, ship; example: key: commit) and branch. instruction-record also reads instructionNumber (1 to the record count), instructionAll (true closes each open record of the key; needs instructionStatus not run and an outcome; a pending record becomes not run with the outcome, a running record becomes failed with outcome result not recorded, not run again), instructionStatus (done, failed, not run), instructionOutcome (max 1000 characters after trimming, required for failed and not run; a longer outcome is a DomainError, never cut). Every other action refuses instructionNumber, instructionAll, instructionStatus and instructionOutcome; deferred_add reads id, description, created, source, priority (id is stored as the key of the item; merge is a DomainError)). See the action list for which sub-fields each action reads."`
 	SessionID string         `json:"sessionId,omitempty" jsonschema_description:"Session identifier used by init to stamp the created state's sessionId field, for correlating this run with the calling session. init also uses it to keep older ship runs of the branch: a run that is not a dry-run and whose non-empty sessionId differs from this non-empty value is kept. When either value is empty, a sibling run that is not completed is deleted."`
 }
 
@@ -133,11 +134,6 @@ func detailStr(d map[string]any, key string) string {
 		return v
 	}
 	return ""
-}
-
-func detailBool(d map[string]any, key string) bool {
-	v, _ := d[key].(bool)
-	return v
 }
 
 // shipDetailString reads an optional string out of Detail and fails loud on
@@ -616,8 +612,9 @@ func shipFormatViolations(violations []shipContractViolation) string {
 // ---------------------------------------------------------------------------
 
 // shipState validates detail.detail for the narrated actions, then routes
-// in.Action to its handler. Ship state is read from and written to root;
-// git commands and branch resolution run in workDir. An unknown action
+// in.Action to its handler. Ship state is read from and written to root, the
+// main worktree. Item files are read from and written to workDir, the active
+// worktree; git commands and branch resolution run there too. An unknown action
 // returns a DomainError that lists the valid actions.
 func shipState(root, workDir string, in ShipStateIn, now func() time.Time) (any, error) {
 	if err := shipCheckActionInputs(in); err != nil {
@@ -666,17 +663,19 @@ func shipState(root, workDir string, in ShipStateIn, now func() time.Time) (any,
 	case "todos":
 		return shipStateTodos(root, workDir, in)
 
-	// History actions — persistent JSONL store that survives state-file GC.
+	// History action — persistent JSONL store that survives state-file GC.
 	case "history_record":
 		return shipStateHistoryRecord(root, in)
+
+	// Deferred items — one file each in .sdlc-v2/items/ of the active worktree.
 	case "deferred_add":
-		return shipStateDeferredAdd(root, in)
+		return shipStateDeferredAdd(workDir, in, now)
 	case "deferred_list":
-		return shipStateDeferredList(root, in)
+		return shipStateDeferredList(workDir, in)
 	case "deferred_propose_followups":
-		return shipStateDeferredProposeFollowups(root)
+		return shipStateDeferredProposeFollowups(workDir)
 	case "deferred_resolve":
-		return shipStateDeferredResolve(root, in)
+		return shipStateDeferredResolve(workDir, in)
 
 	// CLI evidence logging — persistent JSONL store that survives state-file GC.
 	case "log-cli":
@@ -1924,24 +1923,25 @@ func shipWaitStatusCheck(step map[string]any, name, statePath string) error {
 	}
 }
 
-// shipStateDefer records a below-threshold review finding. It writes the
-// finding twice: to the run-scoped ship state file (data["deferredFindings"],
-// which GC eventually sweeps) and to .sdlc-v2/history/deferred.json, which
-// survives that sweep (KD-1). Persistence happens here, at creation, so it
-// cannot depend on the ship skill reaching step 10b — any earlier exit used
-// to lose the finding outright.
+// shipStateDefer records a deferred review finding. It writes the finding
+// twice: as one item file in .sdlc-v2/items/ of workDir, the active worktree,
+// and as one entry of data["deferredFindings"] in the run-scoped ship state
+// file, which GC eventually sweeps. Persistence happens here, at creation, so
+// it cannot depend on the ship skill reaching a later step — any earlier exit
+// used to lose the finding outright.
 //
-// deferred.json is written first, then the run entry: the entry stores the
-// id of the deferred.json row that holds the text as deferredId (absent when
-// that write failed). A failed state write after a good deferred.json write
-// names the written row, so the caller can resolve it when it does not retry.
+// The item file is written first, then the run entry: the entry stores the id
+// of the group root as deferredId (absent when the item write failed). A failed
+// item write does not fail the call: warnings and next carry the texts of
+// itemNotWritten. A failed state write after a good item write names the item,
+// so the caller can close it when it does not retry.
 //
-// After the run entry is built, and only when the deferred.json write
-// succeeded, shipDeferSetFixRow sets the fixProgress row of the finding to
-// deferred. This happens in memory before the state write, so a failed state
-// write persists no row change. Its note goes to the summary and to next.
-// When the deferred.json write failed, the row stays as it is: the caller's
-// deferred_add fallback and its own fix-progress call decide the row.
+// After the run entry is built, and only when the item write succeeded,
+// shipDeferSetFixRow sets the fixProgress row of the finding to deferred. This
+// happens in memory before the state write, so a failed state write persists no
+// row change. Its note goes to the summary and to next. When the item write
+// failed, the row stays as it is: the caller's deferred_add fallback and its
+// own fix-progress call decide the row.
 func shipStateDefer(root, workDir string, in ShipStateIn, now func() time.Time) (any, error) {
 	d, err := shipDeferParse(in.Detail)
 	if err != nil {
@@ -1954,80 +1954,79 @@ func shipStateDefer(root, workDir string, in ShipStateIn, now func() time.Time) 
 		return nil, err
 	}
 
-	var findings []any
-	var findingsCount int
-	if stateless {
-		// No ship state file for this branch — history is the only durable
-		// store available, so skip the run-scoped write entirely and go
-		// straight to persistDeferred below.
-		existing, listErr := historyWriter(root).ListDeferred()
-		if listErr != nil {
-			return nil, deferredStoreError(history.NewFileWriter(historyDir(root)).DeferredPath(), "list deferred issues", listErr)
-		}
-		findingsCount = len(existing) + 1
-	} else {
-		findings, _ = st.Data["deferredFindings"].([]any)
-		// The run entry is appended after the deferred.json write below, so
-		// the count includes the entry this call is about to add.
-		findingsCount = len(findings) + 1
-	}
+	at := now()
+	timestamp := at.UTC().Format(time.RFC3339)
+	item := shipDeferWriteItem(workDir, d, timestamp, at)
 
-	timestamp := now().UTC().Format(time.RFC3339)
-	// The id is echoed in the narration: it is the handle every later
-	// deferred_* call needs, and a mutating call that does not name the
-	// resource it created leaves the caller unable to refer to it.
-	deferredID := fmt.Sprintf("review-deferred-%s-%d", timestamp, findingsCount)
-	// The file name belongs to internal/history, so ask that package for it
-	// instead of repeating the literal here. This value is only shown in the
-	// narration; the write itself goes through persistDeferred.
-	deferredPath := history.NewFileWriter(historyDir(root)).DeferredPath()
-	deferred := history.DeferredIssue{
-		ID:          deferredID,
-		Created:     timestamp,
-		Source:      d.source,
-		Priority:    priorityFromSeverity(d.severity),
-		Description: d.description,
-		Status:      history.StatusOpen,
-		Severity:    d.severity,
-		File:        d.file,
-		Line:        d.line,
-		Reason:      d.reason,
-	}
-	stored, merged, persistErr := persistDeferred(root, deferred, false)
-
-	// The run entry is written after deferred.json, so it can carry the id
-	// of the row that holds the text (a merged or held row has another id
-	// than the one minted here). When the deferred.json write failed, the
-	// entry has no deferredId and the summary below carries the warning.
+	// The run entry is written after the item file, so it can carry the id of
+	// the group that holds the text (the id of an older item for a repeat).
 	rowNote := ""
 	if !stateless {
 		entry := d.runEntry()
-		if persistErr == nil {
-			entry["deferredId"] = stored.ID
+		if item.err == nil {
+			entry["deferredId"] = item.created.GroupID
 			rowNote = shipDeferSetFixRow(st, entry, timestamp)
 		}
+		findings, _ := st.Data["deferredFindings"].([]any)
 		st.Data["deferredFindings"] = append(findings, entry)
 		if err := state.Write(st); err != nil {
-			return nil, shipDeferStateWriteError(st.Path, deferredPath, stored.ID, persistErr, err)
+			return nil, shipDeferStateWriteError(st.Path, item, err)
 		}
 	}
 
-	summary, next := shipDeferNarration(d.title, deferredID, deferredPath, stored, merged, stateless, persistErr)
+	out := shipDeferNarration(d.title, item, stateless)
 	if rowNote != "" {
-		summary += " " + rowNote
-		next += " " + rowNote
-	}
-	out := ShipStepNarrationOut{
-		Narration: pipeline.Narration{
-			Summary: summary,
-			Next:    &pipeline.NextAction{ID: deferredNextID, Instruction: next},
-		},
+		out.Summary += " " + rowNote
+		out.Next.Instruction += " " + rowNote
 	}
 	if !stateless && shipDetailLevel(in) == "full" {
 		ts := pipeline.NewTimingsStore(root)
 		out.Display = pipeline.StepProgressBlock(shipBuildStepRows(st.Data), ts)
 	}
 	return out, nil
+}
+
+// shipDeferItem is the result of the item write of one defer call.
+type shipDeferItem struct {
+	key      string        // the key of this call, also when the write failed
+	created  items.Created // valid when err is nil
+	warnings []string      // files that the list skipped, and truncated text
+	err      error         // the error of the item store, or nil
+}
+
+// shipDeferWriteItem writes the item file of d in workDir. The key is
+// review-deferred-<timestamp>-<n>, with the smallest n that no item file uses.
+// A directory that cannot be listed counts as a failed write.
+func shipDeferWriteItem(workDir string, d shipDeferInput, timestamp string, at time.Time) shipDeferItem {
+	deferredKeyMu.Lock()
+	defer deferredKeyMu.Unlock()
+
+	groups, warnings, err := items.List(workDir, items.KindDeferred)
+	rows := groupRows(groups)
+	for _, g := range groups {
+		// A repeat file keeps the key of its own call, and a row shows only the
+		// key of the root.
+		for _, r := range g.Repeats {
+			rows = append(rows, history.DeferredIssue{Key: r.Key})
+		}
+	}
+	out := shipDeferItem{key: nextDeferredKey(rows, "review-deferred-"+timestamp), warnings: warnings, err: err}
+	if err != nil {
+		return out
+	}
+	out.created, out.err = addDeferredItem(workDir, history.DeferredIssue{
+		Key:         out.key,
+		Created:     timestamp,
+		Source:      d.source,
+		Priority:    priorityFromSeverity(d.severity),
+		Description: d.description,
+		Severity:    d.severity,
+		File:        d.file,
+		Line:        d.line,
+		Reason:      d.reason,
+	}, at)
+	out.warnings = append(out.warnings, out.created.Warnings...)
+	return out
 }
 
 // shipDeferInput is the validated detail of a defer call.
@@ -2128,7 +2127,7 @@ func shipDeferParse(detail map[string]any) (shipDeferInput, error) {
 		d.description = d.title
 	}
 	// line is optional, but a present non-numeric value used to be written
-	// raw into the state entry while deferred.json got detailIntPtr's
+	// raw into the state entry while the item got detailIntPtr's
 	// parse (0) — one bad input, two durable records that disagree. Reject
 	// it instead, and write the one parsed value to both.
 	if v, ok := detail["line"]; ok && v != nil {
@@ -2157,21 +2156,23 @@ func shipDeferParse(detail map[string]any) (shipDeferInput, error) {
 }
 
 // shipDeferStateWriteError is the InfraError of a defer call whose ship state
-// write failed with writeErr. storedID is the deferred.json row of a good
-// deferred.json write; persistErr is the deferred.json failure, or nil.
-func shipDeferStateWriteError(statePath, deferredPath, storedID string, persistErr, writeErr error) error {
+// write failed with writeErr. item is the result of the item write before it.
+func shipDeferStateWriteError(statePath string, item shipDeferItem, writeErr error) error {
 	msg := fmt.Sprintf("write ship state to %s: %s", statePath, writeErr.Error())
-	written := ""
-	if persistErr == nil {
-		written = fmt.Sprintf(" Deferred item %s is written. If you retry, run deferred_resolve on it first: a retry in a later second adds a second row. Retry without it only when you accept the second row.", storedID)
-	} else {
-		// Both writes failed: name the deferred.json failure too, or a retry
-		// that fixes only the state write fails again on it.
-		msg += fmt.Sprintf("; the write to %s also failed: %s", deferredPath, persistErr.Error())
-		written = " This call stored the finding nowhere."
-		if fix := deferredHandFixStep(persistErr); fix != "" {
-			written += " Before the retry: " + fix
-		}
+	var written string
+	id := item.created.GroupID
+	switch {
+	case item.err != nil:
+		// Both writes failed: name the item failure too, or a retry that fixes
+		// only the state write fails again on it.
+		msg += "; the item file was not written either: " + items.MaskLine(item.err.Error())
+		written = " This call stored the finding nowhere. Before the retry: " + itemsRecovery(item.err)
+	case item.created.New && item.created.Item.ID == id:
+		written = fmt.Sprintf(" Deferred item %s is written. If you retry, run deferred_resolve with id %s first: a retry adds a second item. Retry without it only when you accept the second item.", id, id)
+	default:
+		// A retry finds the text in the group and writes no file. A close of
+		// the group here would also close the older finding.
+		written = fmt.Sprintf(" Deferred item %s holds the text. Do not close it before the retry: a retry adds no second file.", id)
 	}
 	return &mcpserver.InfraError{
 		Msg:        msg,
@@ -2180,38 +2181,42 @@ func shipDeferStateWriteError(statePath, deferredPath, storedID string, persistE
 	}
 }
 
-// shipDeferNarration returns the summary and the next instruction of a defer
-// call that stored its records (or that only the deferred.json write failed).
-func shipDeferNarration(title, deferredID, deferredPath string, stored history.DeferredIssue, merged, stateless bool, persistErr error) (summary, next string) {
-	// deferredID is minted fresh for this call, so a stored row with another
-	// id is an existing row that already held the text.
-	held := persistErr == nil && !merged && stored.ID != deferredID
+// shipDeferNarration returns the summary, the next instruction and the warnings
+// of a defer call that stored its records, or that only the item write failed.
+// stateless means that the branch has no ship state file.
+func shipDeferNarration(title string, item shipDeferItem, stateless bool) ShipStepNarrationOut {
+	title = items.MaskLine(title)
+	out := ShipStepNarrationOut{Warnings: item.warnings}
+	var next string
+	id := item.created.GroupID
 	switch {
-	case persistErr != nil && stateless:
-		// No ship state file holds the entry either, so nothing is stored.
-		summary = fmt.Sprintf("Deferred finding not stored: %s (id %s).", title, deferredID) +
-			" " + deferredDeferWarning(persistErr, deferredID, title, true)
-		next = deferredNotWrittenNext(persistErr)
-	case persistErr != nil:
-		summary = fmt.Sprintf("Deferred finding recorded: %s (id %s).", title, deferredID) +
-			" " + deferredDeferWarning(persistErr, deferredID, title, false)
-		next = deferredNotWrittenNext(persistErr)
-	case merged:
-		summary = fmt.Sprintf("Merged into deferred item %s.", stored.ID)
-		next = deferredNext(stored.ID, true, false)
-	case held:
-		next = deferredNext(stored.ID, false, true)
-		summary = next
+	case item.err != nil:
+		var warning string
+		warning, next = itemNotWritten(item.err, item.key, title, !stateless)
+		out.Warnings = append(out.Warnings, warning)
+		if stateless {
+			out.Summary = fmt.Sprintf("Deferred finding not stored: %s. Its item file was not written.", title)
+		} else {
+			out.Summary = fmt.Sprintf("Deferred finding recorded in the run state only: %s. Its item file was not written.", title)
+		}
+	case !item.created.New:
+		out.Summary = fmt.Sprintf("Deferred item %s already holds this text. No item file written.", id)
+		next = deferredNoNewTextNext
+	case item.created.Item.ID != id:
+		out.Summary = fmt.Sprintf("Deferred finding recorded: %s. Added to deferred item %s as a repeat. Written to %s.",
+			title, id, itemRelPath(item.created.Item.ID))
+		next = "Item file written. Continue the step."
 	default:
-		summary = fmt.Sprintf("Deferred finding recorded: %s (id %s). Written to %s.", title, stored.ID, deferredPath)
-		next = deferredNext(stored.ID, false, false)
+		out.Summary = fmt.Sprintf("Deferred finding recorded: %s (id %s). Written to %s.", title, id, itemRelPath(id))
+		next = "Item file written. Continue the step."
 	}
-	return summary, next
+	out.Next = &pipeline.NextAction{ID: deferredNextID, Instruction: next}
+	return out
 }
 
 // shipDeferSetFixRow sets the fixProgress row that entry names to deferred
 // (healingSetFixStatus, useOrigin false) and copies entry.deferredId onto it.
-// The caller calls it only after a good deferred.json write. It never fails
+// The caller calls it only after a good item write. It never fails
 // the defer call. It returns one of:
 //   - "" when data.healing or data.healing.fixProgress is absent, when no row
 //     matches, and when nothing changed;
@@ -2475,9 +2480,10 @@ func healingLineKey(v any) any {
 //     (healingSetFixStatus), also on a duplicate. A fixProgress value that
 //     is not a list does not fail the call: the fixed record is written and
 //     the response carries a warning (healingApplyFixed).
-//     With detail.deferredId it first resolves that deferred.json row (a
-//     resolved row is left as it is), then sets fixedInRun:true on the
-//     deferredFindings entries with that deferredId (healingResolveDeferred).
+//     With detail.deferredId it first deletes the item files of that id in
+//     workDir (an item with no file counts as resolved), then sets
+//     fixedInRun:true on the deferredFindings entries with that deferredId
+//     (healingResolveDeferred). A failed delete gives a warning and no error.
 //   - hardened upserts data.healing.hardened by trigger: a "done" record
 //     replaces a "started" one in place, and every other repeat is a
 //     duplicate. Triggers match as hardenTriggerMatches says: equal, or a
@@ -2555,26 +2561,29 @@ func shipStateHealingRecord(root, workDir string, in ShipStateIn, now func() tim
 		res.Warning = healingPatchCutWarning(in.Detail)
 	}
 	changed := res.Changed
-	alreadyResolved := false
+	var deferred healingDeferredResult
 	if deferredID != "" {
-		// deferred.json is resolved before the state write, so a failed
-		// state write leaves the row resolved and the flag unset: a retry
-		// finds the row resolved (no-op) and sets the flag.
-		var flagChanged bool
-		alreadyResolved, flagChanged, err = healingResolveDeferred(root, st, deferredID)
+		// The item files go before the state write, so a failed state write
+		// leaves the item closed and the flag unset: a retry finds no file
+		// (no-op) and sets the flag.
+		deferred, err = healingResolveDeferred(workDir, st, deferredID)
 		if err != nil {
 			return nil, err
 		}
-		changed = changed || flagChanged
+		changed = changed || deferred.FlagChanged
 	}
 	if !changed {
-		return healingWithDeferred(healingNarration(kind, res, false), deferredID, alreadyResolved), nil
+		return healingWithDeferred(healingNarration(kind, res, false), deferredID, deferred), nil
 	}
 	st.Data["healing"] = healing
 	if err := state.Write(st); err != nil {
 		resolved := ""
-		if deferredID != "" {
-			resolved = fmt.Sprintf(" Deferred item %s is already resolved in deferred.json; the retry finds it resolved and sets fixedInRun.", deferredID)
+		switch {
+		case deferredID == "":
+		case deferred.Warning != "":
+			resolved = " " + deferred.Warning + " The retry tries the delete again and sets fixedInRun."
+		default:
+			resolved = fmt.Sprintf(" The item files of deferred item %s are deleted already; the retry finds it resolved and sets fixedInRun.", deferredID)
 		}
 		return nil, &mcpserver.InfraError{
 			Msg:        fmt.Sprintf("write ship state to %s: %s", st.Path, err.Error()),
@@ -2582,13 +2591,13 @@ func shipStateHealingRecord(root, workDir string, in ShipStateIn, now func() tim
 			Cause:      err,
 		}
 	}
-	return healingWithDeferred(healingNarration(kind, res, true), deferredID, alreadyResolved), nil
+	return healingWithDeferred(healingNarration(kind, res, true), deferredID, deferred), nil
 }
 
 // healingNoLiveRun builds the response of a call with no live ship run: the
 // call records nothing. A fixed record with a deferredId also gets a next
-// that says the deferred.json row stays open, so the caller does not take
-// the fix as a resolved row.
+// that says the deferred item stays open, so the caller does not take the fix
+// as a resolved item.
 func healingNoLiveRun(kind string, record map[string]any) ShipHealingRecordOut {
 	out := healingNarration(kind, healingApplyResult{Narration: healingNarrNoLiveRun, Record: record}, false)
 	if id, _ := record["deferredId"].(string); id != "" {
@@ -2601,22 +2610,36 @@ func healingNoLiveRun(kind string, record map[string]any) ShipHealingRecordOut {
 	return out
 }
 
+// healingDeferredResult is the outcome of healingResolveDeferred.
+type healingDeferredResult struct {
+	// AlreadyResolved is true when the item had no file before this call.
+	AlreadyResolved bool
+	// FlagChanged is true when at least one run entry had no fixedInRun:true
+	// before this call.
+	FlagChanged bool
+	// Warning names the cause when the item files could not be deleted. The
+	// item is still open then. It is empty after a good delete.
+	Warning string
+}
+
 // healingResolveDeferred handles the deferredId of a fixed record on the live
-// run st. It finds every deferredFindings entry with that deferredId, resolves
-// the deferred.json row with that id when it is open, and then sets
-// fixedInRun:true on each entry in memory (the caller writes st).
-// alreadyResolved is true when the row was resolved before this call; the
-// call then leaves deferred.json unchanged. flagChanged is true when at least
-// one entry had no fixedInRun:true before. An id that is missing from either
-// store is a DomainError; a deferredFindings key that is not a list is a DataError
-// that names st.Path; a store failure maps through healingDeferredStoreError.
-// On any error no entry is changed.
-func healingResolveDeferred(root string, st *state.State, id string) (alreadyResolved, flagChanged bool, err error) {
+// run st. It finds every deferredFindings entry with that deferredId, deletes
+// the item files of that id in workDir, and then sets fixedInRun:true on each
+// entry in memory (the caller writes st). An id with no file counts as resolved
+// before this call; so does an id of an older plugin version, which names no
+// item file. A failed delete sets Warning and not an error, and the entries
+// still get the flag: the fix is done, and only the item stays open.
+//
+// An id that no entry carries is a DomainError. A deferredFindings key that is
+// not a list is a DataError that names st.Path. On any error no entry and no
+// file is changed.
+func healingResolveDeferred(workDir string, st *state.State, id string) (healingDeferredResult, error) {
+	var out healingDeferredResult
 	findings, isList := st.Data["deferredFindings"].([]any)
 	if raw, present := st.Data["deferredFindings"]; present && raw != nil && !isList {
-		return false, false, &mcpserver.DataError{
+		return out, &mcpserver.DataError{
 			Msg: fmt.Sprintf("healing_record: data.deferredFindings in %s is not a list — the ship state is damaged", st.Path),
-			Suggestion: fmt.Sprintf("Do not retry with detail.deferredId. Call healing_record again without it, and resolve the row with ship_state deferred_resolve. Tell the user to repair the ship state file %s: set data.deferredFindings to a list or remove the key.",
+			Suggestion: fmt.Sprintf("Do not retry with detail.deferredId. Call healing_record again without it, and resolve the item with ship_state deferred_resolve. Tell the user to repair the ship state file %s: set data.deferredFindings to a list or remove the key.",
 				st.Path),
 		}
 	}
@@ -2627,72 +2650,56 @@ func healingResolveDeferred(root string, st *state.State, id string) (alreadyRes
 		}
 	}
 	if len(entries) == 0 {
-		return false, false, &mcpserver.DomainError{
+		return out, &mcpserver.DomainError{
 			Msg:        fmt.Sprintf("healing_record: deferredId %q is not in deferredFindings of the ship state %s", id, st.Path),
-			Suggestion: "Pass a deferredId from ship_state read deferredFindings, or omit detail.deferredId to record the fix without resolving a deferred row.",
+			Suggestion: "Pass a deferredId from ship_state read deferredFindings, or omit detail.deferredId to record the fix without resolving a deferred item.",
 		}
 	}
-	w := historyWriter(root)
-	path := history.NewFileWriter(historyDir(root)).DeferredPath()
-	rows, err := w.ListDeferred()
-	if err != nil {
-		return false, false, healingDeferredStoreError(path, id, err)
-	}
-	idx := slices.IndexFunc(rows, func(r history.DeferredIssue) bool { return r.ID == id })
-	if idx < 0 {
-		return false, false, &mcpserver.DomainError{
-			Msg:        fmt.Sprintf("healing_record: deferredId %q is not in %s", id, path),
-			Suggestion: "Omit detail.deferredId to record the fix without resolving the row, or run ship_state deferred_list to check the row ids.",
-		}
-	}
-	alreadyResolved = rows[idx].Status == history.StatusResolved
-	if !alreadyResolved {
-		if err := w.ResolveDeferred(id); err != nil {
-			return false, false, healingDeferredStoreError(path, id, err)
-		}
+
+	alreadyClosed, err := resolveDeferredItem(workDir, id)
+	switch {
+	case errors.Is(err, errUnknownDeferredKey):
+		out.AlreadyResolved = true
+	case err != nil:
+		out.Warning = fmt.Sprintf("Deferred item %s is still open: %s.", id, strings.TrimRight(err.Error(), "."))
+	default:
+		out.AlreadyResolved = alreadyClosed
 	}
 	for _, m := range entries {
 		if m["fixedInRun"] != true {
 			m["fixedInRun"] = true
-			flagChanged = true
+			out.FlagChanged = true
 		}
 	}
-	return alreadyResolved, flagChanged, nil
-}
-
-// healingDeferredStoreError maps a failure to read or write deferred.json at
-// path, while healing_record resolves the row id, to the error of
-// deferredStoreError (same error type and recovery for the same cause) with a
-// sentence that names the healing_record retry. deferred.json is unchanged in
-// each case: the write is atomic.
-func healingDeferredStoreError(path, id string, err error) error {
-	const retry = " Retry by calling ship_state healing_record again with the same detail."
-	storeErr := deferredStoreError(path, fmt.Sprintf("healing_record: resolve deferred item %q", id), err)
-	switch e := storeErr.(type) {
-	case *mcpserver.DataError:
-		e.Suggestion += retry
-	case *mcpserver.InfraError:
-		e.Suggestion += retry
-	}
-	return storeErr
+	return out, nil
 }
 
 // healingWithDeferred adds the deferredId outcome to out, the response of a
 // fixed record on a live run. With no deferredId out is returned unchanged.
-// Otherwise out echoes the id and fixedInRun:true, and next names the
-// deferred item and whether this call resolved it or found it resolved.
-func healingWithDeferred(out ShipHealingRecordOut, deferredID string, alreadyResolved bool) ShipHealingRecordOut {
+// Otherwise out echoes the id and fixedInRun:true, and next names the deferred
+// item and whether this call resolved it or found it resolved. When the delete
+// failed, next names the deferred_resolve call that closes the item, and the
+// cause goes to warnings.
+func healingWithDeferred(out ShipHealingRecordOut, deferredID string, res healingDeferredResult) ShipHealingRecordOut {
 	if deferredID == "" {
 		return out
 	}
 	out.DeferredID = deferredID
 	out.FixedInRun = true
-	instruction := fmt.Sprintf("deferred item %s resolved. Continue the fix pass.", deferredID)
-	if alreadyResolved {
+	var instruction string
+	switch {
+	case res.Warning != "":
+		instruction = fmt.Sprintf("Call deferred_resolve with id %s. Continue the fix pass.", deferredID)
+	case res.AlreadyResolved:
 		instruction = fmt.Sprintf("deferred item %s was already resolved. Continue the fix pass.", deferredID)
+	default:
+		instruction = fmt.Sprintf("deferred item %s resolved. Continue the fix pass.", deferredID)
 	}
 	for _, w := range out.Warnings {
 		instruction += " " + w
+	}
+	if res.Warning != "" {
+		out.Warnings = append(out.Warnings, res.Warning)
 	}
 	out.Next = &pipeline.NextAction{ID: healingFixNextID, Instruction: instruction}
 	return out
@@ -3015,7 +3022,7 @@ func healingFixed(d map[string]any, timestamp string) (map[string]any, error) {
 }
 
 // healingDeferredID reads the optional detail.deferredId of a fixed record:
-// the id of the deferred.json row, and of the deferredFindings entry, that
+// the id of the deferred item, and of the deferredFindings entry, that
 // the fix resolves. An absent, null or blank value means none. A value that
 // is not a string is a DomainError.
 func healingDeferredID(d map[string]any) (string, error) {
@@ -4481,6 +4488,10 @@ func persistDeferred(root string, issue history.DeferredIssue, mergeByID bool) (
 // deferredNextID is the next.id of a defer response.
 const deferredNextID = "continue-after-deferred"
 
+// deferredNoNewTextNext is the next text of defer and deferred_add when an open
+// item holds the text already.
+const deferredNoNewTextNext = "No new text, no file. Continue."
+
 // deferredNext renders the "next" text that defer and deferred_add return for
 // the row id they stored. merged means an existing open row received new
 // lines. held means the text matched an existing open row that already
@@ -4687,10 +4698,15 @@ func shipStateHistoryRecord(root string, in ShipStateIn) (any, error) {
 }
 
 // ---------------------------------------------------------------------------
-// Action: deferred_add — add a deferred issue to .sdlc-v2/history/deferred.json
+// Action: deferred_add — add a deferred item file to .sdlc-v2/items/
 // ---------------------------------------------------------------------------
 
-func shipStateDeferredAdd(root string, in ShipStateIn) (any, error) {
+// shipStateDeferredAdd writes one deferred item file in workDir, the active
+// worktree. detail.id is the key of the item. An open item with the same key
+// gets a repeat file with the new lines only, and no new line means no file.
+// The output id is the id of the group root, repeats is the number of repeat
+// files of the group after the call, and changed says if the call wrote a file.
+func shipStateDeferredAdd(workDir string, in ShipStateIn, now func() time.Time) (any, error) {
 	d := in.Detail
 	if d == nil {
 		return nil, &mcpserver.DomainError{
@@ -4698,73 +4714,75 @@ func shipStateDeferredAdd(root string, in ShipStateIn) (any, error) {
 			Suggestion: "Pass detail.id and detail.description (plus optional created, source, priority), then retry deferred_add.",
 		}
 	}
-
-	mergeByID := false
-	if v, ok := d["merge"]; ok && v != nil {
-		b, isBool := v.(bool)
-		if !isBool {
-			return nil, &mcpserver.DomainError{
-				Msg:        "deferred_add: detail.merge must be true or false",
-				Suggestion: "send merge:true to merge into an open item with the same id, or omit it",
-			}
+	if _, ok := d["merge"]; ok {
+		return nil, &mcpserver.DomainError{
+			Msg:        "deferred_add: detail.merge is not an input of this action. Nothing was written",
+			Suggestion: "Remove detail.merge. A repeat with new text always adds a file.",
 		}
-		mergeByID = b
 	}
 
-	issue := history.DeferredIssue{
-		ID:          detailStr(d, "id"),
+	row := history.DeferredIssue{
+		Key:         detailStr(d, "id"),
 		Created:     detailStr(d, "created"),
 		Source:      detailStr(d, "source"),
 		Priority:    detailStr(d, "priority"),
 		Description: detailStr(d, "description"),
-		Status:      history.StatusOpen,
 	}
-	if issue.ID == "" {
+	if row.Key == "" {
 		return nil, &mcpserver.DomainError{
 			Msg:        "deferred_add: detail.id is required",
-			Suggestion: "Pass detail.id as a unique string identifying this deferred issue, then retry deferred_add.",
+			Suggestion: "Pass detail.id as the key that names this deferred item, then retry deferred_add.",
 		}
 	}
-	if issue.Description == "" {
+	if row.Description == "" {
 		return nil, &mcpserver.DomainError{
 			Msg:        "deferred_add: detail.description is required",
 			Suggestion: "Pass detail.description describing the deferred issue, then retry deferred_add.",
 		}
 	}
-	if issue.Created == "" {
-		issue.Created = time.Now().UTC().Format(time.RFC3339)
-	}
-	if issue.Priority == "" {
-		issue.Priority = history.PriorityMedium
+	if row.Priority == "" {
+		row.Priority = history.PriorityMedium
 	}
 
-	w := history.NewFileWriter(historyDir(root))
-	if !mergeByID {
-		if err := w.AddDeferred(issue); err != nil {
-			return nil, deferredStoreError(w.DeferredPath(), "add deferred issue", err)
-		}
-		return deferredAddOut(issue, false, false), nil
+	// The list comes before the write: it gives the repeats of the group and
+	// the skipped files, and a directory that cannot be read stops the call
+	// with nothing written.
+	const what = "add the deferred item"
+	groups, skipped, err := items.List(workDir, items.KindDeferred)
+	if err != nil {
+		return nil, itemsError(what, err)
+	}
+	created, err := addDeferredItem(workDir, row, now())
+	if err != nil {
+		return nil, itemsError(what, err)
 	}
 
-	// Read the rows first: the writer tells a merge from an add, but not a
-	// repeat call that changes nothing from an add. The stored row of a repeat
-	// call is a row that existed before the call.
-	rows, err := w.ListDeferred()
-	if err != nil {
-		return nil, deferredStoreError(w.DeferredPath(), "read deferred issues", err)
-	}
-	stored, merged, err := w.MergeOrAddDeferred(issue, true)
-	if err != nil {
-		return nil, deferredStoreError(w.DeferredPath(), "merge deferred issue", err)
-	}
-	held := false
-	for _, r := range rows {
-		if r.ID == stored.ID {
-			held = !merged
-			break
+	repeats := 0
+	if found := items.Find(groups, created.GroupID); len(found) > 0 {
+		repeats = len(found[0].Repeats)
+		if created.New {
+			repeats++
 		}
 	}
-	return deferredAddOut(stored, merged, held), nil
+	next := "Item file written. The next commit_apply commits it."
+	if !created.New {
+		next = deferredNoNewTextNext
+	}
+	return map[string]any{
+		"ok":       true,
+		"id":       created.GroupID,
+		"key":      created.Item.Key,
+		"changed":  created.New,
+		"repeats":  repeats,
+		"warnings": deferredWarnings(skipped, created.Warnings),
+		"next":     next,
+	}, nil
+}
+
+// deferredWarnings joins lists of warnings to one list that is never nil, so an
+// output shows an empty list and not null.
+func deferredWarnings(lists ...[]string) []string {
+	return append([]string{}, slices.Concat(lists...)...)
 }
 
 // deferredAddOut is the response of deferred_add: it echoes the row as
@@ -4784,26 +4802,15 @@ func deferredAddOut(stored history.DeferredIssue, merged, held bool) map[string]
 	}
 }
 
-// deferredStoreError maps a failure of the deferred.json store at path to the
-// error type and the suggestion that name its cause. what names the failed
-// operation in the message. Every caller stops before it changes the file, so
-// every suggestion says so.
-func deferredStoreError(path, what string, err error) error {
-	msg := fmt.Sprintf("%s in %s: %s", what, path, err.Error())
-	if fix := deferredHandFix(err); fix != "" {
-		return &mcpserver.DataError{Msg: msg, Suggestion: fix + " This call changed nothing in deferred.json.", Cause: err}
-	}
-	if errors.Is(err, history.ErrDeferredWrite) {
-		return &mcpserver.InfraError{Msg: msg, Suggestion: dashboardDeleteDeferredWriteSuggestion + " This call changed nothing in deferred.json.", Cause: err}
-	}
-	return &mcpserver.InfraError{Msg: msg, Suggestion: dashboardDeleteDeferredReadSuggestion + " This call changed nothing in deferred.json.", Cause: err}
-}
-
 // ---------------------------------------------------------------------------
-// Action: deferred_resolve — mark a deferred issue as resolved by ID
+// Action: deferred_resolve — delete the files of one deferred item
 // ---------------------------------------------------------------------------
 
-func shipStateDeferredResolve(root string, in ShipStateIn) (any, error) {
+// shipStateDeferredResolve closes one deferred item of workDir, the active
+// worktree: it deletes the files of the group that detail.id names, an item id
+// or a key. See resolveDeferredItem for the errors. warnings names each file
+// that the store skips.
+func shipStateDeferredResolve(workDir string, in ShipStateIn) (any, error) {
 	d := in.Detail
 	if d == nil {
 		return nil, &mcpserver.DomainError{
@@ -4818,22 +4825,30 @@ func shipStateDeferredResolve(root string, in ShipStateIn) (any, error) {
 			Suggestion: "Pass detail.id naming the deferred issue to resolve, then retry deferred_resolve.",
 		}
 	}
-	w := history.NewFileWriter(historyDir(root))
-	if err := w.ResolveDeferred(id); err != nil {
-		if strings.Contains(err.Error(), "not found") {
-			return nil, &mcpserver.DomainError{
-				Msg:        fmt.Sprintf("deferred_resolve: %s", err.Error()),
-				Suggestion: "Call ship_state deferred_list to see valid open issue ids, then retry deferred_resolve with a matching id.",
-				Cause:      err,
-			}
-		}
-		return nil, deferredStoreError(w.DeferredPath(), fmt.Sprintf("resolve deferred issue %q", id), err)
+	_, skipped, err := deferredRows(workDir)
+	if err != nil {
+		return nil, itemsError("delete the deferred item", err)
 	}
-	return map[string]any{"ok": true, "id": id}, nil
+	alreadyClosed, err := resolveDeferredItem(workDir, id)
+	if err != nil {
+		return nil, err
+	}
+	next := "Item files deleted. The next commit_apply commits the delete."
+	if alreadyClosed {
+		next = "The item is closed already. Continue."
+	}
+	return map[string]any{
+		"ok":            true,
+		"id":            items.MaskLine(id),
+		"alreadyClosed": alreadyClosed,
+		"warnings":      deferredWarnings(skipped),
+		"next":          next,
+	}, nil
 }
 
 // ---------------------------------------------------------------------------
-// Action: deferred_list — list all deferred issues, or the items named by id
+// Action: deferred_list — list the open deferred items, or the items named by
+// item id or key
 // ---------------------------------------------------------------------------
 
 // deferredListMaxIDs is the most ids one deferred_list call takes in
@@ -4844,10 +4859,10 @@ const deferredListMaxIDs = 50
 // holds no description: the caller fetches the full item through
 // deferred_list with detail.ids.
 type DeferredFollowupItem struct {
-	ID       string `json:"id" jsonschema_description:"The id of the deferred item in .sdlc-v2/history/deferred.json. Pass it in detail.ids of deferred_list for the full item, or in detail.id of deferred_resolve."`
+	ID       string `json:"id" jsonschema_description:"The item id: the name of the root file in .sdlc-v2/items/ without .md. Pass it in detail.ids of deferred_list for the full item, or in detail.id of deferred_resolve."`
 	Priority string `json:"priority" jsonschema_description:"The priority of the item: high, medium or low. It is also the group key."`
 	Source   string `json:"source" jsonschema_description:"The tool or step that recorded the item, for example review-below-threshold."`
-	Created  string `json:"created" jsonschema_description:"The time the item was recorded, as stored in deferred.json."`
+	Created  string `json:"created" jsonschema_description:"The time the item was recorded, as stored in the item file."`
 	Title    string `json:"title" jsonschema_description:"Short title: the first non-blank line of the description, cut at a word boundary to at most 80 characters with a trailing ellipsis. An item with an empty description gets 'Deferred follow-up <id>', which is not cut. The full text comes only from deferred_list with detail.ids."` // history.DeferredIssueTitle
 }
 
@@ -4924,66 +4939,63 @@ func deferredIDNotString(i int, got string) error {
 	}
 }
 
-// shipStateDeferredList lists the items of .sdlc-v2/history/deferred.json.
-// Without detail.ids it returns every item, open and resolved, in full. With
-// detail.ids it returns only the named items (open or resolved), in input
-// order, each once; an id absent from the file fails the whole call and the
-// error names every such id. openCount always counts every open item of the
-// file, not only the named ones. next is always set.
-func shipStateDeferredList(root string, in ShipStateIn) (any, error) {
+// shipStateDeferredList lists the open deferred items of workDir, the active
+// worktree. Without detail.ids it returns every open group in full. With
+// detail.ids it returns only the groups that the item ids or keys name, in
+// input order, each once; a key that two groups have gives both. An id or a key
+// that names no group fails the whole call, and the error names each one.
+// openCount always counts every open group, not only the named ones. warnings
+// names each file that the store skips. next is always set.
+func shipStateDeferredList(workDir string, in ShipStateIn) (any, error) {
 	ids, err := deferredListIDs(in.Detail)
 	if err != nil {
 		return nil, err
 	}
-	w := history.NewFileWriter(historyDir(root))
-	issues, err := w.ListDeferred()
+	groups, skipped, err := items.List(workDir, items.KindDeferred)
 	if err != nil {
-		return nil, deferredStoreError(w.DeferredPath(), "read deferred issues", err)
+		return nil, itemsError("list the deferred items", err)
 	}
-	if issues == nil {
-		issues = []history.DeferredIssue{}
-	}
-	openCount := len(history.OpenDeferred(issues))
 	if ids == nil {
+		next := "Each item is in full. To file items, draft one issue per chosen item."
+		if len(groups) == 0 {
+			next = "No open deferred items."
+		}
 		return map[string]any{
-			"issues":    issues,
-			"openCount": openCount,
-			"next":      "Each item is in full. To file items, draft one issue per chosen item.",
+			"issues":    groupRows(groups),
+			"openCount": len(groups),
+			"warnings":  deferredWarnings(skipped),
+			"next":      next,
 		}, nil
 	}
 
-	byID := make(map[string]history.DeferredIssue, len(issues))
-	for _, issue := range issues {
-		if _, seen := byID[issue.ID]; !seen {
-			byID[issue.ID] = issue
-		}
-	}
-	chosen := make([]history.DeferredIssue, 0, len(ids))
+	var chosen []items.Group
 	picked := make(map[string]bool, len(ids))
 	var unknown []string
 	for _, id := range ids {
-		issue, ok := byID[id]
-		if !ok {
-			if q := strconv.Quote(id); !slices.Contains(unknown, q) {
+		found := items.Find(groups, id)
+		if len(found) == 0 {
+			if q := strconv.Quote(items.MaskLine(id)); !slices.Contains(unknown, q) {
 				unknown = append(unknown, q)
 			}
 			continue
 		}
-		if picked[id] {
-			continue
+		for _, g := range found {
+			if !picked[g.Root.ID] {
+				picked[g.Root.ID] = true
+				chosen = append(chosen, g)
+			}
 		}
-		picked[id] = true
-		chosen = append(chosen, issue)
 	}
 	if len(unknown) > 0 {
 		return nil, &mcpserver.DomainError{
-			Msg:        fmt.Sprintf("deferred_list: %d unknown id(s), no item in %s has them: %s", len(unknown), w.DeferredPath(), strings.Join(unknown, ", ")),
-			Suggestion: "Call deferred_list without detail.ids to see every id, open and resolved, then retry with ids from that list. Nothing was written.",
+			Msg:        fmt.Sprintf("deferred_list: %d unknown id(s), no open item in %s has them: %s", len(unknown), itemsRelDir, strings.Join(unknown, ", ")),
+			Suggestion: "Call deferred_list without detail.ids to see the open items.",
 		}
 	}
 	return map[string]any{
-		"issues":    chosen,
-		"openCount": openCount,
+		"issues":    groupRows(chosen),
+		"openCount": len(groups),
+		"warnings":  deferredWarnings(skipped),
 		"next":      "Draft one issue per item. Use the item description as the body.",
 	}, nil
 }
@@ -4992,16 +5004,13 @@ func shipStateDeferredList(root string, in ShipStateIn) (any, error) {
 // Action: deferred_propose_followups — return open issues grouped by priority
 // ---------------------------------------------------------------------------
 
-func shipStateDeferredProposeFollowups(root string) (any, error) {
-	w := history.NewFileWriter(historyDir(root))
-	issues, err := w.ListDeferred()
+// shipStateDeferredProposeFollowups groups the open deferred items of workDir,
+// the active worktree, by priority. A repeat counts with its root item.
+func shipStateDeferredProposeFollowups(workDir string) (any, error) {
+	rows, skipped, err := deferredRows(workDir)
 	if err != nil {
-		return nil, deferredStoreError(w.DeferredPath(), "read deferred issues", err)
+		return nil, itemsError("list the deferred items", err)
 	}
-	if issues == nil {
-		issues = []history.DeferredIssue{}
-	}
-	open := history.OpenDeferred(issues)
 
 	// The three priorities are always present, so a caller never sees null.
 	groups := map[string][]DeferredFollowupItem{
@@ -5009,7 +5018,7 @@ func shipStateDeferredProposeFollowups(root string) (any, error) {
 		history.PriorityMedium: {},
 		history.PriorityLow:    {},
 	}
-	for prio, items := range history.DeferredByPriority(issues) {
+	for prio, items := range history.DeferredByPriority(rows) {
 		for _, item := range items {
 			groups[prio] = append(groups[prio], DeferredFollowupItem{
 				ID:       item.ID,
@@ -5022,13 +5031,14 @@ func shipStateDeferredProposeFollowups(root string) (any, error) {
 	}
 
 	next := "No open deferred items. Nothing to file."
-	if len(open) > 0 {
+	if len(rows) > 0 {
 		next = `To file items, call ship_state({action:"deferred_list", detail:{ids:["<id>", …]}}) for their full text.`
 	}
 	return map[string]any{
-		"openCount": len(open),
+		"openCount": len(rows),
 		"groups":    groups,
-		"display":   history.FormatDeferredSummary(issues),
+		"display":   history.FormatDeferredSummary(rows),
+		"warnings":  deferredWarnings(skipped),
 		"next":      next,
 	}, nil
 }
@@ -5137,8 +5147,8 @@ Mutating actions (begin-step, complete-step, start, complete, skip, fail, decide
 - fail: Fail a step. Requires step. Returns narration. The first fail of a run also appends one failure row to .sdlc-v2/history/runs.jsonl (state key historyFailureRecorded stops a second row); a failed append does not fail the call but is named in warnings, with the history_record call that adds the row. The failure row carries the same plan fields from linkedPlan as history_record; a linkedPlan that is not an object or has a bad time adds a warnings entry. Optional: detail.branch, detail.error (recorded as issue), detail.detail. Also closes the open instruction records of the run, in the same write: pending becomes "not run" with outcome "step failed or stopped", running becomes "failed" with outcome "result not recorded, not run again". A damaged instructions list closes no record and adds one warning; the action still completes.
 - decide: Record a decision. Requires step and detail.text (plain text, trimmed, then 1 to `+fmt.Sprint(shipDecideTextMax)+` characters; the trimmed text is stored; a blank, absent, too long or non-string detail.text gives a DomainError and writes nothing). Returns narration. Optional: detail.branch (a string), detail.detail.
 - wait: Record a wait on an in_progress step in the ship state file (.sdlc-v2/runs/), so the Stop hook does not count turn ends until the wait ends. Requires step, detail.seconds (a whole number from `+fmt.Sprint(shipWaitMinSeconds)+` to `+fmt.Sprint(shipWaitMaxSeconds)+`). Optional: detail.branch (a string). Returns step, waitingUntil (RFC 3339 UTC: now plus detail.seconds), narration and next (end the turn, then continue the step when the wait ends). A bad step, a step that is not in_progress, a bad seconds or a non-string branch gives a DomainError and writes nothing; a step status that is not a string gives a DataError. A failed state write gives an InfraError. begin-step and complete-step remove the wait.
-- defer: Record a deferred finding. Writes it both to the run-scoped ship state file and durably to .sdlc-v2/history/deferred.json (with source detail.source, default "`+history.SourceReviewBelowThreshold+`"), so it survives state-file GC — no follow-up deferred_add is needed. Returns narration naming the generated deferred id (review-deferred-<timestamp>-<N>) and the file it was written to; a failed deferred.json write does not fail the call but is named in the summary, with the deferred_add call that recovers it (with no ship state file the summary says the item is stored nowhere). Requires detail.severity (one of `+strings.Join(dimensions.ValidSeverities, " | ")+`, case-insensitive; the lowercase form is recorded), detail.file, detail.title. Optional: detail.branch, detail.line (integer), detail.detail, detail.description (the deferring agent's own reasoning; defaults to detail.title), detail.reason (one of `+strings.Join(history.DeferredReasons(), " | ")+`; an omitted reason records `+history.ReasonBelowThreshold+`), detail.source (the tool recording the deferral, e.g. "received-review"; defaults to "`+history.SourceReviewBelowThreshold+`"). defer and deferred_add read .sdlc-v2/history/deferred.json to merge into an open row: a defer with reason `+history.ReasonNeedsDirection+` on a file that has an open `+history.ReasonNeedsDirection+` row appends its description as a line to that row instead of adding a row. The response names the row id it merged into, and its next field says whether the call merged, added a row, or found the text already there. The run-scoped entry is written after deferred.json and carries deferredId, the id of the deferred.json row that holds the text (absent when the deferred.json write failed). When the deferred.json write succeeded, defer also reads data.healing.fixProgress of the run: when it holds the finding's row (match: the only row with the same file, line and title, else the only queued or fixing row with the same file and line), defer sets it to deferred (a failed row stays failed) and copies deferredId onto it. The summary and next then end with a note: "Fix-progress row set to deferred (was <prior status>)." when the status changed, or "Fix-progress row kept <status> and got the deferred id." when the status stayed and the row only received the deferredId; with no matching row, or nothing to change, defer adds no note. When the deferred.json write failed, defer does not change the row and adds no note. A damaged data.healing (not an object, or a fixProgress that is not a list) leaves the row unchanged and adds a warning with the repair step to the summary and to next, and the defer call does not fail for it. A failed state write after a good deferred.json write names that row: run deferred_resolve on it before a retry (a retry in a later second adds a second row), or retry only when a second row is acceptable.
-- healing_record: Record one self-healing change in the live ship run's data.healing. Requires detail.kind: "review-total" (Requires detail.total, detail.dimensions — non-negative integers; replaces the previous value) | "fixed" (Requires detail.origin "local-review"|"pr-comment", detail.severity (one of `+strings.Join(dimensions.ValidSeverities, " | ")+`), detail.file, detail.title; Optional detail.line (integer >= 1); a repeat with the same (origin, file, line, title) is a duplicate; kind fixed also sets the matching data.healing.fixProgress row to fixed (match: the exact key, else the only row with the same file, line and title, else the only queued or fixing row with the same file and line; it creates no row; a duplicate fixed call still repairs the row, with narration "fix-progress row set to fixed" and written true; when the call changes the status of a row, the response carries fixRow {status, prior, updatedAt} and next names the prior status; a fixProgress value that is not a list does not fail the call: the fixed record is written, no row changes, and summary, next and warnings carry a warning that names the state file); Optional detail.deferredId (string, the id from the finding's Deferred-id line): healing_record kind fixed with deferredId also resolves that row in .sdlc-v2/history/deferred.json. The row is resolved first (a resolved row is left as it is), then fixedInRun:true is set on every deferredFindings entry with that deferredId: entries that share one merged deferred.json row are all flagged by one call, and the whole row is resolved; an id missing from either store (deferredFindings or deferred.json) is a DomainError, and the response echoes deferredId and fixedInRun with next "deferred item <id> resolved. Continue the fix pass." or "deferred item <id> was already resolved. Continue the fix pass.") | "hardened" (Requires detail.phase "started"|"done", detail.trigger, detail.classification, detail.applied [{surface (one of `+strings.Join(healingSurfaceIDs(), " | ")+`), action, targetFile, optional rationale (string, at most `+fmt.Sprint(healingRationaleMaxRunes)+` runes; a longer rationale is a DomainError), optional patch (string; a patch over `+fmt.Sprint(healingPatchMaxBytes)+` bytes is cut, the entry gets patchCut:true, and summary, next and warnings name each cut entry and its received byte count; the caller never sends patchCut)}] (at most `+fmt.Sprint(healingAppliedMax)+` entries; a longer list is a DomainError and writes nothing), detail.skipped (non-negative integer). Optional: detail.held, at most `+fmt.Sprint(healingHeldMax)+` entries (a longer list is a DomainError and writes nothing) [{surface, action, targetFile, reason (one of `+strings.Join(healingHeldReasons, " | ")+`), deferredId (a non-empty string, stored trimmed; required for `+healingHeldPendingStored+`, absent otherwise; entries can share one deferredId)}]; an empty held list is valid and stored as []; the tool does not check that held lists every item of the harden summary, and does not check deferredId against the stored deferred items. A wrong type, a caller patchCut or a bad held entry returns DomainError and writes nothing. A "done" record replaces a "started" record with the same trigger. Two triggers are the same when, after trimming and cutting each to its first `+fmt.Sprint(hardenTriggerPrefixLen)+` runes, they are equal, or one has at least `+fmt.Sprint(hardenTriggerMinPrefixLen)+` runes and is a prefix of the other) | "fix-progress" (Requires the finding fields of "fixed" — detail.origin "local-review"|"pr-comment", detail.severity (one of `+strings.Join(dimensions.ValidSeverities, " | ")+`), detail.file, detail.title; Optional detail.line (integer >= 1) — plus detail.status (one of `+strings.Join(healingFixStatuses, " | ")+`). Upserts data.healing.fixProgress[] on the key (origin, file, line, title): a new key appends a record with firstAt and updatedAt; a repeat of the stored status changes nothing (a new severity included); a stored final status (`+strings.Join(healingFixFinal, " | ")+`) is kept when the incoming status is queued or fixing, and a stored failed is kept when the incoming status is deferred (narration "kept <status>"); any other status change replaces the whole record and keeps firstAt and the deferredId of the stored record. At most `+fmt.Sprint(healingFixProgressMax)+` records: a new key past the cap is a DomainError, while a stored key still updates. Never writes data.healing.fixed). Optional: detail.branch. A no-op call returns narration "already recorded — no change" (or "kept <status>"). With no live ship run (no state, or pipelineCompletedAt set) it returns ok and records nothing; a fixed record with detail.deferredId then resolves nothing, and its next says that the deferred item stays open. A damaged data.healing (not an object, or a list key that is not a list) is a DataError that names the state file, except a fixProgress value on kind fixed (see above). Returns summary, kind, written (true only when this call changed the state file), record (the record as stored after the call: recordedAt for review-total, fixed and hardened; status, firstAt and updatedAt for fix-progress; on a no-op call, and on a repeat fixed call that only sets its fixProgress row, the stored entry, not the incoming one; with no live run the validated incoming record), and next (id "continue-fix-pass" with the instruction for the fix pass: kind fix-progress and kind fixed return it (with detail.deferredId, the instruction of kind fixed names the deferred item); kind review-total returns next id "continue-after-review-total" and kind hardened returns next id "continue-harden", each with the instruction for the calling step; for kind hardened, phase started asks for the done record and phase done ends Step 5 of the harden run and names the step after it).
+- defer: Record a deferred finding. Writes one item file to .sdlc-v2/items/ of the active worktree (tracked by git) and one entry to the ship run state, with source detail.source, default "`+history.SourceReviewBelowThreshold+`". No follow-up deferred_add is needed. With no ship state file it writes the item file only. The key of the item is review-deferred-<timestamp>-<n>, with the smallest n that no open item uses. Returns narration that names the item id and the file. A failed item write does not fail the call: the run entry has no deferredId, warnings names the cause and where the finding is stored, and next names the deferred_add call that writes the item (do not repeat the first call). warnings also names an item file that cannot be read. Requires detail.severity (one of `+strings.Join(dimensions.ValidSeverities, " | ")+`, case-insensitive; the lowercase form is recorded), detail.file, detail.title. Optional: detail.branch, detail.line (integer), detail.detail, detail.description (the deferring agent's own reasoning; defaults to detail.title), detail.reason (one of `+strings.Join(history.DeferredReasons(), " | ")+`; an omitted reason records `+history.ReasonBelowThreshold+`), detail.source (the tool recording the deferral, e.g. "received-review"; defaults to "`+history.SourceReviewBelowThreshold+`"). A defer with reason `+history.ReasonNeedsDirection+` on a file that has an open `+history.ReasonNeedsDirection+` item adds a repeat file with the new lines to that item. When an open item holds the text already, defer writes no file. The run entry is written after the item file and carries deferredId, the id of the root item of the group that holds the text. When the item write succeeded, defer also reads data.healing.fixProgress of the run: when it holds the finding's row (match: the only row with the same file, line and title, else the only queued or fixing row with the same file and line), defer sets it to deferred (a failed row stays failed) and copies deferredId onto it. The summary and next then end with a note: "Fix-progress row set to deferred (was <prior status>)." when the status changed, or "Fix-progress row kept <status> and got the deferred id." when the status stayed and the row only received the deferredId; with no matching row, or nothing to change, defer adds no note. When the item write failed, defer does not change the row and adds no note. A damaged data.healing (not an object, or a fixProgress that is not a list) leaves the row unchanged and adds a warning with the repair step to the summary and to next, and the defer call does not fail for it. A failed state write after a good item write is an InfraError that names the item and says whether to run deferred_resolve on it before a retry.
+- healing_record: Record one self-healing change in the live ship run's data.healing. Requires detail.kind: "review-total" (Requires detail.total, detail.dimensions — non-negative integers; replaces the previous value) | "fixed" (Requires detail.origin "local-review"|"pr-comment", detail.severity (one of `+strings.Join(dimensions.ValidSeverities, " | ")+`), detail.file, detail.title; Optional detail.line (integer >= 1); a repeat with the same (origin, file, line, title) is a duplicate; kind fixed also sets the matching data.healing.fixProgress row to fixed (match: the exact key, else the only row with the same file, line and title, else the only queued or fixing row with the same file and line; it creates no row; a duplicate fixed call still repairs the row, with narration "fix-progress row set to fixed" and written true; when the call changes the status of a row, the response carries fixRow {status, prior, updatedAt} and next names the prior status; a fixProgress value that is not a list does not fail the call: the fixed record is written, no row changes, and summary, next and warnings carry a warning that names the state file); Optional detail.deferredId (string, the id from the finding's Deferred-id line): kind fixed deletes the item files of deferredId in .sdlc-v2/items/ of the active worktree. The files go first (an item with no file counts as already resolved), then fixedInRun:true is set on every deferredFindings entry with that deferredId: entries that share one item are all flagged by one call, and the whole item is closed, repeats included; an id that no deferredFindings entry has is a DomainError. A failed delete does not fail the call: the fix is recorded and flagged, warnings names the cause, and next is "Call deferred_resolve with id <id>. Continue the fix pass.". The response echoes deferredId and fixedInRun with next "deferred item <id> resolved. Continue the fix pass." or "deferred item <id> was already resolved. Continue the fix pass.") | "hardened" (Requires detail.phase "started"|"done", detail.trigger, detail.classification, detail.applied [{surface (one of `+strings.Join(healingSurfaceIDs(), " | ")+`), action, targetFile, optional rationale (string, at most `+fmt.Sprint(healingRationaleMaxRunes)+` runes; a longer rationale is a DomainError), optional patch (string; a patch over `+fmt.Sprint(healingPatchMaxBytes)+` bytes is cut, the entry gets patchCut:true, and summary, next and warnings name each cut entry and its received byte count; the caller never sends patchCut)}] (at most `+fmt.Sprint(healingAppliedMax)+` entries; a longer list is a DomainError and writes nothing), detail.skipped (non-negative integer). Optional: detail.held, at most `+fmt.Sprint(healingHeldMax)+` entries (a longer list is a DomainError and writes nothing) [{surface, action, targetFile, reason (one of `+strings.Join(healingHeldReasons, " | ")+`), deferredId (a non-empty string, stored trimmed; required for `+healingHeldPendingStored+`, absent otherwise; entries can share one deferredId)}]; an empty held list is valid and stored as []; the tool does not check that held lists every item of the harden summary, and does not check deferredId against the stored deferred items. A wrong type, a caller patchCut or a bad held entry returns DomainError and writes nothing. A "done" record replaces a "started" record with the same trigger. Two triggers are the same when, after trimming and cutting each to its first `+fmt.Sprint(hardenTriggerPrefixLen)+` runes, they are equal, or one has at least `+fmt.Sprint(hardenTriggerMinPrefixLen)+` runes and is a prefix of the other) | "fix-progress" (Requires the finding fields of "fixed" — detail.origin "local-review"|"pr-comment", detail.severity (one of `+strings.Join(dimensions.ValidSeverities, " | ")+`), detail.file, detail.title; Optional detail.line (integer >= 1) — plus detail.status (one of `+strings.Join(healingFixStatuses, " | ")+`). Upserts data.healing.fixProgress[] on the key (origin, file, line, title): a new key appends a record with firstAt and updatedAt; a repeat of the stored status changes nothing (a new severity included); a stored final status (`+strings.Join(healingFixFinal, " | ")+`) is kept when the incoming status is queued or fixing, and a stored failed is kept when the incoming status is deferred (narration "kept <status>"); any other status change replaces the whole record and keeps firstAt and the deferredId of the stored record. At most `+fmt.Sprint(healingFixProgressMax)+` records: a new key past the cap is a DomainError, while a stored key still updates. Never writes data.healing.fixed). Optional: detail.branch. A no-op call returns narration "already recorded — no change" (or "kept <status>"). With no live ship run (no state, or pipelineCompletedAt set) it returns ok and records nothing; a fixed record with detail.deferredId then resolves nothing, and its next says that the deferred item stays open. A damaged data.healing (not an object, or a list key that is not a list) is a DataError that names the state file, except a fixProgress value on kind fixed (see above). Returns summary, kind, written (true only when this call changed the state file), record (the record as stored after the call: recordedAt for review-total, fixed and hardened; status, firstAt and updatedAt for fix-progress; on a no-op call, and on a repeat fixed call that only sets its fixProgress row, the stored entry, not the incoming one; with no live run the validated incoming record), and next (id "continue-fix-pass" with the instruction for the fix pass: kind fix-progress and kind fixed return it (with detail.deferredId, the instruction of kind fixed names the deferred item); kind review-total returns next id "continue-after-review-total" and kind hardened returns next id "continue-harden", each with the instruction for the calling step; for kind hardened, phase started asks for the done record and phase done ends Step 5 of the harden run and names the step after it).
 - harden_clusters: Group review findings into harden clusters (key = file; lone-disagree files dropped; cap 5). Requires detail.findings [{file, severity, title, body, verdict: "agree-will-fix"|"agree-won't-fix"|"disagree"|"needs-direction"|"not-evaluated" (only with reason below-threshold), reason? (one of `+strings.Join(history.DeferredReasons(), " | ")+`), line?, deferredId?, fixedInRun?}]. Optional: detail.branch (the ship run whose healing.hardened triggers set alreadyHardened). A recorded trigger matches a cluster when, after trimming and cutting both to their first `+fmt.Sprint(hardenTriggerPrefixLen)+` runes, the trigger equals the cluster failureText, or the trigger has at least `+fmt.Sprint(hardenTriggerMinPrefixLen)+` runes and is a prefix of it. failureText has every double quote replaced by a single quote and every backslash by a slash, so it is safe inside a quoted --failure-text argument. A below-threshold finding joins the cluster of its file when that file has another finding that is not below-threshold; a file with only below-threshold findings forms no cluster. Each finding also lands in at most one of three lists, which never change the clusters. The reason of a finding picks its list; the verdict picks it only when the reason is empty. fixNow holds a below-threshold finding with a deferredId and fixedInRun false. staysDeferred holds a below-threshold finding without a deferredId and a needs-direction finding. evidenceOnly holds a disagree or wont-fix finding (the verdict agree-won't-fix counts as wont-fix). Returns clusters with failureText and alreadyHardened, suppressed, loneDisagree, fixNow, staysDeferred, evidenceOnly (each [] when empty), and dirtySurfaces (harden surfaces with uncommitted edits in the active worktree). Works without ship state.
 - instructions-next — Requires: detail.key (an instruction key, for example "commit"; the Detail field lists every key). Optional: detail.branch. Reads the instructions list of the ship state of this branch. Starts the next pending record and returns it, the count left and runMode. A record of the key left running is marked failed first, with outcome "result not recorded, not run again". Returns summary, instruction (the record {key, number, source, text, normalQuestions, criticalQuestions, onQuestionNotAllowed, status, outcome, startedAt, endedAt}, or (none) when no record of the key is pending), remaining, failedRunning (the numbers of the records that were still running and that this call marked failed; (none) when none), runMode ("--auto" or "interactive", from flags.auto of the ship state; a missing flags.auto is "--auto"), warnings and next. Errors: DomainError for bad input or for an instruction key sent with another action, DataError for a damaged instructions key, InfraError for a failed write. Warnings: a flags.auto that is not a boolean names the type found, says that runMode "--auto" is used, and says to start a new run. Differences from execute_state: this action never seeds from config, because ship_prepare seeds the list, so a state with no instructions key is an empty list. A missing or unreadable state file keeps the read error of ship_state.
 - instruction-record — Requires: detail.key, detail.instructionStatus (done, failed or not run), and detail.instructionNumber or detail.instructionAll. detail.instructionOutcome is required for failed and not run, optional for done; it is trimmed and may have at most 1000 characters (a longer outcome is a DomainError, never cut). Optional: detail.branch. Closes the running record instructionNumber of the key. With instructionAll:true, status "not run" and an outcome, closes each open record of the key: a pending record becomes not run with the outcome, a running record becomes failed with outcome "result not recorded, not run again". Returns summary, key, updated (the number of records closed), closed (each closed record as stored: number, status, outcome, endedAt), warnings and next ("Call instructions-next for <key>." after one record; "No record of <key> is open. Continue with the next step." after instructionAll). Errors: DomainError for bad input, for a closed record, or for an instruction key sent with another action, DataError for a damaged instructions key, InfraError for a failed write. Warnings: warnings. The error for a misplaced record input names detail.<field>. execute_state names <field>.
@@ -5151,10 +5161,11 @@ Mutating actions (begin-step, complete-step, start, complete, skip, fail, decide
 - next: Return the next pending step. Optional: detail.branch, detail.stateFile.
 - todos: List remaining todos for a step. Optional: step, detail.branch, detail.stateFile.
 - history_record: Append a pipeline run record to .sdlc-v2/history/runs.jsonl (persistent, survives state-file GC). Requires detail.skill, detail.outcome ("success"|"failure"|"partial"). Optional: detail.ts (ISO timestamp, defaults to now), detail.branch, detail.duration_ms, detail.steps, detail.guardrail_hits, detail.deferred_issues, detail.version. For skill "ship" with detail.branch set, the row also gets plan_file, plan_started_at and plan_duration_ms from the linkedPlan of that branch's ship state when present; with no detail.branch the row gets no plan fields and no warning. Returns {ok, ts, next, planFields?, warnings?}: next is "The history row is written." (or a no-retry text when warnings is present), planFields echoes the plan fields written to the row (absent when none), and warnings names a ship state read error or a linkedPlan that is not an object or has a bad time. A warning never fails the call.
-- deferred_add: Add a deferred issue to .sdlc-v2/history/deferred.json. Requires detail.id, detail.description. Optional: detail.created (defaults to now), detail.source, detail.priority ("high"|"medium"|"low", defaults to "medium"), detail.merge (true or false, defaults to false; true appends only the new lines of detail.description to the open item with the same id, and adds the item as <id>-<n> when only a resolved item has that id). Returns {ok, id (the id of the item that holds the text), merged (true when new lines were appended to an open item), created, priority, source, description (the item as deferred.json holds it after the call; for a merge, the merged description), next (a string)}. A deferred.json larger than 8 MiB or one that does not parse returns a DataError and the file stays unchanged.
-- deferred_list: List all deferred issues of .sdlc-v2/history/deferred.json, open and resolved, in full. Returns {issues, openCount, next}; openCount always counts every open item of the file, also when detail.ids picks fewer items; next is always set. Optional: detail.ids (an array of 1 to `+fmt.Sprint(deferredListMaxIDs)+` non-empty string ids) returns only those items, open or resolved, in input order, each once. A detail.ids that is not an array, has an element that is not a non-empty string, is empty or is too long gives a DomainError before the file is read. An id that no item has gives a DomainError that names every such id, and returns no items.
-- deferred_propose_followups: Return open deferred issues grouped by priority with a formatted display summary. Each group item has only id, priority, source, created and title (the first non-blank line of the description, cut to `+fmt.Sprint(history.DeferredTitleMaxRunes)+` characters or fewer; an empty description gives "Deferred follow-up <id>", not cut). Call deferred_list with detail.ids for the full items. Returns {openCount, groups, display, next}: next is always set, to that deferred_list call when 1 or more items are open, else to "No open deferred items. Nothing to file.".
-- deferred_resolve: Mark a deferred issue as resolved by ID. Requires detail.id. Returns {ok, id}. Errors if the ID is not found.
+- deferred_add: Add a deferred item file to .sdlc-v2/items/ of the active worktree. Requires detail.id (stored as the key), detail.description. Optional: detail.created (defaults to now), detail.source, detail.priority ("high"|"medium"|"low", defaults to "medium"). An open item with the same key and new text gets a repeat file with the new lines only; with no new text no file is written. Returns {ok, id, key, changed, repeats, warnings, next}: id is the item id of the root item, key is detail.id as stored, changed is true when the call wrote a file, repeats is the number of repeat files of the item after the call. detail.merge is a DomainError.
+- deferred_list: List the open deferred items of .sdlc-v2/items/ of the active worktree, in full. Returns {issues, openCount, warnings, next}; each issue has id (the item id), key and repeats (absent when 0), and its description holds the text of the root item and of each repeat. openCount always counts every open item, also when detail.ids picks fewer items; next is always set. Optional: detail.ids (an array of 1 to `+fmt.Sprint(deferredListMaxIDs)+` non-empty strings, each an item id or a key) returns only those items, in input order, each once. A detail.ids that is not an array, has an element that is not a non-empty string, is empty or is too long gives a DomainError before any file is read. An id or a key that no open item has gives a DomainError that names each one, and returns no items. A file that cannot be read is named in warnings.
+- deferred_propose_followups: Return the open deferred items of .sdlc-v2/items/ of the active worktree, grouped by priority, with a formatted display summary. Each group item has id (the item id), priority, source, created and title (the first non-blank line of the description, cut to `+fmt.Sprint(history.DeferredTitleMaxRunes)+` characters or fewer). A repeat counts with its root item. A file that cannot be read is named in warnings. Call deferred_list with detail.ids for the full items. Returns {openCount, groups, display, warnings, next}: next is always set, to that deferred_list call when 1 or more items are open, else to "No open deferred items. Nothing to file.".
+- deferred_resolve: Delete the files of one deferred item. Requires detail.id (one item id or key). Returns {ok, id, alreadyClosed, warnings, next}; a file that the store skips is named in warnings. An item id with no file is ok, with alreadyClosed true. A file that cannot be read, a symlink or a directory is a DataError and stays. A key that names two items is a DomainError and deletes nothing. The id of a failure log entry is a DomainError and deletes nothing.
+  Errors of the deferred actions: DomainError for a refused input, an unknown key or a key with two items; DataError for a file that cannot be read and for a full item directory; InfraError when the item directory cannot be read or written.
 - log-cli: Append one CLI execution row (pipeline "ship") to the CLI evidence JSONL file. Requires: (none). Optional: detail.branch, detail.step, detail.command, detail.exitCode (integer, default 0), detail.outputHead. Returns {ok, action}. A failed append is an InfraError.`,
 		mcpserver.Annotations{
 			Title:       "Read or update ship run state",
