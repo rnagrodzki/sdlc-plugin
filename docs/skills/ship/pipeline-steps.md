@@ -12,7 +12,7 @@ Prints the pipeline table (steps, arguments, pauses) and stops. Nothing runs, so
 
 ## Default pipeline steps
 
-**execute → commit → review → archive-openspec → pr → learnings-commit**
+**execute → commit → review → archive-openspec → learnings-commit → pr**
 
 The order is fixed. Change the set of steps with [/sdlc:setup](../setup.md) or with `--steps` (see [Flags](./flags.md)).
 
@@ -24,7 +24,8 @@ The order is fixed. Change the set of steps with [/sdlc:setup](../setup.md) or w
 ### commit
 
 The `commit` step first stages the changes (everything except the `.sdlc-v2/`
-data directory) and checks the working tree. When changes are staged, ship
+data directory) and checks the working tree. The item files of
+`.sdlc-v2/items/` get their own commit after the code commit. When changes are staged, ship
 runs [/sdlc:commit](../commit.md). When the tree is clean, the step completes
 at once and `/sdlc:commit` does not run. The step result is then one of two
 lines:
@@ -115,6 +116,31 @@ step completes. When they still have changes, the step stages and commits
 them again. When the step records its result and that call fails, the step
 stays in progress. The resume then finds clean archive paths and completes
 the step.
+
+### Log step (`learnings-commit`)
+
+Writes one failure log entry for the run and commits the item files. It runs
+directly before `pr`. The item commit never blocks the run: an error is
+recorded as a decision, and the next point commits the files.
+
+The item commit runs at four points, also when `learnings-commit` is not in
+the step list:
+
+| Point | When |
+|---|---|
+| 1 | before a rebase that is due, after the commit of the review fixes |
+| 2 | before the `pr` step |
+| 3 | before the run report, when the step list has no `pr` |
+| 4 | after the follow-up triage closed at least one item. This commit is pushed |
+
+A failure can happen after the pull request is open. Where you see its item
+file then depends on the fix commit:
+
+| Failure happens | Where you see it |
+|---|---|
+| before the pull request | item file in the pull request |
+| after it, with a fix commit | item file in the fix commit |
+| after it, with no fix commit | run report only |
 
 ### pr
 

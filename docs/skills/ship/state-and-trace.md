@@ -69,7 +69,7 @@ automatically by every run and read back automatically on resume.
 ## End-of-run summary
 
 After the last step, ship prints the step table, the decisions log and the
-deferred findings. Five parts of that summary are worth knowing about:
+deferred findings. Six parts of that summary are worth knowing about:
 
 - **Review ledger.** When the review step ran, the summary closes with one
   ledger that accounts for *every* finding the review produced — how many
@@ -111,6 +111,23 @@ deferred findings. Five parts of that summary are worth knowing about:
   text. A run with no instruction prints no instructions line. A failed instruction
   does not change the result of the run.
 
+- **Item commit.** The log step commits the item files of
+  `.sdlc-v2/items/` as their own commit. The summary shows one line:
+
+      Item commit: 2 file(s), 4f9c1a7
+
+  The commit runs at up to four points. The summary repeats the line and the
+  warnings of the points that ran. Other exits print other text:
+
+  | Outcome | What the summary shows |
+  |---|---|
+  | The item commit fails or returns an error | The warning, plus a decision `item commit failed: <warning>`. The run goes on. The next point commits the files |
+  | The log entry fails | A decision `log entry failed: <error>`. The step does not fail. The item commit still runs |
+  | A dry run | No item commit call and no item file |
+  | The run is cancelled or stops early | The files stay in the worktree. `--resume` commits them at the next point |
+  | A run that an older version started, with the pull request open | `Log step: skipped, the pull request is open.` No item commit |
+  | An item file has no commit at run end | `Item files with no commit: <paths>`. A stopped run names the same files in its stop message |
+
 - **Deferred follow-ups.** After the summary, ship checks for deferred items
   that are still open — review findings that were saved rather than fixed,
   plus any issue drafts the execute step raised. If there are none, nothing is
@@ -119,15 +136,16 @@ deferred findings. Five parts of that summary are worth knowing about:
   filing, resolve the rest, or leave them for later.
   - A `harden-pending` item (rule edits that `/sdlc:harden --auto` held back)
     is not filed and not resolved. For it, ship prints the `/sdlc:harden`
-    command that runs the rule edits and the `/sdlc:deferred --resolve <id>`
-    command to run after it. The item stays open.
+    command that runs the rule edits. The harden run deletes the item file
+    when every stored rule edit is applied or rejected. Otherwise the item
+    stays open.
   - With `--auto`, the open items are still listed but the triage question is
     not asked — they stay open for a later run.
   - The execute-step issue drafts are the exception: they are offered even
     under `--auto`, because creating a GitHub issue always needs your
     approval.
-  - Nothing is lost either way — every deferred item is already written to
-    disk when it is created.
+  - Nothing is lost either way — every deferred item has an item file, or
+    the run report names it.
 
 ## Run report
 
