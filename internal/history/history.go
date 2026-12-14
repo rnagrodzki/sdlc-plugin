@@ -63,6 +63,10 @@ type RunRecord struct {
 // issue body without unpacking it back out of Description. All four are
 // omitempty, so a deferred.json written before they existed still parses —
 // encoding/json leaves absent fields at their zero value.
+//
+// Key and Repeats are set only on a row that internal/items builds from item
+// files: the key that the caller sent, and the number of repeat files that
+// Description includes. deferred.json never holds them.
 type DeferredIssue struct {
 	ID          string `json:"id"`
 	Created     string `json:"created"`
@@ -74,6 +78,8 @@ type DeferredIssue struct {
 	File        string `json:"file,omitempty"`
 	Line        int    `json:"line,omitempty"`
 	Reason      string `json:"reason,omitempty"`
+	Key         string `json:"key,omitempty"`
+	Repeats     int    `json:"repeats,omitempty"`
 }
 
 // Accepted values for DeferredIssue.Reason — why the item was deferred

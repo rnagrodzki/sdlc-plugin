@@ -30,6 +30,15 @@ const RunsSubdir = "runs"
 // join it through HistoryDir rather than repeating the literal.
 const HistorySubdir = "history"
 
+// ItemsSubdir is the subdirectory (under DataDir) that holds the open items,
+// one Markdown file for each deferred item and each failure log entry. Git
+// tracks it, and each worktree holds the items of its own branch, so it is
+// never linked. Several packages read it; they must join it through ItemsDir.
+const ItemsSubdir = "items"
+
+// ItemsExcludePathspec leaves item files out of a git diff or a git status.
+const ItemsExcludePathspec = ":(exclude,top)" + DataDir + "/" + ItemsSubdir
+
 // Remaining DataDir entries. Each constant names one file or subdirectory
 // directly under DataDir. Every entry the MCP server or hooks write to
 // DataDir must appear in exactly one of LinkedStateEntries or
@@ -77,11 +86,13 @@ var LinkedStateEntries = []string{
 }
 
 // UnlinkedStateEntries are the DataDir entries that are never linked: tracked
-// config, user-written templates, legacy locations, and branch-local state.
+// config, tracked items, user-written templates, legacy locations, and
+// branch-local state.
 var UnlinkedStateEntries = []string{
 	ConfigFile, GitignoreFile, ReviewDimensionsSubdir, LocalConfigFile,
 	LegacyLocalJSONFile, LegacyConfigJSONFile, JiraTemplatesSubdir, LegacyExecutionSubdir,
 	PlanTemplateFile, PRTemplateFile, ScratchSubdir, BackupsSubdir,
+	ItemsSubdir,
 }
 
 // ProjectDir returns the absolute path to the SDLC data directory for a
@@ -96,6 +107,13 @@ func ProjectDir(root string) string {
 // package and are reached through FileWriter.RunsPath / FileWriter.DeferredPath.
 func HistoryDir(root string) string {
 	return filepath.Join(root, DataDir, HistorySubdir)
+}
+
+// ItemsDir returns the path of the item directory for a given worktree root.
+// root is the worktree of the current branch, not the main worktree: a branch
+// commits its own items.
+func ItemsDir(root string) string {
+	return filepath.Join(root, DataDir, ItemsSubdir)
 }
 
 // ScratchDir is the folder for scratch files that a tool hands to the
