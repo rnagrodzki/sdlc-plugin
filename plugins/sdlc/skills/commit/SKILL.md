@@ -34,6 +34,8 @@ Concretely:
   arguments. `commit_prepare` takes no auto input and always returns `flags.auto: false`
   in this port — ignore that field.
 - Item files are the files under `.sdlc-v2/items/`. `commit_prepare` lists them in `itemPaths`.
+  The list also holds `.sdlc-v2/.gitignore` when `commit_apply` adds a missing ignore rule to it.
+  Treat that path like an item file. `commit_apply` writes the rule itself: never edit the file.
   `commit_apply` commits them in a second commit, the item commit, after the code commit. The
   skill drafts the message of that commit itself (Step 5) and sends it as `itemsMessage`.
   When only item files changed, the skill sends `itemsOnly: true` and no `message`.
@@ -260,7 +262,8 @@ learnings_log({action: "append", entry: "## YYYY-MM-DD — commit: <brief summar
 follows the commit rules of this repository: the style of `recentCommits`, and each gate of
 `commitConfig` (`subjectPattern`, `allowedTypes`, `allowedScopes`, `requireBodyFor`,
 `requiredTrailers`). `--scope` and `--type` change `MESSAGE` only. The subject names the number
-of item files, for example `chore(sdlc): update 2 item files`. It is 72 characters at most. The whole
+of item files, for example `chore(sdlc): update 2 item files`. When `itemPaths` holds
+`.sdlc-v2/.gitignore` only, use a subject such as `chore(sdlc): update the ignore rules`. It is 72 characters at most. The whole
 message is 2000 characters at most. The message has no `wip:` prefix. With `--auto`, draft it with no question.
 
 **Plan on route items only.** Draft `ITEMS_MESSAGE` the same way. There is no `MESSAGE`. Show the plan

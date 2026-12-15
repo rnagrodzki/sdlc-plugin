@@ -241,7 +241,8 @@ The tool SHALL build `summary` from the parts below, in order, and SHALL NOT put
 
 #### Scenario: Last part for the item commit
 - **WHEN** an item commit was made
-- **THEN** the last part of `summary` is ` Committed <n> item file(s) in a separate commit <first 7 chars of itemsSha>.`
+- **THEN** the last part of `summary` is ` Committed <content> in a separate commit <first 7 chars of itemsSha>.`
+- **AND** `<content>` is `<n> item file(s)`, `<n> item file(s) and .sdlc-v2/.gitignore`, or `.sdlc-v2/.gitignore`
 
 ### Requirement: Next text
 The tool SHALL set `next` to a fixed confirmation when nothing was skipped, and otherwise to a `git add` plus retry instruction for each skipped list.
@@ -333,15 +334,16 @@ When the default-branch lookup fails, the push SHALL still run, and any warning 
 - **AND** `warnings` starts with `default-branch check skipped: <error>.` and ends with `The branch was pushed.`
 
 ### Requirement: Item commit
-After the code commit, the tool SHALL commit every new, changed and deleted item file under `.sdlc-v2/items/` in a second commit that holds the exact item paths and nothing else.
+After the code commit, the tool SHALL commit every new, changed and deleted item file under `.sdlc-v2/items/` in a second commit. That commit SHALL hold the exact item paths, the file `.sdlc-v2/.gitignore` when its change is only the ignore rules that the plugin added, and nothing else.
 
 ```mermaid
 flowchart LR
-  A["commit_apply"] --> B{"Code change?"}
+  A["commit_apply"] --> R["Add missing ignore rules"]:::new
+  R --> B{"Code change?"}
   B -->|yes| C["Code commit"]
-  B -->|no| D{"Item change?"}
+  B -->|no| D{"Item or rule change?"}
   C --> D
-  D -->|yes| E["Item commit"]:::new
+  D -->|yes| E["Item commit"]
   D -->|no| F["Result"]
   E --> F
   classDef new fill:#1f7a3a,stroke:#0b3d1c,color:#ffffff,stroke-width:2px
@@ -349,6 +351,7 @@ flowchart LR
 
 - With `itemsOnly: true`, staged and changed code files stay as they are.
 - A file that no reader accepts is not committed, and `warnings` names it.
+- The ignore rules change before the first commit, so git finds item files that an old rule ignored.
 
 #### Scenario: Code and one new item
 - **WHEN** `a.go` is changed and one new item file exists, and the call has a `message`
@@ -382,13 +385,19 @@ flowchart LR
 | Code commit fails | The error of the code commit. No item commit |
 | Item commit fails | The call succeeds, the code commit stays, and `warnings` names the cause and `itemsOnly: true` |
 | Item commit made, but git cannot give its id | The call succeeds, `itemsSha` is `(none)`, and `warnings` says that the item commit may already have landed and names `git log -1` and `itemsOnly: true` |
-| Git ignores the item directory | `warnings` says to run `/sdlc:setup` and to commit `.sdlc-v2/.gitignore` |
+| The sdlc block has no rule for the item directory | The rule is added. The item commit holds `.sdlc-v2/.gitignore` and the new item files |
+| Only the ignore rules changed | One item commit with `.sdlc-v2/.gitignore`. The default message is `chore(sdlc): update the ignore rules` |
+| `.sdlc-v2/.gitignore` also holds an edit of the user | The item commit leaves it out, and `skippedTrackedPaths` names it |
+| `.sdlc-v2/.gitignore` is staged before the call | It is in the code commit |
+| The ignore rules cannot be updated | `warnings` names the cause. Both commits continue |
+| No commit holds `.sdlc-v2/.gitignore` | The item commit leaves it out, and `skippedUntrackedPaths` names it |
+| Another rule ignores the item directory | `warnings` names the file, the line and the rule to remove, or `/sdlc:setup` when `.sdlc-v2/.gitignore` has no sdlc block |
 | Git cannot answer the ignore check | One warning with the cause. Both commits continue |
 | Git cannot list the item files | `InfraError`, nothing is committed |
 | The list of the item files is over the output limit | `InfraError` that says to remove each file that is not an item file from `.sdlc-v2/items`, nothing is committed |
 
 #### Scenario: Item message with no item change
-- **WHEN** `itemsMessage` has text and no item file changed
+- **WHEN** `itemsMessage` has text, no item file changed and no ignore rule was added
 - **THEN** `warnings` has `itemsMessage was not used: no item file changed.`
 
 ### Requirement: Item commit inputs
@@ -396,7 +405,7 @@ The tool SHALL accept the two input fields below for the item commit and SHALL c
 
 | Field | Type | Required | Encoding | Meaning |
 |---|---|---|---|---|
-| `itemsMessage` | string | no | plain text, at most 2000 characters | Message of the item commit. Absent or blank: `chore(sdlc): update items` |
+| `itemsMessage` | string | no | plain text, at most 2000 characters | Message of the item commit. Absent or blank: `chore(sdlc): update items`, or `chore(sdlc): update the ignore rules` when the commit holds only `.sdlc-v2/.gitignore` |
 | `itemsOnly` | bool | no | boolean, default `false` | Commits item files only. `message` must then be absent or blank |
 
 #### Scenario: Refused inputs
@@ -415,9 +424,9 @@ The tool SHALL also return the fields below after a successful call. Both lists 
 | Field | Meaning |
 |---|---|
 | `itemsSha` | Full SHA of the item commit, or `(none)` |
-| `itemPaths` | Item files that the item commit adds, changes or deletes |
-| `warnings` | Causes of a failed or left-out item commit, an item commit with an id that git cannot give, and files that no reader accepts |
+| `itemPaths` | Paths that the item commit adds, changes or deletes: item files, and `.sdlc-v2/.gitignore` when the plugin added a rule |
+| `warnings` | Causes of a failed or left-out item commit, an item commit with an id that git cannot give, files that no reader accepts, and a failed update of the ignore rules |
 
 #### Scenario: Call with no item change
-- **WHEN** a code commit is made and no item file changed
+- **WHEN** a code commit is made, no item file changed and no ignore rule was added
 - **THEN** `itemsSha` is `(none)` and `itemPaths` is `[]`

@@ -234,7 +234,7 @@ func TestCommitApplyItems_ItemCommitFails(t *testing.T) {
 	if strings.Contains(out.Warnings[0], "xxx") {
 		t.Errorf("the warning holds the item message: %q", out.Warnings[0])
 	}
-	wantContains(t, "Summary", out.Summary, "3 item file(s) were NOT committed")
+	wantContains(t, "Summary", out.Summary, "NOT committed: 3 item file(s).")
 	wantContains(t, "Next", out.Next, "itemsOnly: true")
 	if strings.Contains(out.Next, "nothing was left out") {
 		t.Errorf("Next claims that nothing was left out: %q", out.Next)
@@ -301,10 +301,10 @@ func TestCommitApplyOut_Texts(t *testing.T) {
 		sumCode   = "Committed 1111111 with 2 file(s). No untracked paths were left out."
 		sumNoCode = "No code commit was made. No untracked paths were left out."
 		sumItem   = " Committed 3 item file(s) in a separate commit 2222222."
-		sumFailed = " 3 item file(s) were NOT committed."
+		sumFailed = " NOT committed: 3 item file(s)."
 	)
-	landed := itemsResult{count: 3, sha: itemsSHA}
-	landedWarn := itemsResult{count: 3, sha: itemsSHA, warnings: []string{"w"}}
+	landed := itemsResult{what: "3 item file(s)", sha: itemsSHA}
+	landedWarn := itemsResult{what: "3 item file(s)", sha: itemsSHA, warnings: []string{"w"}}
 	for _, tc := range []struct {
 		name        string
 		itemsOnly   bool
@@ -317,13 +317,13 @@ func TestCommitApplyOut_Texts(t *testing.T) {
 		{"code, itemsMessage not used", false, sha, itemsResult{unused: "u"}, code, sumCode},
 		{"code and items", false, sha, landed, code + " " + item, sumCode + sumItem},
 		{"code and items, item warning", false, sha, landedWarn, codeWarn + " " + item + " " + read, sumCode + sumItem},
-		{"code, item commit failed", false, sha, itemsResult{count: 3, failed: true, warnings: []string{"w"}}, codeWarn + " " + failed, sumCode + sumFailed},
-		{"code, item commit id unknown", false, sha, itemsResult{count: 3, unknown: true, warnings: []string{"w"}}, codeWarn + " " + unknown,
+		{"code, item commit failed", false, sha, itemsResult{what: "3 item file(s)", failed: true, warnings: []string{"w"}}, codeWarn + " " + failed, sumCode + sumFailed},
+		{"code, item commit id unknown", false, sha, itemsResult{what: "3 item file(s)", unknown: true, warnings: []string{"w"}}, codeWarn + " " + unknown,
 			sumCode + " The commit of 3 item file(s) may already have landed: its id cannot be read."},
 		{"items only state with a message", false, "", landed, noCode + " " + item, sumNoCode + sumItem},
 		{"itemsOnly", true, "", landed, "Item commit created. Report the itemsSha above as the committed change. Code changes stay as they were.", sumNoCode + sumItem},
 		{"itemsOnly, no change", true, "", itemsResult{}, "No item file changed. Continue.", sumNoCode},
-		{"itemsOnly, failed", true, "", itemsResult{count: 3, failed: true, warnings: []string{"w"}}, failed, sumNoCode + sumFailed},
+		{"itemsOnly, failed", true, "", itemsResult{what: "3 item file(s)", failed: true, warnings: []string{"w"}}, failed, sumNoCode + sumFailed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out := commitApplyOut(tc.itemsOnly, tc.sha, 2, tc.r, commitScope{})
@@ -710,6 +710,7 @@ func TestItemsIgnoredWarning_DirectoryNotReadable(t *testing.T) {
 
 func TestCommitApplyItems_DirectoryIgnored(t *testing.T) {
 	dir := newCommitApplyRepo(t)
+	// No sdlc block: the file belongs to the user, and the tool does not edit it.
 	writeRepoFile(t, dir, paths.DataDir+"/.gitignore", "*\n")
 	writeItemFile(t, dir, ciNewID, items.KindDeferred, "k", "text")
 	writeRepoFile(t, dir, "initial.txt", "changed")
@@ -719,8 +720,11 @@ func TestCommitApplyItems_DirectoryIgnored(t *testing.T) {
 	if out.SHA != gitHead(t, dir) || out.ItemsSHA != "" {
 		t.Errorf("sha = %q, itemsSha = %q, want the code commit only", out.SHA, out.ItemsSHA)
 	}
-	if len(out.Warnings) != 1 || !strings.Contains(out.Warnings[0], "Run /sdlc:setup and commit .sdlc-v2/.gitignore.") {
+	if len(out.Warnings) != 1 || !strings.Contains(out.Warnings[0], "To correct this, run /sdlc:setup: .sdlc-v2/.gitignore has no sdlc block.") {
 		t.Errorf("Warnings = %v, want the setup advice", out.Warnings)
+	}
+	if got := gsRead(t, dir); got != "*\n" {
+		t.Errorf("the ignore file of the user changed: %q", got)
 	}
 }
 

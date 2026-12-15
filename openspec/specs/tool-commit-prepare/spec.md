@@ -80,7 +80,7 @@ The tool SHALL run the config-version check unless `skipConfigCheck` is `true`. 
 - **THEN** `errors` holds no entry containing `config check failed`
 
 ### Requirement: Staged context
-The tool SHALL describe the staged changes in `staged` and SHALL add `no files staged for commit` to `errors` when nothing is staged and no item file changed.
+The tool SHALL describe the staged changes in `staged` and SHALL add `no files staged for commit` to `errors` when nothing is staged and `itemPaths` is empty.
 
 | Field | Meaning |
 |---|---|
@@ -91,7 +91,7 @@ The tool SHALL describe the staged changes in `staged` and SHALL add `no files s
 | `staged.truncatedFiles` | Entries of `staged.files` whose diff was left out of `staged.diff`, as raw names (never C-quoted), in `staged.files` order |
 
 #### Scenario: Nothing staged
-- **WHEN** the index has no staged changes and no item file changed
+- **WHEN** the index has no staged changes and `itemPaths` is empty
 - **THEN** `errors` holds `no files staged for commit`
 - **AND** `next` is `Fix the errors above, then call commit_prepare again.`
 
@@ -272,6 +272,16 @@ The tool SHALL always return every top-level output field, with list fields as a
 - **WHEN** item files under `.sdlc-v2/items/` are new, changed or deleted
 - **THEN** `itemPaths` lists them for the separate item commit
 - **AND** with no staged and no unstaged code change, `next` names `commit_apply` with `itemsOnly: true`
+
+#### Scenario: Missing ignore rule
+- **WHEN** the sdlc block of `.sdlc-v2/.gitignore` has no rule for `items/`, or the session start added it and the file is not committed
+- **THEN** `itemPaths` holds `.sdlc-v2/.gitignore`, and `unstaged` and `untracked` do not
+- **AND** the tool does not write the file
+- **AND** with no code change, `next` names `commit_apply` with `itemsOnly: true`
+
+#### Scenario: Edit of the user in the ignore file
+- **WHEN** `.sdlc-v2/.gitignore` holds a change that is not a rule of the installed version
+- **THEN** `unstaged` holds the file and `itemPaths` does not
 
 ### Requirement: Manifest file
 The tool SHALL write the whole result as JSON to `manifest.json` in a new `sdlc-commit-manifest-*` directory under the system temp directory, and SHALL return that path in `manifestPath`.

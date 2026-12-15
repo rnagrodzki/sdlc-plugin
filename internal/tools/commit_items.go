@@ -10,19 +10,22 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/rnagrodzki/sdlc-plugin/internal/execx"
 	"github.com/rnagrodzki/sdlc-plugin/internal/gitx"
 	"github.com/rnagrodzki/sdlc-plugin/internal/items"
 	"github.com/rnagrodzki/sdlc-plugin/internal/mcpserver"
+	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
 	"github.com/rnagrodzki/sdlc-plugin/internal/telemetry"
 )
 
 const (
 	defaultItemsMessage = "chore(sdlc): update items"
-	itemsMessageMax     = 2000 // characters
-	gitCauseMax         = 400  // characters of git output in an error of gitWithPaths
+	ignoreRuleMessage   = "chore(sdlc): update the ignore rules" // default when only .sdlc-v2/.gitignore changed
+	itemsMessageMax     = 2000                                   // characters
+	gitCauseMax         = 400                                    // characters of git output in an error of gitWithPaths
 )
 
 // errItemCommitID is the error of commitItems when the commit command worked and
@@ -101,7 +104,7 @@ func itemStatus(gitRoot string) ([]statusEntry, error) {
 
 // itemChanges lists new, changed and deleted item files of the worktree.
 // warnings names each file that items.CheckFile refuses. When item files exist and
-// gitx.ItemsIgnored is true, warnings also holds the setup advice.
+// gitx.ItemsIgnored is true, warnings also says how to find the ignore rule.
 //
 // A file with an open merge conflict is not in changed and has a warning too. A
 // failed ignore check is a warning, not an error.
@@ -151,8 +154,10 @@ func itemChanges(gitRoot string) (changed, warnings []string, err error) {
 	return changed, warnings, nil
 }
 
-// itemsIgnoredWarning returns the setup advice when the worktree has item files
-// and git ignores the item directory. It also returns a warning when the item
+// itemsIgnoredWarning returns a warning when the worktree has item files and git
+// ignores the item directory. Before SyncDataGitignore runs, the cause can be a
+// missing rule, and commit_apply adds it. After that, the cause is another rule,
+// and only a person can decide on it. It also returns a warning when the item
 // directory cannot be read or the ignore check fails, and "" in each other case.
 func itemsIgnoredWarning(gitRoot string) string {
 	has, err := hasItemFiles(gitRoot)
@@ -169,9 +174,52 @@ func itemsIgnoredWarning(gitRoot string) string {
 		return fmt.Sprintf("The ignore check of %s failed: %s. Run git status, then correct the cause.",
 			itemsRelDir, items.MaskLine(err.Error()))
 	case ignored:
-		return fmt.Sprintf("Git ignores %s, so new item files are not committed. Run /sdlc:setup and commit .sdlc-v2/.gitignore.", itemsRelDir)
+		if current, want, _, planErr := planDataGitignore(gitRoot); planErr == nil && current != want {
+			return fmt.Sprintf("Git ignores %s now. commit_apply adds the missing rule to %s and then commits the new item files too.", itemsRelDir, dataGitignoreRel)
+		}
+		return fmt.Sprintf("Git ignores %s, so new item files are not committed. To correct this, %s.", itemsRelDir, IgnoredItemsAdvice(gitRoot))
 	}
 	return ""
+}
+
+// ignoreRuleWarning is the warning of commit_prepare and commit_apply when the
+// ignore file of the data directory cannot be read, checked or updated.
+func ignoreRuleWarning(err error) string {
+	return fmt.Sprintf("%s was not updated: %s. Correct the cause, then call the tool again.", dataGitignoreRel, items.MaskLine(err.Error()))
+}
+
+// itemCommitExcludes is the pathspec list of the untracked query: the whole
+// worktree without the paths of the item commit.
+func itemCommitExcludes(ignoreDue bool) []string {
+	list := []string{":/", paths.ItemsExcludePathspec}
+	if ignoreDue {
+		list = append(list, ":(exclude,top)"+dataGitignoreRel)
+	}
+	return list
+}
+
+// withoutPath returns list without path. It is never nil.
+func withoutPath(list []string, path string) []string {
+	out := []string{}
+	for _, p := range list {
+		if p != path {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// itemsText names the content of an item commit: the number of item files, the
+// ignore file, or both.
+func itemsText(changed []string) string {
+	n := len(changed)
+	if !slices.Contains(changed, dataGitignoreRel) {
+		return fmt.Sprintf("%d item file(s)", n)
+	}
+	if n == 1 {
+		return dataGitignoreRel
+	}
+	return fmt.Sprintf("%d item file(s) and %s", n-1, dataGitignoreRel)
 }
 
 // hasItemFiles reports whether the item directory holds an entry with the name
@@ -305,11 +353,12 @@ func commitItems(gitRoot, message string, changed []string) (sha string, err err
 }
 
 // commitItemFiles makes the item commit of commit_apply for the paths of
-// changed. A failed commit is a warning in the result and not an error, because
+// changed, which can also hold .sdlc-v2/.gitignore. A failed commit is a warning in the result and not an error, because
 // the code commit before it stays. itemsMessage is the input of the caller, and
-// a blank one gives defaultItemsMessage.
+// a blank one gives defaultItemsMessage, or ignoreRuleMessage when only the ignore
+// file changed.
 func commitItemFiles(gitRoot, itemsMessage string, changed, warnings []string, codeCommitted bool) itemsResult {
-	r := itemsResult{count: len(changed), paths: []string{}, warnings: warnings}
+	r := itemsResult{what: itemsText(changed), paths: []string{}, warnings: warnings}
 	ownMessage := strings.TrimSpace(itemsMessage) != ""
 	if len(changed) == 0 {
 		if ownMessage {
@@ -318,6 +367,9 @@ func commitItemFiles(gitRoot, itemsMessage string, changed, warnings []string, c
 		return r
 	}
 	message := defaultItemsMessage
+	if len(changed) == 1 && changed[0] == dataGitignoreRel {
+		message = ignoreRuleMessage
+	}
 	retry := "call commit_apply with itemsOnly: true"
 	if ownMessage {
 		message = itemsMessage
@@ -333,6 +385,11 @@ func commitItemFiles(gitRoot, itemsMessage string, changed, warnings []string, c
 			items.MaskLine(err.Error()), retry))
 	default:
 		r.failed = true
+		if slices.Contains(changed, dataGitignoreRel) {
+			// commitItems staged the file, and a staged file belongs to the code
+			// commit. Best effort: with a failed reset, the next code commit holds it.
+			_ = gitWithPaths(gitRoot, []string{dataGitignoreRel}, "reset", "-q")
+		}
 		stays := ""
 		if codeCommitted {
 			stays = "The code commit stays. "

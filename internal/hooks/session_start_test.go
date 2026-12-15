@@ -934,6 +934,79 @@ func TestSessionStart_BinarySkewLineFollowsVersionLine(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
+// Ignore rules phase
+// ---------------------------------------------------------------------------
+
+// oldIgnoreBlock is the ignore file that a plugin version before the item files
+// wrote: the sdlc block with no rule for items/.
+const oldIgnoreBlock = "# >>> sdlc-v2 managed (do not edit) — selective ignores\n*\n!.gitignore\n!config.toml\n!review-dimensions/\n!review-dimensions/**\n# <<< sdlc-v2 managed\n"
+
+const ignoreUpdatedLine = "sdlc: added the missing rules to .sdlc-v2/.gitignore — commit this file, or let the next /sdlc:commit do it"
+
+func TestIgnoreRulesPhase(t *testing.T) {
+	t.Run("an old file is updated one time", func(t *testing.T) {
+		root := realPath(t, t.TempDir())
+		withActiveRoot(t, root)
+		file := filepath.Join(root, ".sdlc-v2", ".gitignore")
+		mustMkdirAll(t, filepath.Dir(file))
+		mustWriteFile(t, file, oldIgnoreBlock)
+
+		assertLines(t, ignoreRulesPhase(), []string{ignoreUpdatedLine})
+		data, err := os.ReadFile(file)
+		if err != nil || !strings.Contains(string(data), "\n!items/\n!items/**\n# <<<") {
+			t.Errorf("file = %q, %v, want the rules for items/", data, err)
+		}
+		if got := ignoreRulesPhase(); got != nil {
+			t.Errorf("second run = %q, want no lines", got)
+		}
+	})
+
+	t.Run("a project without sdlc stays untouched", func(t *testing.T) {
+		root := realPath(t, t.TempDir())
+		withActiveRoot(t, root)
+
+		if got := ignoreRulesPhase(); got != nil {
+			t.Errorf("ignoreRulesPhase() = %q, want no lines", got)
+		}
+		if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
+			t.Errorf("entries = %v, %v, want an empty directory", entries, err)
+		}
+	})
+
+	t.Run("a file that cannot be updated gives one line", func(t *testing.T) {
+		root := realPath(t, t.TempDir())
+		withActiveRoot(t, root)
+		mustMkdirAll(t, filepath.Join(root, ".sdlc-v2", ".gitignore"))
+
+		assertLines(t, ignoreRulesPhase(), []string{
+			"sdlc: .sdlc-v2/.gitignore was not updated (.sdlc-v2/.gitignore is not a regular file) — correct the cause, then start a new session",
+		})
+	})
+}
+
+// TestSessionStart_UpdatesIgnoreRulesBeforeTheBacklog runs the whole hook in a
+// real repository with an old ignore file. The backlog must not report the rule
+// that the same session start just corrected.
+func TestSessionStart_UpdatesIgnoreRulesBeforeTheBacklog(t *testing.T) {
+	t.Setenv("HOME", realPath(t, t.TempDir()))
+	root := gitFixture(t, "main")
+	mustMkdirAll(t, filepath.Join(root, ".sdlc-v2"))
+	mustWriteFile(t, filepath.Join(root, ".sdlc-v2", ".gitignore"), oldIgnoreBlock)
+	addItem(t, root, items.KindDeferred, "d-1", "finding d-1")
+
+	out, err := sessionStart(HookCtx{}, Event{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.PlainText, ignoreUpdatedLine+"\n"+backlogLine("1", "item")+"\n") {
+		t.Errorf("output =\n%s\nwant the update line, then the backlog line", out.PlainText)
+	}
+	if strings.Contains(out.PlainText, "git ignores") {
+		t.Errorf("output =\n%s\nwant no ignore line after the update", out.PlainText)
+	}
+}
+
+// ---------------------------------------------------------------------------
 // Deferred backlog phase
 //
 // The phase reads the item files under the active worktree. The unit cases
@@ -1158,7 +1231,7 @@ func TestDeferredBacklogPhase_IgnoreCheck(t *testing.T) {
 
 		assertLines(t, deferredBacklogPhase(), []string{
 			backlogLine("1", "item"),
-			"sdlc: git ignores .sdlc-v2/items/, so other contributors do not see your items — run /sdlc:setup and commit .sdlc-v2/.gitignore",
+			"sdlc: git ignores .sdlc-v2/items/, so other contributors do not see your items — run git check-ignore -v .sdlc-v2/items/x.md, then remove the rule that it names",
 		})
 	})
 
@@ -1169,7 +1242,7 @@ func TestDeferredBacklogPhase_IgnoreCheck(t *testing.T) {
 		addItem(t, root, items.KindLearning, "l-1", "a failure")
 
 		assertLines(t, deferredBacklogPhase(), []string{
-			"sdlc: git ignores .sdlc-v2/items/, so other contributors do not see your items — run /sdlc:setup and commit .sdlc-v2/.gitignore",
+			"sdlc: git ignores .sdlc-v2/items/, so other contributors do not see your items — run git check-ignore -v .sdlc-v2/items/x.md, then remove the rule that it names",
 		})
 	})
 
@@ -1237,8 +1310,8 @@ func TestDeferredBacklogPhase_RealGitIgnoreCheck(t *testing.T) {
 	t.Run("ignored", func(t *testing.T) {
 		mustWriteFile(t, filepath.Join(root, ".gitignore"), ".sdlc-v2/items/\n")
 		got := deferredBacklogPhase()
-		if len(got) != 2 || !strings.HasPrefix(got[1], "sdlc: git ignores .sdlc-v2/items/, ") {
-			t.Errorf("deferredBacklogPhase() = %q, want the count line and the ignore line", got)
+		if len(got) != 2 || got[1] != "sdlc: git ignores .sdlc-v2/items/, so other contributors do not see your items — remove this ignore rule: .gitignore:1:.sdlc-v2/items/" {
+			t.Errorf("deferredBacklogPhase() = %q, want the count line and the line that names the rule", got)
 		}
 	})
 }

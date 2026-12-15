@@ -88,7 +88,7 @@ type CommitPrepareOut struct {
 	Staged            CommitStagedInfo    `json:"staged"`
 	Unstaged          CommitUnstagedInfo  `json:"unstaged"`
 	Untracked         CommitUntrackedInfo `json:"untracked"`
-	ItemPaths         []string            `json:"itemPaths" jsonschema_description:"Item files under .sdlc-v2/items/ with a change. commit_apply commits them in a separate commit after the code. (none) when there is none."`
+	ItemPaths         []string            `json:"itemPaths" jsonschema_description:"Paths of the item commit: each item file under .sdlc-v2/items/ with a change, and .sdlc-v2/.gitignore when commit_apply adds a missing ignore rule to it. commit_apply commits them in a separate commit after the code. (none) when there is none."`
 	RecentCommits     []string            `json:"recentCommits"`
 	LastCommitMessage *string             `json:"lastCommitMessage"`
 	WipSquash         CommitWipSquash     `json:"wipSquash"`
@@ -187,10 +187,20 @@ func commitPrepare(cfgRoot, gitRoot string, in CommitPrepareIn) (CommitPrepareOu
 	}
 	out.Staged.DiffStat = stagedStat
 
+	// commit_apply adds a missing rule to .sdlc-v2/.gitignore and commits it with
+	// the item files. This tool writes nothing: it only reports that route.
+	ignoreDue, err := dataGitignoreDue(gitRoot)
+	if err != nil {
+		out.Warnings = append(out.Warnings, ignoreRuleWarning(err))
+	}
+
 	// Unstaged files.
 	unstagedFiles, err := diffNames(gitRoot, false)
 	if err != nil {
 		out.Warnings = append(out.Warnings, fmt.Sprintf("unstaged files: %s", err.Error()))
+	}
+	if ignoreDue {
+		unstagedFiles = withoutPath(unstagedFiles, dataGitignoreRel)
 	}
 	out.Unstaged.Files = unstagedFiles
 	out.Unstaged.FileCount = len(out.Unstaged.Files)
@@ -206,6 +216,9 @@ func commitPrepare(cfgRoot, gitRoot string, in CommitPrepareIn) (CommitPrepareOu
 	if out.ItemPaths == nil {
 		out.ItemPaths = []string{}
 	}
+	if ignoreDue {
+		out.ItemPaths = append(out.ItemPaths, dataGitignoreRel)
+	}
 	out.Warnings = append(out.Warnings, itemWarnings...)
 
 	// Nothing staged: add error (matches JS behavior). Item files alone are
@@ -216,7 +229,7 @@ func commitPrepare(cfgRoot, gitRoot string, in CommitPrepareIn) (CommitPrepareOu
 	}
 
 	// Untracked files. The item directory is left out, as in commit_apply.
-	untracked, err := untrackedStatus(gitRoot, ":/", paths.ItemsExcludePathspec)
+	untracked, err := untrackedStatus(gitRoot, itemCommitExcludes(ignoreDue)...)
 	if err != nil {
 		out.Warnings = append(out.Warnings, fmt.Sprintf("status: %s", err.Error()))
 	}
@@ -514,13 +527,13 @@ type CommitApplyIn struct {
 type CommitApplyOut struct {
 	SHA                   string   `json:"sha" jsonschema_description:"Full SHA of the code commit. (none) when no code commit was made."`
 	ItemsSHA              string   `json:"itemsSha" jsonschema_description:"Full SHA of the item commit. (none) when no item commit was made."`
-	ItemPaths             []string `json:"itemPaths" jsonschema_description:"Each item file under .sdlc-v2/items/ that the item commit adds, changes or deletes. (none) when no item commit was made."`
+	ItemPaths             []string `json:"itemPaths" jsonschema_description:"Each path that the item commit adds, changes or deletes: item files under .sdlc-v2/items/, and .sdlc-v2/.gitignore when this version added a missing ignore rule. (none) when no item commit was made."`
 	Summary               string   `json:"summary" jsonschema_description:"Plain-language result: the short SHA of each commit, how many files it holds, and which untracked and tracked paths were left out. Quote this instead of assuming everything in the working tree was committed. The follow-up step is in next, not here."`
 	SkippedUntrackedPaths []string `json:"skippedUntrackedPaths" jsonschema_description:"Untracked paths that commit_apply did NOT stage or commit; a wholly untracked directory is listed as dir/. The code commit holds only tracked files that have changes, plus files already staged, and nothing that is untracked or changed under .sdlc-v2/. Item files under .sdlc-v2/items/ are never in this list. Renders as (none) when nothing was skipped. Never report these paths as committed: run git add on any that belong in the change, then commit again."`
-	SkippedTrackedPaths   []string `json:"skippedTrackedPaths" jsonschema_description:"Tracked paths with working-tree changes that commit_apply did NOT stage or commit because they live under .sdlc-v2/ (the runtime state directory, e.g. .sdlc-v2/config.toml). Item files under .sdlc-v2/items/ are never in this list. The paths are still modified in the working tree. Renders as (none) when nothing was skipped. Never report these paths as committed: run git add on any that belong in the change, then commit again."`
+	SkippedTrackedPaths   []string `json:"skippedTrackedPaths" jsonschema_description:"Tracked paths with working-tree changes that commit_apply did NOT stage or commit because they live under .sdlc-v2/ (the runtime state directory, e.g. .sdlc-v2/config.toml). Item files under .sdlc-v2/items/ are never in this list, and .sdlc-v2/.gitignore is in it only when it holds an edit that this tool did not make. The paths are still modified in the working tree. Renders as (none) when nothing was skipped. Never report these paths as committed: run git add on any that belong in the change, then commit again."`
 	Next                  string   `json:"next" jsonschema_description:"The exact follow-up step: a confirmation that the commits hold everything, the git add plus commit_apply retry needed for the paths named in skippedUntrackedPaths and skippedTrackedPaths, or the retry with itemsOnly: true after a failed item commit."`
 	Pushed                bool     `json:"pushed" jsonschema_description:"true when the push worked. false when push was not requested, no commit was made, or the push was skipped or failed."`
-	Warnings              []string `json:"warnings,omitempty" jsonschema_description:"Item files that cannot be read and were not committed, an ignored item directory, an itemsMessage that was not used, a failed item commit, or a push that was skipped or failed. Each commit that was made stays. Absent when there is no warning."`
+	Warnings              []string `json:"warnings,omitempty" jsonschema_description:"Item files that cannot be read and were not committed, an ignored item directory, a failed update of .sdlc-v2/.gitignore, an itemsMessage that was not used, a failed item commit, or a push that was skipped or failed. Each commit that was made stays. Absent when there is no warning."`
 }
 
 // commitScope is what the code commit of commit_apply stages and leaves out. Each
@@ -532,8 +545,9 @@ type commitScope struct {
 }
 
 // commitScopeOf reads the scope of the code commit. Its git queries are
-// read-only, so an error leaves the repository exactly as it was.
-func commitScopeOf(gitRoot string) (commitScope, error) {
+// read-only, so an error leaves the repository exactly as it was. ignoreDue is
+// true when the item commit holds .sdlc-v2/.gitignore, so no list names it.
+func commitScopeOf(gitRoot string, ignoreDue bool) (commitScope, error) {
 	var s commitScope
 	var err error
 	s.stage, s.skippedTracked, err = scopedStagePaths(gitRoot)
@@ -544,7 +558,10 @@ func commitScopeOf(gitRoot string) (commitScope, error) {
 			Cause:      err,
 		}
 	}
-	s.skippedUntracked, err = untrackedStatus(gitRoot, ":/", paths.ItemsExcludePathspec)
+	if ignoreDue {
+		s.skippedTracked = withoutPath(s.skippedTracked, dataGitignoreRel)
+	}
+	s.skippedUntracked, err = untrackedStatus(gitRoot, itemCommitExcludes(ignoreDue)...)
 	if err != nil {
 		return commitScope{}, &mcpserver.InfraError{
 			Msg:        fmt.Sprintf("git status: %s", err.Error()),
@@ -654,7 +671,7 @@ func commitApplyNext(scope commitScope) string {
 
 // itemsResult is what the item part of commit_apply did.
 type itemsResult struct {
-	count    int      // changed item files
+	what     string   // what the item commit holds, see itemsText
 	sha      string   // "" when there is no item commit
 	paths    []string // the paths of the item commit, never nil
 	failed   bool     // the item commit was due and did not work
@@ -668,11 +685,11 @@ type itemsResult struct {
 func itemsSummary(r itemsResult) string {
 	switch {
 	case r.sha != "":
-		return fmt.Sprintf(" Committed %d item file(s) in a separate commit %s.", r.count, shortSHA(r.sha))
+		return fmt.Sprintf(" Committed %s in a separate commit %s.", r.what, shortSHA(r.sha))
 	case r.failed:
-		return fmt.Sprintf(" %d item file(s) were NOT committed.", r.count)
+		return fmt.Sprintf(" NOT committed: %s.", r.what)
 	case r.unknown:
-		return fmt.Sprintf(" The commit of %d item file(s) may already have landed: its id cannot be read.", r.count)
+		return fmt.Sprintf(" The commit of %s may already have landed: its id cannot be read.", r.what)
 	}
 	return ""
 }
@@ -818,8 +835,9 @@ func checkCommitApplyInput(in CommitApplyIn) error {
 
 // commitApply is the core logic, separated for testability.
 //
-// It makes at most two commits: the code first, then the item files of
-// paths.ItemsDir (commit_items.go). Item files that were staged before the call
+// It first adds a missing rule to .sdlc-v2/.gitignore (gitignore_sync.go). It makes
+// at most two commits: the code first, then the item files of paths.ItemsDir
+// (commit_items.go) together with that ignore file. Item files that were staged before the call
 // leave the index before the code commit. They go back into it when the code
 // commit fails. A failed item commit is a warning, because the code commit stays.
 //
@@ -844,8 +862,20 @@ func commitApply(cfgRoot, gitRoot string, in CommitApplyIn) (CommitApplyOut, err
 		}
 	}
 
+	// A missing ignore rule hides new item files from git, so the update comes
+	// first. It never blocks a commit: a failure is a warning.
+	var ignoreWarnings []string
+	_, err := SyncDataGitignore(gitRoot)
+	ignoreDue := false
+	if err == nil {
+		ignoreDue, err = dataGitignoreDue(gitRoot)
+	}
+	if err != nil {
+		ignoreWarnings = append(ignoreWarnings, ignoreRuleWarning(err))
+	}
+
 	// Resolve the scope before touching the index.
-	scope, err := commitScopeOf(gitRoot)
+	scope, err := commitScopeOf(gitRoot, ignoreDue)
 	if err != nil {
 		return CommitApplyOut{}, err
 	}
@@ -857,6 +887,10 @@ func commitApply(cfgRoot, gitRoot string, in CommitApplyIn) (CommitApplyOut, err
 	changed, itemWarnings, err := itemChangesFunc(gitRoot)
 	if err != nil {
 		return CommitApplyOut{}, restoreItems(gitRoot, restore, itemQueryError("commit_apply", err))
+	}
+	itemWarnings = append(ignoreWarnings, itemWarnings...)
+	if ignoreDue {
+		changed = append(changed, dataGitignoreRel)
 	}
 
 	var sha string
@@ -913,7 +947,7 @@ func commitApplyOut(itemsOnly bool, sha string, fileCount int, r itemsResult, sc
 func RegisterCommitTools(s *mcpserver.Server) {
 	mcpserver.Register(s, "commit_prepare",
 		"Gather commit context: staged/unstaged/untracked files, diffs, recent commits, commit config, and branch information. Also returns style: the plugin-wide communication style; follow style.guide in chat and questions. style is not written to the manifest. Also writes the full result as a JSON manifest into a new folder under .sdlc-v2/scratch/ of the main worktree and returns its path as manifestPath (hand that path to sdlc:commit-orchestrator instead of the payload); if the write fails, manifestPath is empty and the reason is appended to warnings. Each call also removes older sdlc-commit-manifest-* folders there last modified more than 24 hours ago.\n"+
-			"Returns itemPaths: the new, changed and deleted item files under .sdlc-v2/items/. They are never in the staged diff. With item changes only, the call returns ok and next names commit_apply with itemsOnly: true. A file in the item directory with an invalid name, a header that does not parse, a size over the limit or an open merge conflict is named in warnings, and so is a symlink or a directory. With no code change and no item change, the call returns ok: false and errors holds \"no files staged for commit\".\n"+
+			"Returns itemPaths: the new, changed and deleted item files under .sdlc-v2/items/, and .sdlc-v2/.gitignore when commit_apply adds a missing ignore rule to it. They are never in the staged diff. With these changes only, the call returns ok and next names commit_apply with itemsOnly: true. A file in the item directory with an invalid name, a header that does not parse, a size over the limit or an open merge conflict is named in warnings, and so is a symlink or a directory. With no code change and no item change, the call returns ok: false and errors holds \"no files staged for commit\".\n"+
 			"Errors: InfraError when the repository cannot be found or git cannot list the item files.",
 		mcpserver.Annotations{
 			Title:      "Prepare commit context",
@@ -945,6 +979,7 @@ func RegisterCommitTools(s *mcpserver.Server) {
 	mcpserver.Register(s, "commit_apply",
 		"Create a git commit with the given message from the tracked changes in the working tree plus anything already staged, and return the commit SHA. Files are staged by an explicit path list, never by sweeping the whole tree: untracked files are not staged or deleted and are named in skippedUntrackedPaths, and tracked changes under .sdlc-v2/ are not staged either and are named in skippedTrackedPaths. git add any file from either list that belongs in the commit before calling.\n"+
 			"Makes at most two commits. The first holds the code changes. The second holds the item files under .sdlc-v2/items/ (new, changed, deleted), staged by exact path.\n"+
+			"Before the commits, the call adds each ignore rule of this version that is missing in the sdlc block of .sdlc-v2/.gitignore, and the second commit holds that file too. It removes no line. An edit of the user in that file is never committed: skippedTrackedPaths names the file then. A failed update is a warning.\n"+
 			"Requires: message, or itemsOnly: true. Optional: itemsMessage (default \""+defaultItemsMessage+"\"), itemsOnly, push, skipConfigCheck, sessionID.\n"+
 			"Errors: DomainError for message together with itemsOnly or an itemsMessage over "+fmt.Sprint(itemsMessageMax)+" characters; DataError for an empty message or nothing to commit; InfraError when git fails before or in the code commit.\n"+
 			"Returns sha, itemsSha and itemPaths; each is (none) when that commit was not made. When the item commit fails, the code commit stays, warnings names the cause and the call returns ok. A file in the item directory with an invalid name, a header that does not parse, a size over the limit or an open merge conflict is not committed and is named in warnings, and so is a symlink or a directory.\n"+

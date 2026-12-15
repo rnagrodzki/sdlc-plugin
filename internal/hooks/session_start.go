@@ -61,6 +61,9 @@ func sessionStart(ctx HookCtx, event Event) (Output, error) {
 	// safeStringsPhase call, directly below this comment: independent of
 	// rootOK, and a failure in one never blanks another.
 	header = append(header, safeStringsPhase("binary-skew", binarySkewPhase)...)
+	// The ignore file comes before the backlog: the backlog asks git whether it
+	// ignores the item directory.
+	header = append(header, safeStringsPhase("ignore-rules", ignoreRulesPhase)...)
 	header = append(header, safeStringsPhase("deferred-backlog", deferredBacklogPhase)...)
 	header = append(header, safeStringsPhase("dashboard", dashboardPhase)...)
 
@@ -416,6 +419,30 @@ func binarySkewPhase() []string {
 }
 
 // ---------------------------------------------------------------------------
+// Phase: ignore rules
+// ---------------------------------------------------------------------------
+
+// ignoreRulesPhase adds each missing rule of this version to .sdlc-v2/.gitignore
+// of the ACTIVE worktree, so no person runs /sdlc:setup after a plugin update. It
+// prints one line when it wrote the file, because the worktree now has a change
+// that the person did not make, and one line when it could not. It is silent when
+// the file is current, and it starts no process.
+func ignoreRulesPhase() []string {
+	root := resolveActiveWorktreeSafe()
+	if root == "" {
+		return nil
+	}
+	changed, err := tools.SyncDataGitignore(root)
+	switch {
+	case err != nil:
+		return []string{fmt.Sprintf("sdlc: .sdlc-v2/.gitignore was not updated (%s) — correct the cause, then start a new session", items.MaskLine(err.Error()))}
+	case changed:
+		return []string{"sdlc: added the missing rules to .sdlc-v2/.gitignore — commit this file, or let the next /sdlc:commit do it"}
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------------------
 // Phase: deferred backlog
 // ---------------------------------------------------------------------------
 
@@ -493,15 +520,16 @@ func unreadableItemsLine(skipped []items.Skipped) string {
 }
 
 // itemsIgnoredLine returns the line about the ignore rule of the item
-// directory, or "" when git does not ignore it. A failed check gives a line,
-// so a failed check is never silent.
+// directory, or "" when git does not ignore it. ignoreRulesPhase ran before, so
+// the cause is a rule that sdlc does not manage, such as one in the .gitignore of
+// the project. A failed check gives a line, so a failed check is never silent.
 func itemsIgnoredLine(root string) string {
 	ignored, err := itemsIgnoredFunc(root)
 	if err != nil {
 		return fmt.Sprintf("sdlc: git cannot check the ignore rule of %s (%s) — run git status", itemsDirRel, items.MaskLine(err.Error()))
 	}
 	if ignored {
-		return fmt.Sprintf("sdlc: git ignores %s/, so other contributors do not see your items — run /sdlc:setup and commit .sdlc-v2/.gitignore", itemsDirRel)
+		return fmt.Sprintf("sdlc: git ignores %s/, so other contributors do not see your items — %s", itemsDirRel, tools.IgnoredItemsAdvice(root))
 	}
 	return ""
 }

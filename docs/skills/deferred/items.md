@@ -116,7 +116,12 @@ Every limit is fixed. No config key changes a limit.
 
 1. Run `/sdlc:deferred` and close or file your open items.
 2. Update the plugin.
-3. Run `/sdlc:setup` one time and commit `.sdlc-v2/.gitignore`.
+3. Start a new session. The plugin adds the missing rules to `.sdlc-v2/.gitignore` and prints one line. You do not run `/sdlc:setup`.
+4. Run `/sdlc:commit`, or commit that file yourself. Each other contributor gets the rules with that commit.
+
+**`git pull` or `git switch` can refuse.** The plugin adds the rules in each branch that does not have them. When the branch that you pull or switch to has them already, git reports that your change of `.sdlc-v2/.gitignore` blocks the command. Run `git restore .sdlc-v2/.gitignore`, then run the command again. The other version holds the same rules.
+
+**A rule of the project can still hide the items.** When the `.gitignore` of the project ignores `.sdlc-v2/`, the plugin does not edit that file. The session start names the file, the line and the rule. Remove that rule.
 
 The old files `.sdlc-v2/history/deferred.json` and `.sdlc-v2/learnings/log.md` stay on your machine. The plugin does not read them.
 
