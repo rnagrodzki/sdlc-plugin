@@ -92,7 +92,24 @@ The tools write files and never run git. `commit_apply` commits them (`internal/
 - `commit_apply({itemsOnly: true})` makes only that commit.
 - `/sdlc:ship` calls it at four points (see the item commit in `plugins/sdlc/skills/ship/SKILL.md`).
 - A file with an open merge conflict is not committed. The call warns about it.
-- When git ignores `.sdlc-v2/items/` and item files exist, the call keeps the code commit and returns this warning: run `/sdlc:setup` and commit `.sdlc-v2/.gitignore`.
+- When git ignores `.sdlc-v2/items/` after the update below and item files exist, the call keeps the code commit. A warning names the rule to remove, or `/sdlc:setup` when the file has no sdlc block (`IgnoredItemsAdvice`).
+
+## Ignore rules
+
+`SyncDataGitignore` (`internal/tools/gitignore_sync.go`) keeps the sdlc block of `.sdlc-v2/.gitignore` on the rules of the installed version. The session start and `commit_apply` call it. To add a rule, add an entry to `CommittableStateDirEntries` in `internal/tools/setup.go`. Each project then gets the rule with no `/sdlc:setup` run.
+
+| State of the file | Result |
+|---|---|
+| Each rule is in the block | No write |
+| A rule is missing | The rules of this version in order, then the other lines of the old block. Lines outside the block do not change |
+| No file | No write: git then ignores nothing. Only `/sdlc:setup` makes the block |
+| Text with no block | No write: the file belongs to the user |
+| No single pair of begin and end lines, an open merge conflict, or not a regular file | No write, and an error that the caller shows |
+
+- The function only adds rules. Two plugin versions in one team thus do not undo the change of each other.
+- `/sdlc:setup` still rewrites the block. Both give the same block.
+- `commit_apply` puts the file into the item commit only when the change is exactly the added rules (`dataGitignoreDue`). An edit of the user stays out and is in `skippedTrackedPaths`. A staged file goes into the code commit. A file that no commit holds stays untracked.
+- `commit_prepare` writes nothing. It computes the same answer, so its route is the one that `commit_apply` takes.
 
 ## Add a mask pattern
 

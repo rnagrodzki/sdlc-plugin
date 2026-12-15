@@ -49,9 +49,10 @@ only. When the other tracked files change what the commit means, answer
 `edit` and correct the message.
 
 The skill makes at most two commits. The code commit comes first. The item
-commit comes second and holds the item files only, by exact path. The item
-commit never holds another change of yours. When only item files changed, the
-skill makes the item commit alone.
+commit comes second and holds the item files, by exact path. It also holds
+`.sdlc-v2/.gitignore` when the plugin added a missing rule to that file. The
+item commit never holds another change of yours. When only these files changed,
+the skill makes the item commit alone.
 
 ### Item files that the commit skips
 
@@ -74,9 +75,20 @@ shows. The file stays in your working tree. The text of a warning starts with
 | A file with an open merge conflict | No | `the file has an open merge conflict` |
 | A missing folder | no item change | none |
 
-When git ignores `.sdlc-v2/items/` and the folder holds item files, the commit
-works and the result has this warning: `Git ignores .sdlc-v2/items, so new item
-files are not committed. Run /sdlc:setup and commit .sdlc-v2/.gitignore.`
+### Ignore rules
+
+The plugin keeps its block in `.sdlc-v2/.gitignore` on the rules of the
+installed version. It adds each missing rule at every session start and before
+each commit. It removes no line, and you do not run `/sdlc:setup` for it.
+
+| State | Result |
+|---|---|
+| The plugin added a missing rule | The item commit holds the file. |
+| You edited the file too | The commit leaves the file out. The result names it. Commit it yourself. |
+| The file has no sdlc block | The plugin does not change it. Run `/sdlc:setup` to add the block. |
+| No commit holds the file | The commit leaves the file out. Add it with `git add`. |
+| The plugin cannot update the file | The commit works. A warning names the cause. |
+| Another rule ignores `.sdlc-v2/items/`, for example `.sdlc-v2/` in the `.gitignore` of the project | The commit works. A warning names the file, the line and the rule to remove. |
 
 ### Limit of the item message
 
