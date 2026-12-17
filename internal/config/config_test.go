@@ -2922,7 +2922,7 @@ func loadReleasesOffCases(t *testing.T) []releasesOffCase {
 // TestVersionReleasesOff_Cases runs the shared case file through
 // VersionReleasesOff and the config check (parseVersionSection).
 func TestVersionReleasesOff_Cases(t *testing.T) {
-	const wantErr = "config: version section requires at least one of tag.enabled or versionFile.enabled to be true"
+	const wantErr = "config: version section requires at least one of tag.enabled or versionFile.enabled to be true. To make no releases, write both as false and do not set changelog.enabled to true"
 	for _, tc := range loadReleasesOffCases(t) {
 		t.Run(tc.Name, func(t *testing.T) {
 			raw := tc.Version

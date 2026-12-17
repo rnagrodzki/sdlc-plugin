@@ -92,7 +92,7 @@ row of the table.
 | You run `/sdlc:pr` with no release level | Asks you to choose **Set release level** or **Skip release (acknowledged)**. |
 | You run `/sdlc:pr --auto` with no release level, and the release intent is not off | Stops with an error. No flag of `/sdlc:pr` gives a release level. Run `/sdlc:ship`. |
 | The current commit already has a release tag | Records no release level, also when a caller gave one. This prevents a second bump. |
-| The release intent is off: `[pr] releaseIntent = "off"` in `.sdlc-v2/config.toml`, or `[pr]` has no `releaseIntent` and `[version]` turns releases off | Asks no release question, also with `--auto`. Sends no release level, also when a caller gave one. Adds no release label and no release markers. A `release:*` label that the PR already has stays: remove it with `gh pr edit <number> --remove-label <label>`. See [Repos with no release pipeline](../../versioning.md#repos-with-no-release-pipeline). |
+| The release intent is off: `[pr] releaseIntent = "off"` in `.sdlc-v2/config.toml`, or `[pr]` has no `releaseIntent` and `[version]` turns releases off (`tag.enabled` and `versionFile.enabled` both `false`, and `changelog.enabled` not `true`) | Asks no release question, also with `--auto`. Sends no release level, also when a caller gave one. Adds no release label and no release markers. A `release:*` label that the PR already has stays: remove it with `gh pr edit <number> --remove-label <label>`. See [Repos with no release pipeline](../../versioning.md#repos-with-no-release-pipeline). |
 
 **Set release level.** What you see depends on your project:
 

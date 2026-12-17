@@ -69,20 +69,20 @@ When the release intent is `"off"`, the tool SHALL skip every release check, add
 - **WHEN** the release intent is `"off"`
 - **AND** the call sends `releaseLevel: "minor"` and `releaseSource: "config"`
 - **THEN** the PR is created with no release label
-- **AND** `warnings` has the line `The release intent is "off" (set in [pr] releaseIntent, or because [version] turns releases off): ignored releaseLevel, releaseSource. Send no release fields while it is "off", or set [pr] releaseIntent to "ask" in .sdlc-v2/config.toml to use them.`
+- **AND** `warnings` has the line `The release intent is "off" (set in [pr] releaseIntent, or because [version] turns releases off): ignored releaseLevel, releaseSource. Send no release fields while it is "off", or set [pr] releaseIntent to "ask" in .sdlc-v2/config.toml to use them. If [version] turns releases off, also set version.tag.enabled or version.versionFile.enabled to true. Without it CI makes no release.`
 
 #### Scenario: Sent pre-release ignored
 - **WHEN** the release intent is `"off"` and the call sends only `releasePreRelease: "rc"`
-- **THEN** `warnings` has the line `The release intent is "off" (set in [pr] releaseIntent, or because [version] turns releases off): ignored releasePreRelease. Send no release fields while it is "off", or set [pr] releaseIntent to "ask" in .sdlc-v2/config.toml to use them.`
+- **THEN** `warnings` has the line `The release intent is "off" (set in [pr] releaseIntent, or because [version] turns releases off): ignored releasePreRelease. Send no release fields while it is "off", or set [pr] releaseIntent to "ask" in .sdlc-v2/config.toml to use them. If [version] turns releases off, also set version.tag.enabled or version.versionFile.enabled to true. Without it CI makes no release.`
 
 #### Scenario: Sent notes ignored
 - **WHEN** the release intent is `"off"` and the call sends only `releaseNotes`
-- **THEN** `warnings` has the line `The release intent is "off" (set in [pr] releaseIntent, or because [version] turns releases off): ignored releaseNotes. Send no release fields while it is "off", or set [pr] releaseIntent to "ask" in .sdlc-v2/config.toml to use them.`
+- **THEN** `warnings` has the line `The release intent is "off" (set in [pr] releaseIntent, or because [version] turns releases off): ignored releaseNotes. Send no release fields while it is "off", or set [pr] releaseIntent to "ask" in .sdlc-v2/config.toml to use them. If [version] turns releases off, also set version.tag.enabled or version.versionFile.enabled to true. Without it CI makes no release.`
 
 #### Scenario: Sent skip fields ignored
 - **WHEN** the release intent is `"off"`
 - **AND** the call sends `skipReleaseCheck: true` and `skipReleaseReason: "x"`
-- **THEN** `warnings` has the line `The release intent is "off" (set in [pr] releaseIntent, or because [version] turns releases off): ignored skipReleaseCheck, skipReleaseReason. Send no release fields while it is "off", or set [pr] releaseIntent to "ask" in .sdlc-v2/config.toml to use them.`
+- **THEN** `warnings` has the line `The release intent is "off" (set in [pr] releaseIntent, or because [version] turns releases off): ignored skipReleaseCheck, skipReleaseReason. Send no release fields while it is "off", or set [pr] releaseIntent to "ask" in .sdlc-v2/config.toml to use them. If [version] turns releases off, also set version.tag.enabled or version.versionFile.enabled to true. Without it CI makes no release.`
 
 #### Scenario: Values that ask rejects are ignored
 - **WHEN** the release intent is `"off"`
@@ -103,7 +103,7 @@ When the release intent is `"off"`, the tool SHALL skip every release check, add
 
 #### Scenario: All six fields sent
 - **WHEN** the release intent is `"off"` and the call sends all six release fields
-- **THEN** `warnings` has the line `The release intent is "off" (set in [pr] releaseIntent, or because [version] turns releases off): ignored releaseLevel, releasePreRelease, releaseSource, releaseNotes, skipReleaseCheck, skipReleaseReason. Send no release fields while it is "off", or set [pr] releaseIntent to "ask" in .sdlc-v2/config.toml to use them.`
+- **THEN** `warnings` has the line `The release intent is "off" (set in [pr] releaseIntent, or because [version] turns releases off): ignored releaseLevel, releasePreRelease, releaseSource, releaseNotes, skipReleaseCheck, skipReleaseReason. Send no release fields while it is "off", or set [pr] releaseIntent to "ask" in .sdlc-v2/config.toml to use them. If [version] turns releases off, also set version.tag.enabled or version.versionFile.enabled to true. Without it CI makes no release.`
 
 #### Scenario: Update with no release fields
 - **WHEN** the release intent is `"off"` and an open PR exists for the branch
@@ -115,7 +115,7 @@ When the release intent is `"off"`, the tool SHALL skip every release check, add
 - **WHEN** the release intent is `"off"` and an open PR exists for the branch
 - **AND** the call sends `releaseLevel: "minor"` and `releaseNotes`
 - **THEN** the PR is updated with `gh pr edit`
-- **AND** `warnings` has the line `The release intent is "off" (set in [pr] releaseIntent, or because [version] turns releases off): ignored releaseLevel, releaseNotes. Send no release fields while it is "off", or set [pr] releaseIntent to "ask" in .sdlc-v2/config.toml to use them.`
+- **AND** `warnings` has the line `The release intent is "off" (set in [pr] releaseIntent, or because [version] turns releases off): ignored releaseLevel, releaseNotes. Send no release fields while it is "off", or set [pr] releaseIntent to "ask" in .sdlc-v2/config.toml to use them. If [version] turns releases off, also set version.tag.enabled or version.versionFile.enabled to true. Without it CI makes no release.`
 
 #### Scenario: Minimal call with release intent off
 - **WHEN** the release intent is `"off"`

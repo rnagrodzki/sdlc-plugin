@@ -15,6 +15,8 @@ The system SHALL treat `[version]` as "releases off" when `tag.enabled` and `ver
 | absent | `false` | any | no | error |
 | `true` | `false` | any | no | valid |
 | `"false"` (text) | `false` | any | no | error |
+| `0` (number) | `false` | any | no | error |
+| `false` | `false` | not a boolean | yes | valid |
 | absent | absent | any | no | error |
 
 #### Scenario: Both switches false
@@ -23,18 +25,18 @@ The system SHALL treat `[version]` as "releases off" when `tag.enabled` and `ver
 
 #### Scenario: One switch absent
 - **WHEN** `[version]` holds only `tag.enabled = false`
-- **THEN** the config check gives `config: version section requires at least one of tag.enabled or versionFile.enabled to be true`
+- **THEN** the config check gives `config: version section requires at least one of tag.enabled or versionFile.enabled to be true. To make no releases, write both as false and do not set changelog.enabled to true`
 
 #### Scenario: Changelog on
 - **WHEN** both switches are `false` and `changelog.enabled` is `true`
-- **THEN** the config check gives `config: version section requires at least one of tag.enabled or versionFile.enabled to be true`
+- **THEN** the config check gives `config: version section requires at least one of tag.enabled or versionFile.enabled to be true. To make no releases, write both as false and do not set changelog.enabled to true`
 
 #### Scenario: Other TOML forms
 - **WHEN** the two switches are `false` as dotted keys, an inline table or nested tables
 - **THEN** the config check gives the same result for each form
 
 ### Requirement: One set of cases for each copy of the rule
-The tests of the config check, `release-on-main.cjs`, `promote-release.cjs` and the Setup page SHALL read one shared case file. A copy of the rule that gives another result SHALL fail its test.
+The tests of the config check, `release-on-main.cjs`, `promote-release.cjs`, `verify-release-intent.cjs` and the Setup page SHALL read one shared case file. A copy of the rule that gives another result SHALL fail its test.
 
 #### Scenario: A copy differs
 - **WHEN** one copy counts an absent switch as `false`

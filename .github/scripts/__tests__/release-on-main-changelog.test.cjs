@@ -421,6 +421,19 @@ describe('release-on-main - releases off', () => {
     assert.equal(config.releasesOff, false);
   });
 
+  test('script run: a switch that is not a boolean is not on, and the script exits 1', () => {
+    for (const value of ['"false"', '"true"', '1']) {
+      const dir = mkTmpDir('release-text-switch-');
+      initGitRepo(dir);
+      fs.mkdirSync(path.join(dir, '.sdlc-v2'), { recursive: true });
+      fs.writeFileSync(path.join(dir, '.sdlc-v2', 'config.toml'),
+        `[version.tag]\nenabled = ${value}\n\n[version.versionFile]\nenabled = false\n`, 'utf8');
+      const r = spawnSync('node', [path.resolve(__dirname, '..', 'release-on-main.cjs')], { cwd: dir, encoding: 'utf8' });
+      assert.equal(r.status, 1, `${value}: ${r.stdout}${r.stderr}`);
+      assert.match(r.stderr, /at least one of version\.tag\.enabled or version\.versionFile\.enabled must be true/);
+    }
+  });
+
   test('script run: exits 0 with one line, makes no gh call', () => {
     const dir = mkTmpDir('release-off-run-');
     initGitRepo(dir);

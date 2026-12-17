@@ -466,7 +466,8 @@ func parseVersionSection(raw map[string]any) (*VersionSection, error) {
 
 	if !v.Tag.Enabled && !v.VersionFile.Enabled && !v.ReleasesOff {
 		return nil, fmt.Errorf(
-			"config: version section requires at least one of tag.enabled or versionFile.enabled to be true",
+			"config: version section requires at least one of tag.enabled or versionFile.enabled to be true. " +
+				"To make no releases, write both as false and do not set changelog.enabled to true",
 		)
 	}
 

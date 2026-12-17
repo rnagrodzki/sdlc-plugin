@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -98,9 +99,12 @@ func replaceInstructionsWrite(t *testing.T, fn func(path, name string, v map[str
 
 const setupInstrChanged = "The list changed on disk. Reload the page."
 
+const setupInstrEmpty = "Only the project file can hold an empty list. To delete this list, use remove."
+
 func TestDashboardSetupInstructions_LimitCoversKeys(t *testing.T) {
-	if want := 3 * len(config.InstructionKeys); maxSetupInstructionChanges != want {
-		t.Errorf("maxSetupInstructionChanges = %d, want %d", maxSetupInstructionChanges, want)
+	// docs/dashboard.md states the limit as 39: 13 keys in each of 3 files.
+	if maxSetupInstructionChanges != 39 {
+		t.Errorf("maxSetupInstructionChanges = %d, want 39", maxSetupInstructionChanges)
 	}
 }
 
@@ -342,17 +346,205 @@ func TestDashboardSetupInstructions_CommentKept(t *testing.T) {
 // A write that makes a file larger than the read limit fails: no later read
 // would accept that file.
 func TestDashboardSetupInstructions_ResultTooLarge(t *testing.T) {
-	content := "x = \"" + strings.Repeat("a", maxCheckedFileBytes-100) + "\"\n"
-	root, _ := saveRepo(t, "", content, "")
-	out, err := DashboardSetupSave(root, setupInstrIn(setupInstrSet(t, root, "project", "pr", setupInstrEntries(strings.Repeat("b", 200)))))
-	if err != nil {
-		t.Fatal(err)
+	sized := func(n int) string { return "x = \"" + strings.Repeat("a", n-len("x = \"\"\n")) + "\"\n" }
+	entries := setupInstrEntries(strings.Repeat("b", 200))
+
+	// The count of bytes that the write adds to the file.
+	small, _ := saveRepo(t, "", sized(100), "")
+	saveOK(t, small, setupInstrIn(setupInstrSet(t, small, "project", "pr", entries)))
+	added := len(setupInstrFile(t, saveLocalPath(small))) - 100
+
+	t.Run("at the limit", func(t *testing.T) {
+		root, _ := saveRepo(t, "", sized(maxCheckedFileBytes-added), "")
+		saveOK(t, root, setupInstrIn(setupInstrSet(t, root, "project", "pr", entries)))
+		if n := len(setupInstrFile(t, saveLocalPath(root))); n != maxCheckedFileBytes {
+			t.Errorf("the file has %d bytes, want %d", n, maxCheckedFileBytes)
+		}
+		if got := setupInstrRun(t, root, "pr"); len(got) != 1 {
+			t.Errorf("run uses %d entries, want 1", len(got))
+		}
+	})
+
+	t.Run("one byte over", func(t *testing.T) {
+		content := sized(maxCheckedFileBytes - added + 1)
+		root, _ := saveRepo(t, "", content, "")
+		out, err := DashboardSetupSave(root, setupInstrIn(setupInstrSet(t, root, "project", "pr", entries)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []DashboardSetupFailure{{
+			Section: "instructions", ID: "project/pr", File: saveLocalPath(root),
+			Message: fmt.Sprintf("the file would be too large after the write: %s would have %d bytes. The limit is %d",
+				saveLocalPath(root), maxCheckedFileBytes+1, maxCheckedFileBytes),
+			Suggestion: "Shorten the instruction lists or remove one, then save again.",
+		}}
+		if out.OK || !slices.Equal(out.Failed, want) {
+			t.Errorf("ok = %v, failed = %+v; want %+v", out.OK, out.Failed, want)
+		}
+		if setupInstrFile(t, saveLocalPath(root)) != content {
+			t.Error("the file changed")
+		}
+	})
+}
+
+// Each check of checkSetupInstructionWrite that cannot run refuses the write.
+func TestCheckSetupInstructionWrite_CheckFails(t *testing.T) {
+	boom := errors.New("boom")
+	const before = "# top\n[[instructions.pr]]\ntext = \"old\"\n"
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, path string) // path is the real file
+		msg   string
+		cause error // nil when the cause has no fixed value
+	}{
+		{"read of the file", func(t *testing.T, path string) {
+			replaceReadFile(t, func(string) ([]byte, error) { return nil, boom })
+		}, "read {path}: boom", boom},
+		{"folder of the copy", func(t *testing.T, path string) {
+			orig := mkdirTempFunc
+			t.Cleanup(func() { mkdirTempFunc = orig })
+			mkdirTempFunc = func(string, string) (string, error) { return "", boom }
+		}, "make a folder to check the write: boom", boom},
+		{"write of the copy", func(t *testing.T, path string) {
+			replaceWriteFile(t, func(string, []byte, os.FileMode) error { return boom })
+		}, "copy {path} to check the write: boom", boom},
+		{"section write on the copy", func(t *testing.T, path string) {
+			// A folder in place of the copy: the section write cannot read it.
+			replaceWriteFile(t, func(p string, _ []byte, _ os.FileMode) error { return os.Mkdir(p, 0o755) })
+		}, "check the write of [instructions] in {path} on a copy: ", nil},
+		{"read of the copy", func(t *testing.T, path string) {
+			replaceReadFile(t, func(p string) ([]byte, error) {
+				if p != path {
+					return nil, boom
+				}
+				return os.ReadFile(p)
+			})
+		}, "read the check copy of {path}: boom", boom},
+		{"compare of the comments", func(t *testing.T, path string) {
+			replaceReadFile(t, func(p string) ([]byte, error) {
+				if p != path {
+					return []byte("[bad"), nil
+				}
+				return os.ReadFile(p)
+			})
+		}, "compare the comments of {path}: ", nil},
 	}
-	if out.OK || len(out.Failed) != 1 || !strings.Contains(out.Failed[0].Message, fmt.Sprint(maxCheckedFileBytes)) {
-		t.Errorf("ok = %v, failed = %+v; want the size limit", out.OK, out.Failed)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root, _ := saveRepo(t, before, "", "")
+			path := saveConfigPath(root)
+			change := setupInstrSet(t, root, "team", "pr", setupInstrEntries("new"))
+			w := &setupInstructionWrite{path: path, section: map[string]any{"pr": setupInstructionValue(change.Entries)}, ids: []string{change.id()}}
+			if err := checkSetupInstructionWrite(root, w); err != nil {
+				t.Fatalf("the check fails with no fault: %v", err)
+			}
+			tc.setup(t, path)
+			err := checkSetupInstructionWrite(root, w)
+			want := strings.ReplaceAll(tc.msg, "{path}", path)
+			if err == nil || !strings.HasPrefix(err.Error(), want) {
+				t.Fatalf("err = %v, want %q", err, want)
+			}
+			if tc.cause != nil && !errors.Is(err, tc.cause) {
+				t.Errorf("err = %v does not wrap the cause", err)
+			}
+
+			// The save names the list in failed and does not run the write.
+			replaceInstructionsWrite(t, func(string, string, map[string]any) (bool, error) {
+				t.Error("the write ran")
+				return false, nil
+			})
+			out := DashboardSetupSaveOut{}
+			writeSetupInstructions(root, map[string]*setupInstructionWrite{"team": w}, &out)
+			if out.OK || len(out.Failed) != 1 || out.Failed[0].ID != "team/pr" || !strings.HasPrefix(out.Failed[0].Message, want) {
+				t.Errorf("out = %+v, want team/pr in failed", out)
+			}
+			if got := setupInstrFile(t, path); got != before {
+				t.Errorf("the file changed:\n%s", got)
+			}
+		})
 	}
-	if setupInstrFile(t, saveLocalPath(root)) != content {
-		t.Error("the file changed")
+
+	// The real write gives the comment refusal of the section writer, with the
+	// real path, so the check lets it through.
+	t.Run("comment refusal of the section writer", func(t *testing.T) {
+		// TOML has no form for a channel, so the in-place edit cannot run. The
+		// file has a comment line, so the section writer refuses a full rewrite.
+		root, _ := saveRepo(t, "", "# kept\n[instructions]\npr = []\n", "")
+		w := &setupInstructionWrite{path: saveLocalPath(root), section: map[string]any{"pr": make(chan int)}, ids: []string{"project/pr"}}
+		if _, err := config.WriteFileSection(saveLocalPath(root), "instructions", setupCopyTable(w.section)); !errors.Is(err, config.ErrWouldDropComments) {
+			t.Fatalf("err = %v, want config.ErrWouldDropComments: the case tests nothing", err)
+		}
+		if err := checkSetupInstructionWrite(root, w); err != nil {
+			t.Errorf("err = %v, want nil", err)
+		}
+	})
+}
+
+// replaceReadFile replaces readFileFunc for the test.
+func replaceReadFile(t *testing.T, fn func(string) ([]byte, error)) {
+	t.Helper()
+	orig := readFileFunc
+	t.Cleanup(func() { readFileFunc = orig })
+	readFileFunc = fn
+}
+
+// replaceWriteFile replaces writeFileFunc for the test.
+func replaceWriteFile(t *testing.T, fn func(string, []byte, os.FileMode) error) {
+	t.Helper()
+	orig := writeFileFunc
+	t.Cleanup(func() { writeFileFunc = orig })
+	writeFileFunc = fn
+}
+
+func TestSetupTOMLComments(t *testing.T) {
+	cases := []struct {
+		name, data string
+		want       []string
+	}{
+		{"none", "a = 1\n", nil},
+		{"empty", "", nil},
+		{"own line and end of line", "# one\na = 1 # two\n[t] # three\n", []string{"# one", "# two", "# three"}},
+		{"inside an array", "a = [ # one\n  # two\n  1, # three\n]\n", []string{"# one", "# two", "# three"}},
+		{"number sign in a text", "a = \"# no\"\nb = '# no'\n", nil},
+		{"spaces and CRLF", "  # one  \r\na = 1\r\n", []string{"# one"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := setupTOMLComments([]byte(tc.data))
+			if err != nil || !slices.Equal(got, tc.want) {
+				t.Errorf("got %q (%v), want %q", got, err, tc.want)
+			}
+		})
+	}
+	if _, err := setupTOMLComments([]byte("[bad")); err == nil {
+		t.Error("bad TOML gives no error")
+	}
+}
+
+func TestSetupLostComment(t *testing.T) {
+	cases := []struct{ name, before, after, want string }{
+		{"no comment", "a = 1\n", "a = 2\n", ""},
+		{"comment stays", "# x\na = 1\n", "# x\na = 2\n", ""},
+		{"comment moves", "# x\na = 1\n", "a = 2 # x\n", ""},
+		{"comment is gone", "# x\na = 1\n", "a = 2\n", "# x"},
+		{"first lost comment", "# x\n# y\na = 1\n", "a = 2\n", "# x"},
+		{"one of two equal comments is gone", "# x\na = 1 # x\n", "# x\na = 2\n", "# x"},
+		{"commented line is live now", "# [instructions]\na = 1\n", "a = 1\n[instructions]\n", ""},
+		{"commented line is live only as a part", "# [instructions]\na = 1\n", "a = 1\n[instructions.x]\n", "# [instructions]"},
+		{"empty comment line", "#\na = 1\n", "\na = 1\n", "#"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := setupLostComment([]byte(tc.before), []byte(tc.after))
+			if err != nil || got != tc.want {
+				t.Errorf("got %q (%v), want %q", got, err, tc.want)
+			}
+		})
+	}
+	for _, pair := range [][2]string{{"[bad", "a = 1\n"}, {"a = 1\n", "[bad"}} {
+		if _, err := setupLostComment([]byte(pair[0]), []byte(pair[1])); err == nil {
+			t.Errorf("%q: bad TOML gives no error", pair)
+		}
 	}
 }
 
@@ -360,6 +552,7 @@ func TestDashboardSetupInstructions_ResultTooLarge(t *testing.T) {
 // and no file changes.
 func TestDashboardSetupInstructions_RequestRules(t *testing.T) {
 	const sent = "zz-sent-value"
+	const note = " (the first change is instructions[1])"
 	ok := DashboardSetupInstructionChange{File: "project", Key: "pr", Op: "set", Entries: setupInstrEntries("a")}
 	with := func(edit func(c *DashboardSetupInstructionChange)) DashboardSetupInstructionChange {
 		c := ok
@@ -374,15 +567,16 @@ func TestDashboardSetupInstructions_RequestRules(t *testing.T) {
 		msg        string
 		suggestion string
 	}{
-		{"none", []DashboardSetupInstructionChange{}, "changes and guardrails are empty", "then save."},
-		{"too many", many, fmt.Sprintf("instructions has %d entries, over the limit of %d", maxSetupInstructionChanges+1, maxSetupInstructionChanges), fmt.Sprint(maxSetupInstructionChanges)},
-		{"file", []DashboardSetupInstructionChange{ok, with(func(c *DashboardSetupInstructionChange) { c.File = sent })}, "instructions[2].file", "team, project or user"},
-		{"key", []DashboardSetupInstructionChange{ok, with(func(c *DashboardSetupInstructionChange) { c.Key = sent })}, "instructions[2].key", "execute, commit"},
-		{"op", []DashboardSetupInstructionChange{ok, with(func(c *DashboardSetupInstructionChange) { c.Op = sent })}, "instructions[2].op", "set or remove"},
-		{"twice", []DashboardSetupInstructionChange{ok, with(func(*DashboardSetupInstructionChange) {}), ok}, "instructions[1] and instructions[3]", "one change for each file and key"},
-		{"set with no entries", []DashboardSetupInstructionChange{with(func(c *DashboardSetupInstructionChange) { c.Entries = nil })}, "instructions[1]", "Send entries, or use remove."},
-		{"remove with entries", []DashboardSetupInstructionChange{with(func(c *DashboardSetupInstructionChange) { c.Op, c.Entries = "remove", setupInstrEntries(sent) })}, "instructions[1]", "Send no entries with remove."},
-		{"remove with an empty list", []DashboardSetupInstructionChange{with(func(c *DashboardSetupInstructionChange) { c.Op, c.Entries = "remove", setupInstrEntries() })}, "instructions[1]", "Send no entries with remove."},
+		{"none", []DashboardSetupInstructionChange{}, "changes, guardrails and instructions are empty", "Change a field, a guardrail or an instruction list, then save."},
+		{"too many", many, fmt.Sprintf("instructions has %d entries, over the limit of %d", maxSetupInstructionChanges+1, maxSetupInstructionChanges), "Save at most 39 instruction lists at one time."},
+		{"file", []DashboardSetupInstructionChange{ok, with(func(c *DashboardSetupInstructionChange) { c.File = sent })}, "instructions[2].file is not a known file" + note, "Use one of: user, team, project."},
+		{"key", []DashboardSetupInstructionChange{ok, with(func(c *DashboardSetupInstructionChange) { c.Key = sent })}, "instructions[2].key is not a known key" + note, "Use one of: " + strings.Join(config.InstructionKeys, ", ") + "."},
+		{"op", []DashboardSetupInstructionChange{ok, with(func(c *DashboardSetupInstructionChange) { c.Op = sent })}, "instructions[2].op is not a known op" + note, "Use one of: set, remove."},
+		{"twice", []DashboardSetupInstructionChange{ok, with(func(*DashboardSetupInstructionChange) {}), ok}, "instructions[1] and instructions[3] change the same list" + note, "Send one change for each file and key."},
+		{"two broken rules", []DashboardSetupInstructionChange{with(func(c *DashboardSetupInstructionChange) { c.Key, c.Op = sent, sent }), with(func(c *DashboardSetupInstructionChange) { c.File = sent })}, "instructions[1].key is not a known key" + note, "Use one of: " + strings.Join(config.InstructionKeys, ", ") + "."},
+		{"set with no entries", []DashboardSetupInstructionChange{with(func(c *DashboardSetupInstructionChange) { c.Entries = nil })}, "instructions[1] has op set with no entries", "Send entries, or use remove."},
+		{"remove with entries", []DashboardSetupInstructionChange{with(func(c *DashboardSetupInstructionChange) { c.Op, c.Entries = "remove", setupInstrEntries(sent) })}, "instructions[1] has op remove with entries", "Send no entries with remove."},
+		{"remove with an empty list", []DashboardSetupInstructionChange{with(func(c *DashboardSetupInstructionChange) { c.Op, c.Entries = "remove", setupInstrEntries() })}, "instructions[1] has op remove with entries", "Send no entries with remove."},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -393,8 +587,8 @@ func TestDashboardSetupInstructions_RequestRules(t *testing.T) {
 			if !errors.As(err, &de) {
 				t.Fatalf("err = %v, want a DomainError", err)
 			}
-			if !strings.Contains(de.Msg, tc.msg) || !strings.Contains(de.Suggestion, tc.suggestion) {
-				t.Errorf("msg = %q, suggestion = %q; want %q and %q", de.Msg, de.Suggestion, tc.msg, tc.suggestion)
+			if want := saveRequestMsg(tc.msg); de.Msg != want || de.Suggestion != tc.suggestion {
+				t.Errorf("msg = %q, suggestion = %q; want %q and %q", de.Msg, de.Suggestion, want, tc.suggestion)
 			}
 			if strings.Contains(de.Msg+de.Suggestion, sent) {
 				t.Errorf("the error prints the sent value: %q %q", de.Msg, de.Suggestion)
@@ -462,8 +656,8 @@ func TestDashboardSetupInstructions_ListRules(t *testing.T) {
 		want        string // the start of the message; the whole message unless cut
 		cut         bool
 	}{
-		{"empty team list", stored, "team", "set", "", setupInstrEntries(), "Use remove.", false},
-		{"empty user list", stored, "user", "set", "", setupInstrEntries(), "Use remove.", false},
+		{"empty team list", stored, "team", "set", "", setupInstrEntries(), setupInstrEmpty, false},
+		{"empty user list", stored, "user", "set", "", setupInstrEntries(), setupInstrEmpty, false},
 		{"other hash", stored, "project", "set", "0000000000000000", setupInstrEntries("a"), setupInstrChanged, false},
 		{"list is new on disk", stored, "project", "set", "", setupInstrEntries("a"), setupInstrChanged, false},
 		{"list is gone", "", "project", "set", hash, setupInstrEntries("a"), setupInstrChanged, false},
@@ -506,8 +700,8 @@ func TestDashboardSetupInstructions_ListRules(t *testing.T) {
 			if strings.Contains(f.Message, secret) || utf8.RuneCountInString(f.Message) > setupInstructionErrorMax {
 				t.Errorf("the message is not masked or not cut: %q", f.Message)
 			}
-			if strings.Contains(tc.name, "long value") && !strings.HasSuffix(f.Message, "…") {
-				t.Errorf("message = %q, want a cut text", f.Message)
+			if strings.Contains(tc.name, "long value") && !strings.HasSuffix(f.Message, "… use \"skip\" or \"decide\".") {
+				t.Errorf("message = %q, want a cut problem and the whole fix", f.Message)
 			}
 			if after := saveSnapshot(saveConfigPath(root), saveLocalPath(root), userPath); !reflect.DeepEqual(after, before) {
 				t.Error("a file changed")
@@ -603,6 +797,48 @@ func TestDashboardSetupInstructions_WriteFails(t *testing.T) {
 		})
 	}
 
+	// Two files fail: each list of both files is in failed, in write order. The
+	// files on disk stay.
+	t.Run("two files fail", func(t *testing.T) {
+		const teamFile, projectFile = "[[instructions.pr]]\ntext = \"old team\"\n", "[[instructions.pr]]\ntext = \"old project\"\n"
+		root, userPath := saveRepo(t, teamFile, projectFile, "")
+		replaceInstructionsWrite(t, func(path, name string, v map[string]any) (bool, error) {
+			switch path {
+			case userPath:
+				return false, errors.New("disk full")
+			case saveConfigPath(root):
+				return false, fmt.Errorf("%w: the write of %s", config.ErrWouldDropComments, path)
+			}
+			return config.WriteFileSection(path, name, v)
+		})
+		out, err := DashboardSetupSave(root, setupInstrIn(
+			setupInstrSet(t, root, "project", "pr", setupInstrEntries("new project")),
+			setupInstrSet(t, root, "team", "pr", setupInstrEntries("new team")),
+			setupInstrSet(t, root, "user", "pr", setupInstrEntries("new user"))))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out.OK || len(out.Failed) != 2 || out.Failed[0].ID != "user/pr" || out.Failed[1].ID != "team/pr" {
+			t.Fatalf("out = %+v, want user/pr and team/pr in failed", out)
+		}
+		if got := out.Failed[0].Suggestion; got != saveCheckSuggestion("instructions", userPath) {
+			t.Errorf("suggestion of a plain error = %q", got)
+		}
+		// Only a comment refusal (config.ErrWouldDropComments) asks for a hand edit.
+		if got, want := out.Failed[1].Suggestion, "Edit instructions in "+saveConfigPath(root)+" by hand, then reload the Setup tab."; got != want {
+			t.Errorf("suggestion of a comment refusal = %q, want %q", got, want)
+		}
+		if got := setupInstrFile(t, saveConfigPath(root)); got != teamFile {
+			t.Errorf("the team file changed:\n%s", got)
+		}
+		if _, err := os.Stat(userPath); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the user file exists after a failed write (%v)", err)
+		}
+		if got := setupInstrRun(t, root, "pr"); !slices.Equal(got, []string{"old team", "new project"}) {
+			t.Errorf("run uses %q, want the old team text and the new project text", got)
+		}
+	})
+
 	t.Run("a failed form section does not stop the lists", func(t *testing.T) {
 		root, _ := saveRepo(t, "", "", "")
 		replaceSetupWrite(t, func(int, string, string, SetupWriteSectionsIn) (SetupWriteSectionsOut, error) {
@@ -662,7 +898,10 @@ func TestDashboardSetupInstructions_TargetFileParity(t *testing.T) {
 				t.Fatal(err)
 			}
 			if err := os.Symlink(target, path); err != nil {
-				t.Skipf("no symlinks here: %v", err)
+				if runtime.GOOS == "windows" { // a link needs a user right there
+					t.Skipf("no symlinks here: %v", err)
+				}
+				t.Fatal(err)
 			}
 		}, ""},
 		{"bad TOML", write("[jira\n"), "*mcpserver.DataError"},

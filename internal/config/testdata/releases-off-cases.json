@@ -158,5 +158,83 @@
     "version": {},
     "off": false,
     "valid": false
+  },
+  {
+    "name": "tag is a boolean, not a table",
+    "version": {
+      "tag": false,
+      "versionFile": {
+        "enabled": false
+      }
+    },
+    "off": false,
+    "valid": false
+  },
+  {
+    "name": "versionFile is a number, not a table",
+    "version": {
+      "tag": {
+        "enabled": false
+      },
+      "versionFile": 0
+    },
+    "off": false,
+    "valid": false
+  },
+  {
+    "name": "both false, changelog is a number, not a table",
+    "version": {
+      "tag": {
+        "enabled": false
+      },
+      "versionFile": {
+        "enabled": false
+      },
+      "changelog": 1
+    },
+    "off": true,
+    "valid": true
+  },
+  {
+    "name": "tag integer 0, versionFile false",
+    "version": {
+      "tag": {
+        "enabled": 0
+      },
+      "versionFile": {
+        "enabled": false
+      }
+    },
+    "off": false,
+    "valid": false
+  },
+  {
+    "name": "tag false, versionFile integer 0",
+    "version": {
+      "tag": {
+        "enabled": false
+      },
+      "versionFile": {
+        "enabled": 0
+      }
+    },
+    "off": false,
+    "valid": false
+  },
+  {
+    "name": "both false, changelog integer 1",
+    "version": {
+      "tag": {
+        "enabled": false
+      },
+      "versionFile": {
+        "enabled": false
+      },
+      "changelog": {
+        "enabled": 1
+      }
+    },
+    "off": true,
+    "valid": true
   }
 ]

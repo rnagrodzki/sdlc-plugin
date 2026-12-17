@@ -427,7 +427,7 @@
     "releaseIntentMode": {
       "type": "string",
       "enum": ["ask", "off"],
-      "description": "Release intent of the run, from [pr] releaseIntent as read by ship_prepare. \"off\" means step 6b is skipped and the pr step gets no release fields. A state file written before this key existed has no value; read it as \"ask\"."
+      "description": "Release intent of the run, as read by ship_prepare: the [pr] releaseIntent value, or with that key absent \"off\" when [version] turns releases off and \"ask\" when it does not. \"off\" means step 6b is skipped and the pr step gets no release fields. A state file written before this key existed has no value; read it as \"ask\"."
     },
     "binaryVersion": {
       "type": "object",

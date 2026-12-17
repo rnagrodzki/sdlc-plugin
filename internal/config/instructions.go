@@ -89,9 +89,18 @@ const (
 // (unreadable, over the size cap, bad TOML).
 const instructionsWholeFileField = "(whole file)"
 
+// The fields of one instruction entry in a config file.
+const (
+	InstructionFieldText                 = "text"
+	InstructionFieldNormalQuestions      = "normalQuestions"
+	InstructionFieldCriticalQuestions    = "criticalQuestions"
+	InstructionFieldOnQuestionNotAllowed = "onQuestionNotAllowed"
+)
+
 // instructionAllowedFields lists the fields of one instruction entry, in the
 // order the unknown-field fix names them.
-var instructionAllowedFields = []string{"text", "normalQuestions", "criticalQuestions", "onQuestionNotAllowed"}
+var instructionAllowedFields = []string{InstructionFieldText, InstructionFieldNormalQuestions,
+	InstructionFieldCriticalQuestions, InstructionFieldOnQuestionNotAllowed}
 
 // Instruction is one follow-up instruction after the merge.
 type Instruction struct {
@@ -243,8 +252,9 @@ func readInstructionsFile(f instructionsFile) (parsedInstructions, error) {
 //
 // section is the value that the TOML decoder returns for the "instructions"
 // key. label is the File value of every error, and source is the Source value
-// of every instruction. A nil section gives an empty map. A key that the section sets, an empty list included,
-// is in the map. An empty list is a non-nil, empty slice.
+// of every instruction. A nil section gives an empty map. A key that the
+// section sets, an empty list included, is in the map. An empty list is a
+// non-nil, empty slice.
 //
 // The first error wins. Keys are checked in sorted order, and the entries of
 // a key in file order. The n in a field such as "instructions.pr[n]" counts
@@ -388,17 +398,17 @@ func parseInstructionEntry(f instructionsFile, key, field string, entry map[stri
 		return nil, err
 	}
 
-	normal, err := parseInstructionBool(f, field, entry, "normalQuestions")
+	normal, err := parseInstructionBool(f, field, entry, InstructionFieldNormalQuestions)
 	if err != nil {
 		return nil, err
 	}
-	critical, err := parseInstructionBool(f, field, entry, "criticalQuestions")
+	critical, err := parseInstructionBool(f, field, entry, InstructionFieldCriticalQuestions)
 	if err != nil {
 		return nil, err
 	}
 
 	onNotAllowed := OnQuestionNotAllowedSkip
-	if raw, ok := entry["onQuestionNotAllowed"]; ok {
+	if raw, ok := entry[InstructionFieldOnQuestionNotAllowed]; ok {
 		s, isStr := raw.(string)
 		if !isStr || (s != OnQuestionNotAllowedSkip && s != OnQuestionNotAllowedDecide) {
 			return nil, dataErr(f, field+".onQuestionNotAllowed",
@@ -426,7 +436,7 @@ func parseInstructionEntry(f instructionsFile, key, field string, entry map[stri
 // character count uses the raw string, before the trim.
 func parseInstructionText(f instructionsFile, field string, entry map[string]any) ([]string, error) {
 	const fix = "set a non-blank string or a non-empty array of strings."
-	raw, ok := entry["text"]
+	raw, ok := entry[InstructionFieldText]
 	if !ok {
 		return nil, dataErr(f, field, "the text is missing.", fix)
 	}

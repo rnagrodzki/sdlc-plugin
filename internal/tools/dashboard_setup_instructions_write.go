@@ -23,19 +23,33 @@ import (
 	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
 )
 
-// setupInstructionsKey is the config section of the lists, and the section
+// setupInstructionsSection is the config section of the lists, and the section
 // name of their rows in the answer.
-const setupInstructionsKey = "instructions"
+const setupInstructionsSection = "instructions"
 
-// maxSetupInstructionChanges is one change for each of the 13 keys in each of
-// the 3 files. A test compares it with 3 * len(config.InstructionKeys).
-const maxSetupInstructionChanges = 39
+// maxSetupInstructionChanges is one change for each key in each file.
+var maxSetupInstructionChanges = len(setupInstructionFileOrder) * len(config.InstructionKeys)
+
+// setupInstructionCountNote tells how an error counts the changes.
+const setupInstructionCountNote = " (the first change is instructions[1])"
 
 // The ops of an instruction change.
 const (
 	setupInstructionOpSet    = "set"
 	setupInstructionOpRemove = "remove"
 )
+
+// setupInstructionOps holds each op.
+var setupInstructionOps = []string{setupInstructionOpSet, setupInstructionOpRemove}
+
+// setupInstructionRefusal is the message of a refused list. It is a text for
+// the page, not for a log.
+type setupInstructionRefusal string
+
+func (r setupInstructionRefusal) Error() string { return string(r) }
+
+// errSetupInstructionTooLarge marks a write whose result is over the size limit.
+var errSetupInstructionTooLarge = errors.New("the file would be too large after the write")
 
 // DashboardSetupInstructionChange is one changed list. It is a field of an
 // HTTP request of the dashboard, not an input of an MCP tool.
@@ -76,18 +90,20 @@ func checkSetupInstructionRequest(changes []DashboardSetupInstructionChange) err
 	for i, c := range changes {
 		place := fmt.Sprintf("instructions[%d]", i+1)
 		if !slices.Contains(setupInstructionFileOrder, c.File) {
-			return setupRequestError(place+".file is not a known file (the first change is instructions[1])", "Use team, project or user.")
+			return setupRequestError(place+".file is not a known file"+setupInstructionCountNote,
+				"Use one of: "+strings.Join(setupInstructionFileOrder, ", ")+".")
 		}
 		if !slices.Contains(config.InstructionKeys, c.Key) {
-			return setupRequestError(place+".key is not a known key (the first change is instructions[1])",
+			return setupRequestError(place+".key is not a known key"+setupInstructionCountNote,
 				"Use one of: "+strings.Join(config.InstructionKeys, ", ")+".")
 		}
-		if c.Op != setupInstructionOpSet && c.Op != setupInstructionOpRemove {
-			return setupRequestError(place+".op is not a known op (the first change is instructions[1])", "Use set or remove.")
+		if !slices.Contains(setupInstructionOps, c.Op) {
+			return setupRequestError(place+".op is not a known op"+setupInstructionCountNote,
+				"Use one of: "+strings.Join(setupInstructionOps, ", ")+".")
 		}
 		if first, ok := seen[c.id()]; ok {
 			return setupRequestError(
-				fmt.Sprintf("instructions[%d] and %s change the same list (the first change is instructions[1])", first, place),
+				fmt.Sprintf("instructions[%d] and %s change the same list%s", first, place, setupInstructionCountNote),
 				"Send one change for each file and key.")
 		}
 		seen[c.id()] = i + 1
@@ -133,8 +149,8 @@ func readSetupInstructionDisk(root, file string, docs setupDocCache) (d *setupIn
 		return nil, true, err
 	}
 	// A section that is not a table gives d.err, so section stays nil then.
-	d.section, _ = doc[setupInstructionsKey].(map[string]any)
-	d.lists, d.err = config.ParseInstructionLists(d.path, d.source, doc[setupInstructionsKey])
+	d.section, _ = doc[setupInstructionsSection].(map[string]any)
+	d.lists, d.err = config.ParseInstructionLists(d.path, d.source, doc[setupInstructionsSection])
 	return d, true, nil
 }
 
@@ -160,10 +176,10 @@ func checkSetupInstructions(root string, changes []DashboardSetupInstructionChan
 			}
 			disks[c.File] = disk
 		}
-		value, msg := checkSetupInstructionChange(c, disk)
-		if msg != "" {
+		value, err := checkSetupInstructionChange(c, disk)
+		if err != nil {
 			refused = append(refused, SetupFieldError{
-				Section: setupInstructionsKey, Field: c.id(), Path: setupInstructionsKey + "." + c.Key, Message: msg,
+				Section: setupInstructionsSection, Field: c.id(), Path: setupInstructionsSection + "." + c.Key, Message: setupInstructionErrorText(err),
 			})
 			continue
 		}
@@ -182,18 +198,19 @@ func checkSetupInstructions(root string, changes []DashboardSetupInstructionChan
 }
 
 // checkSetupInstructionChange checks one change against disk, which is nil
-// when there is no file path. It returns the value to store for a set, or the
-// message of a refused change. A set with the list that disk already holds
-// returns the stored value, so its form stays.
-func checkSetupInstructionChange(c DashboardSetupInstructionChange, disk *setupInstructionDisk) (value any, msg string) {
+// when there is no file path. It returns the value to store for a set, or nil
+// for a remove. An error is the reason of a refused change
+// (setupInstructionErrorText gives its text). A set with the list that disk
+// already holds returns the stored value, so its form stays.
+func checkSetupInstructionChange(c DashboardSetupInstructionChange, disk *setupInstructionDisk) (any, error) {
 	if disk == nil {
-		return nil, setupInstructionNoUserPath
+		return nil, setupInstructionRefusal(setupInstructionNoUserPath)
 	}
 	if c.Op == setupInstructionOpSet && len(c.Entries) == 0 && c.File != setupInstructionFileProject {
-		return nil, "Use remove."
+		return nil, setupInstructionRefusal("Only the project file can hold an empty list. To delete this list, use remove.")
 	}
 	if disk.err != nil {
-		return nil, setupInstructionErrorText(disk.err)
+		return nil, disk.err
 	}
 	diskHash := ""
 	stored, present := disk.lists[c.Key]
@@ -201,32 +218,32 @@ func checkSetupInstructionChange(c DashboardSetupInstructionChange, disk *setupI
 		diskHash = setupInstructionHash(setupInstructionEntries(stored))
 	}
 	if c.Hash != diskHash {
-		return nil, "The list changed on disk. Reload the page."
+		return nil, setupInstructionRefusal("The list changed on disk. Reload the page.")
 	}
 	if c.Op == setupInstructionOpRemove {
 		if !present {
-			return nil, "The file does not hold this list, so there is nothing to remove. Reload the page."
+			return nil, setupInstructionRefusal("The file does not hold this list, so there is nothing to remove. Reload the page.")
 		}
-		return nil, ""
+		return nil, nil
 	}
 	sent := make([]any, len(c.Entries))
 	for i, e := range c.Entries {
 		sent[i] = map[string]any{
-			"text":                 e.Text,
-			"normalQuestions":      e.NormalQuestions,
-			"criticalQuestions":    e.CriticalQuestions,
-			"onQuestionNotAllowed": e.OnQuestionNotAllowed,
+			config.InstructionFieldText:                 e.Text,
+			config.InstructionFieldNormalQuestions:      e.NormalQuestions,
+			config.InstructionFieldCriticalQuestions:    e.CriticalQuestions,
+			config.InstructionFieldOnQuestionNotAllowed: e.OnQuestionNotAllowed,
 		}
 	}
 	lists, err := config.ParseInstructionLists(disk.path, disk.source, map[string]any{c.Key: sent})
 	if err != nil {
-		return nil, setupInstructionErrorText(err)
+		return nil, err
 	}
 	entries := setupInstructionEntries(lists[c.Key])
 	if present && setupInstructionHash(entries) == diskHash {
-		return disk.section[c.Key], ""
+		return disk.section[c.Key], nil
 	}
-	return setupInstructionValue(entries), ""
+	return setupInstructionValue(entries), nil
 }
 
 // setupInstructionValue returns the stored value of entries. A setting with
@@ -234,15 +251,15 @@ func checkSetupInstructionChange(c DashboardSetupInstructionChange, disk *setupI
 func setupInstructionValue(entries []DashboardSetupInstruction) []any {
 	out := make([]any, len(entries))
 	for i, e := range entries {
-		table := map[string]any{"text": e.Text}
+		table := map[string]any{config.InstructionFieldText: e.Text}
 		if e.NormalQuestions {
-			table["normalQuestions"] = true
+			table[config.InstructionFieldNormalQuestions] = true
 		}
 		if e.CriticalQuestions {
-			table["criticalQuestions"] = true
+			table[config.InstructionFieldCriticalQuestions] = true
 		}
 		if e.OnQuestionNotAllowed != config.OnQuestionNotAllowedSkip {
-			table["onQuestionNotAllowed"] = e.OnQuestionNotAllowed
+			table[config.InstructionFieldOnQuestionNotAllowed] = e.OnQuestionNotAllowed
 		}
 		out[i] = table
 	}
@@ -262,23 +279,27 @@ func writeSetupInstructions(root string, writes map[string]*setupInstructionWrit
 		rewrote := false
 		err := checkSetupInstructionWrite(root, w)
 		if err == nil {
-			rewrote, err = writeInstructionsFunc(w.path, setupInstructionsKey, w.section)
+			rewrote, err = writeInstructionsFunc(w.path, setupInstructionsSection, w.section)
 		}
 		if err != nil {
 			res := SetupWriteSectionsOut{
-				sectionErrs:    map[string]string{setupInstructionsKey: setupInstructionErrorText(err)},
-				sectionRefused: map[string]bool{setupInstructionsKey: errors.Is(err, config.ErrWouldDropComments)},
+				sectionErrs:    map[string]string{setupInstructionsSection: setupInstructionErrorText(err)},
+				sectionRefused: map[string]bool{setupInstructionsSection: errors.Is(err, config.ErrWouldDropComments)},
 			}
 			for _, id := range w.ids {
-				out.Failed = append(out.Failed, setupWriteFailure(setupInstructionsKey, id, setupInstructionsKey, w.path, res))
+				f := setupWriteFailure(setupInstructionsSection, id, setupInstructionsSection, w.path, res)
+				if errors.Is(err, errSetupInstructionTooLarge) {
+					f.Suggestion = "Shorten the instruction lists or remove one, then save again."
+				}
+				out.Failed = append(out.Failed, f)
 			}
 			continue
 		}
 		for _, id := range w.ids {
-			out.Written = append(out.Written, DashboardSetupWrite{Section: setupInstructionsKey, ID: id, File: w.path})
+			out.Written = append(out.Written, DashboardSetupWrite{Section: setupInstructionsSection, ID: id, File: w.path})
 		}
 		if rewrote {
-			out.Warnings = append(out.Warnings, rewroteWarning(setupInstructionsKey, w.path))
+			out.Warnings = append(out.Warnings, rewroteWarning(setupInstructionsSection, w.path))
 		}
 	}
 	out.OK = len(out.Failed) == 0
@@ -289,8 +310,9 @@ func writeSetupInstructions(root string, writes map[string]*setupInstructionWrit
 // make a file that is too large for the next read. config.WriteFileSection
 // keeps comment lines between tables, but it deletes, with no error, a comment
 // inside a replaced inline array and a trailing comment of a line that it
-// replaces. An error of the write itself is not an error here: the real write
-// returns it with the real path.
+// replaces. A check that cannot run refuses the write. Only a write that
+// WriteFileSection itself refuses to save a comment is not an error here: the
+// real write refuses it too, with the real path.
 func checkSetupInstructionWrite(root string, w *setupInstructionWrite) error {
 	// The form save can have changed the file, so docs can be old here.
 	before, err := readFileFunc(w.path)
@@ -302,7 +324,9 @@ func checkSetupInstructionWrite(root string, w *setupInstructionWrite) error {
 	if err != nil {
 		return fmt.Errorf("make a folder to check the write: %w", err)
 	}
-	defer os.RemoveAll(dir)
+	// A copy that stays does not change the result of the save. scratchMkdirTemp
+	// removes old copies.
+	defer func() { _ = os.RemoveAll(dir) }()
 	// The base name selects the template tips that the write restores.
 	preview := filepath.Join(dir, filepath.Base(w.path))
 	if exists {
@@ -310,22 +334,24 @@ func checkSetupInstructionWrite(root string, w *setupInstructionWrite) error {
 			return fmt.Errorf("copy %s to check the write: %w", w.path, err)
 		}
 	}
-	if _, err := config.WriteFileSection(preview, setupInstructionsKey, setupCopyTable(w.section)); err != nil {
+	if _, err := config.WriteFileSection(preview, setupInstructionsSection, setupCopyTable(w.section)); errors.Is(err, config.ErrWouldDropComments) {
 		return nil
+	} else if err != nil {
+		return fmt.Errorf("check the write of [%s] in %s on a copy: %w", setupInstructionsSection, w.path, err)
 	}
 	after, err := readFileFunc(preview)
 	if err != nil {
 		return fmt.Errorf("read the check copy of %s: %w", w.path, err)
 	}
 	if len(after) > maxCheckedFileBytes {
-		return fmt.Errorf("%s would have %d bytes after the write. The limit is %d. Shorten the lists", w.path, len(after), maxCheckedFileBytes)
+		return fmt.Errorf("%w: %s would have %d bytes. The limit is %d", errSetupInstructionTooLarge, w.path, len(after), maxCheckedFileBytes)
 	}
 	lost, err := setupLostComment(before, after)
 	if err != nil {
 		return fmt.Errorf("compare the comments of %s: %w", w.path, err)
 	}
 	if lost != "" {
-		return fmt.Errorf("%w: the write of [%s] in %s would delete this comment: %s", config.ErrWouldDropComments, setupInstructionsKey, w.path, lost)
+		return fmt.Errorf("%w: the write of [%s] in %s would delete this comment: %s", config.ErrWouldDropComments, setupInstructionsSection, w.path, lost)
 	}
 	return nil
 }

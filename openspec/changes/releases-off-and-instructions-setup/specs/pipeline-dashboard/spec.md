@@ -67,7 +67,7 @@ The `pr-release` card SHALL show a note with a link to the `version` card when t
 `GET /api/setup-state` SHALL return `instructions` with the 13 keys of the `[instructions]` section, the lists of each file, and one error text for each file that has an error.
 
 - The `hash` changes when a text, a setting or the order changes.
-- An error text has at most 500 characters, and each secret-shaped part of it is masked.
+- An error text has at most 500 characters, and each secret-shaped part of it is masked. When the text is cut, the fix at its end stays.
 
 #### Scenario: Content of the answer
 - **WHEN** the page reads the state of a repo with a config
@@ -111,7 +111,7 @@ A save SHALL accept at most 39 instruction changes `{file, key, op, hash, entrie
 | `set` with no `entries`, or `remove` with `entries` | `400 BAD_REQUEST` |
 | `hash` differs from the list on disk | `400 SETUP_INVALID` with `The list changed on disk. Reload the page.` |
 | a blank text, a text over 4000 characters, more than 50 entries | `400 SETUP_INVALID` with the text of the check |
-| `set` with `[]` for `team` or `user` | `400 SETUP_INVALID` with `Use remove.` |
+| `set` with `[]` for `team` or `user` | `400 SETUP_INVALID` with `Only the project file can hold an empty list. To delete this list, use remove.` |
 | `set` with `[]` for `project` | writes an empty list |
 
 #### Scenario: Change one list
@@ -314,7 +314,7 @@ The server SHALL serve `POST /api/setup-save` `{repo, changes, targets, guardrai
 
 #### Scenario: Guardrail request rules
 - **WHEN** a save has an empty `changes` list, an empty `guardrails` field and no `instructions`
-- **THEN** the answer is `400 BAD_REQUEST` with the message `changes and guardrails are empty`
+- **THEN** the answer is `400 BAD_REQUEST` with the message `changes, guardrails and instructions are empty`
 
 #### Scenario: Array form refused
 - **WHEN** `config.toml` holds `[[plan.guardrails]]` and a save changes `plan-guardrails`

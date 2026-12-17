@@ -706,7 +706,7 @@ function main() {
     fail('No version config found (.sdlc-v2/config.toml). Cannot promote release without versionFile/tagPrefix.');
   }
   if (releasesOff(config)) {
-    fail('Releases are off in .sdlc-v2/config.toml. Set version.tag.enabled or version.versionFile.enabled to true to promote a release.');
+    fail('Releases are off in .sdlc-v2/config.toml. Set version.tag.enabled to true to promote a release: a promotion needs the RC tags that release-on-main.cjs creates.');
   }
 
   const tagPrefix = config.tag?.prefix || '';
@@ -767,7 +767,7 @@ function main() {
   // Gate matches release-on-main.cjs: skip in tag-only mode (no version file
   // to bump).
   const filesToAdd = [];
-  if (config.versionFile?.enabled) {
+  if (config.versionFile?.enabled === true) {
     writeVersionToFile(config, repoRoot, targetBase);
     filesToAdd.push(config.versionFile.path);
     console.log(`Version file updated: ${config.versionFile.path} -> ${targetBase}`);
@@ -776,7 +776,7 @@ function main() {
   // Step 9: Strip per-RC CHANGELOG entries for this target, then prepend the
   // single collapsed final entry with the aggregated notes.
   // Gate matches release-on-main.cjs: only when config.changelog.enabled is true.
-  if (config.changelog?.enabled) {
+  if (config.changelog?.enabled === true) {
     const changelogFile = config.changelog.file || 'CHANGELOG.md';
     stripRCEntries(repoRoot, changelogFile, tagPrefix, series.baseVersion);
     if (prependChangelogIfMissing(repoRoot, changelogFile, targetBase, notes)) {

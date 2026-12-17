@@ -14,15 +14,22 @@ const setupInstructionsEllipsis = "…"
 
 func TestSetupInstructionKeys_EveryKeyHasText(t *testing.T) {
 	keys := setupInstructionKeys()
-	if len(keys) != 13 || len(keys) != len(config.InstructionKeys) {
-		t.Fatalf("keys = %d, want 13 = len(config.InstructionKeys)", len(keys))
+	if len(keys) != len(config.InstructionKeys) {
+		t.Fatalf("keys = %d, want %d", len(keys), len(config.InstructionKeys))
 	}
 	for i, k := range keys {
 		if k.Key != config.InstructionKeys[i] {
 			t.Errorf("key %d = %q, want %q", i, k.Key, config.InstructionKeys[i])
 		}
-		if k.Label == "" || k.When == "" {
-			t.Errorf("key %q has no row text: %+v", k.Key, k)
+		wantLabel, whenStart := "/"+k.Key, "After /"+k.Key+", or after "
+		switch {
+		case k.Key == config.InstructionKeyShip:
+			whenStart = "At the end of a /ship run"
+		case k.Group == setupInstructionGroupShipStep:
+			wantLabel, whenStart = k.Key, "In a /ship run, after the "
+		}
+		if k.Label != wantLabel || !strings.HasPrefix(k.When, whenStart) || !strings.HasSuffix(k.When, ".") {
+			t.Errorf("key %q has label %q and when %q, want %q and a text that starts with %q", k.Key, k.Label, k.When, wantLabel, whenStart)
 		}
 		if k.Group != setupInstructionGroupSkill && k.Group != setupInstructionGroupShipStep {
 			t.Errorf("key %q has group %q", k.Key, k.Group)
@@ -77,8 +84,8 @@ text = "Last."
 
 	out := dashSetupState(t, root)
 	in := out.Instructions
-	if len(in.Keys) != 13 {
-		t.Fatalf("keys = %d", len(in.Keys))
+	if len(in.Keys) != len(config.InstructionKeys) {
+		t.Fatalf("keys = %d, want %d", len(in.Keys), len(config.InstructionKeys))
 	}
 	team := in.Files["team"]["pr"]
 	want := []DashboardSetupInstruction{
@@ -138,6 +145,57 @@ func TestSetupInstructionState_BadEntryOfOneFile(t *testing.T) {
 	}
 }
 
+// A bad section in the project file gives an error for that file only. Two bad
+// files give two errors and two notes.
+func TestSetupInstructionState_BadProjectFile(t *testing.T) {
+	root, userPath := dashSetupRoot(t)
+	dashSetupConfig(t, root, "[[instructions.pr]]\ntext = \"Team.\"\n")
+	dashSetupWrite(t, filepath.Join(root, ".sdlc-v2", "local.toml"), "[[instructions.nope]]\ntext = \"a\"\n")
+	dashSetupWrite(t, userPath, "[[instructions.commit]]\ntext = \"User.\"\n")
+
+	out := dashSetupState(t, root)
+	in := out.Instructions
+	project := in.Errors["project"]
+	if want := "instructions.nope: \"nope\" is not a ship step name and not \"ship\". use one of: " + strings.Join(config.InstructionKeys, ", ") + "."; project != want {
+		t.Errorf("errors[project] = %q, want %q", project, want)
+	}
+	if len(in.Errors) != 1 || in.Files["project"] == nil || len(in.Files["project"]) != 0 {
+		t.Errorf("errors = %v, project lists = %v; want one error and {}", in.Errors, in.Files["project"])
+	}
+	if len(in.Files["team"]["pr"].Entries) != 1 || len(in.Files["user"]["commit"].Entries) != 1 {
+		t.Errorf("a list of another file is gone: %v", in.Files)
+	}
+
+	dashSetupWrite(t, userPath, "[[instructions.commit]]\ntext = \"\"\n")
+	out = dashSetupState(t, root)
+	user := out.Instructions.Errors["user"]
+	if len(out.Instructions.Errors) != 2 || out.Instructions.Errors["project"] != project || !strings.HasPrefix(user, "instructions.commit[1].text: ") {
+		t.Errorf("errors = %v, want the project and the user error", out.Instructions.Errors)
+	}
+	if !strings.Contains(out.ConfigError, project) || !strings.Contains(out.ConfigError, user) {
+		t.Errorf("configError = %q, want both notes", out.ConfigError)
+	}
+}
+
+// The state masks a secret of a bad entry, also in configError.
+func TestSetupInstructionState_ErrorIsMasked(t *testing.T) {
+	const secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
+	root, _ := dashSetupRoot(t)
+	dashSetupConfig(t, root, "[jira]\ndefaultProject = \"A\"\n")
+	dashSetupWrite(t, filepath.Join(root, ".sdlc-v2", "local.toml"), "[[instructions.pr]]\ntext = \"a\"\nonQuestionNotAllowed = \""+secret+"\"\n")
+	out := dashSetupState(t, root)
+	b, err := json.Marshal(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), secret) {
+		t.Errorf("the state holds the secret: %s", b)
+	}
+	if !strings.HasSuffix(out.Instructions.Errors["project"], "use \"skip\" or \"decide\".") {
+		t.Errorf("errors[project] = %q, want the fix at the end", out.Instructions.Errors["project"])
+	}
+}
+
 func TestSetupInstructionState_SectionNotATable(t *testing.T) {
 	root, _ := dashSetupRoot(t)
 	dashSetupConfig(t, root, "instructions = 1\n")
@@ -154,12 +212,13 @@ func TestSetupInstructionState_SectionNotATable(t *testing.T) {
 func TestSetupInstructionState_NoUserPath(t *testing.T) {
 	root, _ := dashSetupRoot(t)
 	t.Setenv(config.UserConfigPathEnv, "")
-	t.Setenv("HOME", "")
-	t.Setenv("XDG_CONFIG_HOME", "")
+	for _, env := range []string{"HOME", "USERPROFILE", "home"} {
+		t.Setenv(env, "")
+	}
 	dashSetupConfig(t, root, "[ship]\nbump = \"minor\"\n")
 	out := dashSetupState(t, root)
 	if out.Files.User != "" {
-		t.Skipf("this machine has a user config path: %q", out.Files.User)
+		t.Fatalf("files.user = %q, want no user config path", out.Files.User)
 	}
 	in := out.Instructions
 	if in.Errors["user"] != "No user config path on this machine." {
@@ -180,8 +239,8 @@ func TestSetupInstructionState_NoConfigAndLegacy(t *testing.T) {
 		t.Helper()
 		out := dashSetupState(t, root)
 		in := out.Instructions
-		if len(in.Keys) != 13 {
-			t.Errorf("%s: keys = %d", name, len(in.Keys))
+		if len(in.Keys) != len(config.InstructionKeys) {
+			t.Errorf("%s: keys = %d, want %d", name, len(in.Keys), len(config.InstructionKeys))
 		}
 		for _, f := range []string{"team", "project", "user"} {
 			if in.Files[f] == nil || len(in.Files[f]) != 0 {
@@ -286,6 +345,26 @@ func TestSetupInstructionErrorText(t *testing.T) {
 		}
 		if want := strings.Repeat("a", setupInstructionErrorMax-2) + "é" + setupInstructionsEllipsis; got != want {
 			t.Errorf("got %q", got[len(got)-10:])
+		}
+	})
+	t.Run("fix stays when the problem is too long", func(t *testing.T) {
+		err := &config.InstructionsError{Field: "f", Problem: strings.Repeat("é", setupInstructionErrorMax), Fix: "shorten it."}
+		want := "f: " + strings.Repeat("é", setupInstructionErrorMax-utf8.RuneCountInString("f: … shorten it.")) + "… shorten it."
+		if got := setupInstructionErrorText(err); got != want || utf8.RuneCountInString(got) != setupInstructionErrorMax {
+			t.Errorf("got %d characters that end with %q", utf8.RuneCountInString(got), got[len(got)-30:])
+		}
+	})
+	t.Run("fix over the max is cut", func(t *testing.T) {
+		err := &config.InstructionsError{Field: "f", Problem: "bad.", Fix: strings.Repeat("a", setupInstructionErrorMax)}
+		got := setupInstructionErrorText(err)
+		if utf8.RuneCountInString(got) != setupInstructionErrorMax || !strings.HasPrefix(got, "f: bad. a") || !strings.HasSuffix(got, "a…") {
+			t.Errorf("got %d characters: %q", utf8.RuneCountInString(got), got[:20])
+		}
+	})
+	t.Run("invalid UTF-8 at the cut gives valid text", func(t *testing.T) {
+		got := setupInstructionErrorText(errString(strings.Repeat("a\xff", setupInstructionErrorMax)))
+		if !utf8.ValidString(got) || utf8.RuneCountInString(got) != setupInstructionErrorMax {
+			t.Errorf("got %d characters, valid = %v", utf8.RuneCountInString(got), utf8.ValidString(got))
 		}
 	})
 	t.Run("mask comes before the cut", func(t *testing.T) {

@@ -791,12 +791,16 @@ Three limits apply to the tab:
   the pipeline notice. A value that you typed and the focus stay.
 - **Form sections.** The form has 11 cards, one for each form section, with
   49 fields in all. The `pr-release` card sets `[pr] releaseIntent`: "ask" or
-  "off". Each card shows the file that holds its values and whether
+  "off". While releases are off in the form and the field is not set or is
+  "ask", this card shows a note with a link to the `version` card. Each card shows the file that holds its values and whether
   that file is in git. The page builds the form from the field list of
   `GET /api/setup-fields`. A new option in the field list gets a field with no
   change of the page.
-- **Release status.** The `version` card shows if the repo makes releases. Its
-  button turns releases off or on. The change is saved with the form.
+- **Release status.** The `version` card shows if the repo makes releases. The
+  status comes from the values in the form. The button **Turn releases off**
+  sets `tag.enabled`, `versionFile.enabled` and `changelog.enabled` to `false`
+  in the form. The button **Turn releases on** sets only `tag.enabled` to
+  `true`. The button writes no file: the change is saved with the form.
 - **Fields.** A field shows its label, its description, its default, and the
   file that holds its current value. A field with a list of options shows one
   row for each option with its effect on the plugin. A choice field can also
@@ -920,7 +924,8 @@ skills, one for ship steps.
    the new value, grouped by file.
 3. Select **Save**. The page sends `POST /api/setup-save` with the changed
    fields only. The save writes the user file first and the project file
-   second.
+   second. It writes the instruction lists last. See
+   [Instruction changes](#instruction-changes).
 
 The body of the save is:
 
@@ -933,18 +938,23 @@ The body of the save is:
 | `changes[].value` | any | A JSON value. `reset` takes none. | `"minor"` |
 | `targets` | object | Local form section id to `project` or `user` | `{"ship":"project"}` |
 | `guardrails` | object | Optional. Guardrail section id (`plan-guardrails` or `execution-guardrails`) to a list of guardrail changes. See [Guardrail changes](#guardrail-changes). | `{"plan-guardrails":[{"id":"dry","op":"remove"}]}` |
+| `instructions` | list | Optional. Changes of instruction lists, at most 39. See [Instruction changes](#instruction-changes). | `[{"file":"team","key":"pr","op":"remove","hash":"0123456789abcdef"}]` |
 
 The server builds each complete section from its target file, keeps every key
 that the request does not name, and writes through the setup write code.
 
-A save has two lists of changes. The table gives the result for each pair:
+A save has three lists of changes. At least one of them must have entries. The
+table gives the result of each combination:
 
-| `changes` | `guardrails` | Result |
-|---|---|---|
-| Empty or absent | Empty or absent | Refused: `changes and guardrails are empty` |
-| Has entries | Empty or absent | Form fields only |
-| Empty or absent | Has entries | Guardrails only |
-| Has entries | Has entries | Both, in one write of `config.toml`. A rule error in either list refuses the whole save |
+| `changes` | `guardrails` | `instructions` | Result |
+|---|---|---|---|
+| Empty or absent | Empty or absent | Empty or absent | Refused: `changes, guardrails and instructions are empty` |
+| Has entries | Empty or absent | Any | Form fields, then the instruction lists |
+| Empty or absent | Has entries | Any | Guardrails, then the instruction lists |
+| Has entries | Has entries | Any | Form fields and guardrails in one write of `config.toml`, then the instruction lists |
+| Empty or absent | Empty or absent | Has entries | Instruction lists only |
+
+A rule error in one list refuses the whole save.
 
 #### Guardrail changes
 
@@ -977,7 +987,7 @@ rule answers `400 BAD_REQUEST`, and no file changes:
 
 | Rule | Message | Suggestion |
 |---|---|---|
-| `changes` and `guardrails` are both empty | `changes and guardrails are empty` | Change a field or a guardrail, then save. |
+| `changes`, `guardrails` and `instructions` are all empty | `changes, guardrails and instructions are empty` | Change a field, a guardrail or an instruction list, then save. |
 | A section key is not known | `guardrails has unknown section "<key>"` | Use plan-guardrails or execution-guardrails. |
 | A list is empty | `guardrails.<key> is empty` | Omit a section with no change. |
 | A list has more than 100 changes | `guardrails.<key> has <n> changes, over the limit of 100` | Save at most 100 guardrail changes of one list at one time. |
@@ -1027,6 +1037,65 @@ not check the rules of step 3. The rule findings show after a reload and a new
 save. When no change is stale, the answer holds all rule findings of both
 lists, sorted by path.
 
+#### Instruction changes
+
+Each entry of `instructions` changes one whole list in one file:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `file` | string | `team`, `project` or `user`. See the files in [Custom instructions](#custom-instructions) |
+| `key` | string | One of the 13 [instruction keys](./instructions.md) |
+| `op` | string | `set` replaces the list. `remove` deletes the key from the file |
+| `hash` | string | The `hash` of the list from `GET /api/setup-state`. `""` when the file did not hold the list |
+| `entries` | list | The new list. Necessary for `set`, and not allowed for `remove` |
+
+Each object of `entries` is one instruction:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `text` | string | The text of the instruction |
+| `normalQuestions` | boolean | If the agent can ask normal questions |
+| `criticalQuestions` | boolean | If the agent can ask critical questions |
+| `onQuestionNotAllowed` | string | `skip` or `decide` |
+
+The file does not store a setting that has its default value. Only the
+`project` file can hold an empty list.
+
+The server checks these rules before any write. Each rule answers
+`400 BAD_REQUEST`, and no file changes. `<i>` counts the changes from 1. For
+the rules of `file`, `key`, `op` and two equal changes, the message also ends
+with ` (the first change is instructions[1])`:
+
+| Rule | Message | Suggestion |
+|---|---|---|
+| The save has more than 39 instruction changes (13 keys in 3 files) | `instructions has <n> entries, over the limit of 39` | Save at most 39 instruction lists at one time. |
+| The `file` is not known | `instructions[<i>].file is not a known file` | Use one of: user, team, project. |
+| The `key` is not known | `instructions[<i>].key is not a known key` | Use one of: the 13 keys, as a list. |
+| The `op` is not known | `instructions[<i>].op is not a known op` | Use one of: set, remove. |
+| Two changes name the same file and key | `instructions[<i>] and instructions[<j>] change the same list` | Send one change for each file and key. |
+| A `set` has no `entries` | `instructions[<i>] has op set with no entries` | Send entries, or use remove. |
+| A `remove` has `entries` | `instructions[<i>] has op remove with entries` | Send no entries with remove. |
+
+Then the server checks each change against its file. A refused list gives
+`SETUP_INVALID`, with one entry in `fields` for each refused list, for example
+with the `field` `team/pr`:
+
+| Cause | Message |
+|---|---|
+| The list on disk is not the list that `hash` names | `The list changed on disk. Reload the page.` |
+| A `remove` of a list that the file does not hold | `The file does not hold this list, so there is nothing to remove. Reload the page.` |
+| An empty `set` for the `team` or the `user` file | `Only the project file can hold an empty list. To delete this list, use remove.` |
+| There is no path of the user file | `No user config path on this machine.` |
+| A list breaks a rule of [`[instructions]`](./instructions.md), in the request or in the file | The config error, with its fix |
+
+The write runs after the write of the form fields and the guardrails. The order
+of the files is user, team, project. When one file fails, its lists are in
+`failed[]` and the next file is still written. A write that would delete a
+comment line of the file, or that would make the file larger than 1 MiB, is
+refused.
+
+#### Value check
+
 The value check runs before any write. It checks new values only. A value that
 the target file already holds passes, so a repo with a hand-written value can
 still save. `/sdlc:setup` uses the same check. The check refuses a value that
@@ -1047,9 +1116,11 @@ The server refuses a save in these cases, with `400 BAD_REQUEST` and no file
 change:
 
 - The body has no `repo`, or a `repo` over 4096 bytes.
-- The save holds more than 64 entries in `changes`, or no change in `changes`
-  and none in `guardrails`.
+- The save holds more than 64 entries in `changes`, or no entry in `changes`,
+  `guardrails` and `instructions`.
 - A `guardrails` entry breaks a rule of [Guardrail changes](#guardrail-changes).
+- An `instructions` entry breaks a request rule of
+  [Instruction changes](#instruction-changes).
 - A change names a delegated section, or a section that is not a form section.
   For an unknown section, the message lists the allowed sections. For a
   guardrail section, the suggestion names the `guardrails` field of the
@@ -1077,7 +1148,8 @@ The server also refuses a save in these cases:
   that the page showed (`400 SETUP_INVALID`). Reload the Setup tab. See
   [Guardrail changes](#guardrail-changes).
 - An instruction list changed on disk after the page read it
-  (`400 SETUP_INVALID`). Reload the Setup tab.
+  (`400 SETUP_INVALID`). Reload the Setup tab. See
+  [Instruction changes](#instruction-changes).
 - The repo has the state `no-config` or `legacy-config`
   (`409 SETUP_NOT_READY`).
 - A stored section in the target file is not a table. The error names the key
@@ -1098,7 +1170,11 @@ after a reset of the last key. Every reader accepts an empty table.
 
 A save that writes the `version` section also runs `scaffold_ci` in its
 default mode. This mode creates each missing CI script file. It does not change
-an existing CI script file, and it leaves an old `.js` script as it is. To set
+an existing CI script file, and it leaves an old `.js` script as it is. When
+the saved `version` section turns releases off, `scaffold_ci` creates no file,
+and `warnings[]` holds the line `Releases are off in .sdlc-v2/config.toml: no
+new CI file was created.` See
+[Repos with no release pipeline](./versioning.md#repos-with-no-release-pipeline). To set
 the old value again does not delete a created file. Delete each file of
 `ciFiles` by hand.
 
@@ -1107,10 +1183,10 @@ The answer of a save is:
 | Field | Type | Meaning |
 |---|---|---|
 | `ok` | boolean | `true` when the save wrote each section |
-| `written[]` | list | Each written section: `section` (the form section id) and `file` (the absolute path). A guardrail entry has `section` (the guardrail section id) and `id` (the guardrail id), with `file` as the path of `config.toml`. One entry is for one guardrail, also for a `remove`. A form section has no `id` |
-| `failed[]` | list | Each section that the save did not write: `section`, `file`, `message` and `suggestion`. A guardrail entry also has `id`. See the table below for `suggestion` |
+| `written[]` | list | Each written section: `section` (the form section id) and `file` (the absolute path). A guardrail entry has `section` (the guardrail section id) and `id` (the guardrail id), with `file` as the path of `config.toml`. One entry is for one guardrail, also for a `remove`. An instruction entry has `section` `instructions`, and its `id` is `<file>/<key>`, for example `team/pr`. A form section has no `id` |
+| `failed[]` | list | Each section that the save did not write: `section`, `file`, `message` and `suggestion`. A guardrail entry and an instruction entry also have `id`. See the table below for `suggestion` |
 | `warnings[]` | list | The warnings of the write and of `scaffold_ci`, for example an outdated CI script file |
-| `ciFiles[]` | list | The CI script files that the save created, as paths in the repo |
+| `ciFiles[]` | list | The CI script files that the save created, as paths in the repo. Empty when releases are off |
 | `next` | string | The step to edit a failed section by hand. The write did not change that section, because the write would delete comment lines of the file. `""` when there is none |
 
 An empty list is `[]`.
@@ -1122,8 +1198,10 @@ The `suggestion` of a `failed[]` entry:
 | The write call failed as a whole, after the user file write | The suggestion of the error. Absent when the error has none |
 | The write did not write the key, because the write would delete a comment line | `Edit <key> in <file> by hand, then reload the Setup tab.` |
 | The write did not write the key for another cause | `Check <key> in <file>, then reload the Setup tab and save again.` |
+| The file would be larger than 1 MiB with the new instruction lists | `Shorten the instruction lists or remove one, then save again.` |
 
-`<key>` is the config path of the section, or `<path>.<id>` for a guardrail.
+`<key>` is the config path of the section, or `<path>.<id>` for a guardrail. For
+an instruction list, it is `instructions`.
 
 What the user sees when a save fails:
 
@@ -1133,6 +1211,7 @@ What the user sees when a save fails:
 | Write of one section | Other sections of the same save | A save bar note that lists each failed section with its file |
 | Write of one guardrail | Other sections and guardrails of the same save | A save bar note that lists each failed guardrail with its section, its `id` and `config.toml`. The cause is in `message`. For a guardrail table with a comment line, edit the table by hand as `suggestion` and `next` say, then reload the Setup tab |
 | User file write of one section | No file for that section. The project file keeps its key | A save bar note that lists the section with the user file |
+| Write of the instruction lists of one file | The form fields, the guardrails and the lists of the other files | A save bar note that lists each failed list |
 | Project file write after the user file write | The user file | A save bar note that lists the section. The old project value still applies |
 
 A save that succeeds shows the note `Saved 2 changes.` (with the count of the
@@ -1216,7 +1295,7 @@ add these codes:
 
 | Code | HTTP status | Cause | What to do |
 |---|---|---|---|
-| `SETUP_INVALID` | 400 | The value check refused one or more fields, or the guardrail check refused one or more guardrails. A guardrail is refused when its change is stale, or when the merged list breaks a guardrail rule. The answer has a `fields` list. For a guardrail, `section` is the guardrail section id and `field` is the guardrail id. No file changed. | Correct each field or guardrail that the page marks, then save again. For a stale guardrail, reload the Setup tab first. |
+| `SETUP_INVALID` | 400 | The value check refused one or more fields, or the guardrail check refused one or more guardrails. A guardrail is refused when its change is stale, or when the merged list breaks a guardrail rule. An instruction list is refused when it changed on disk after the page read it, or when it breaks a rule of [Instruction changes](#instruction-changes). The answer has a `fields` list. For a guardrail, `section` is the guardrail section id and `field` is the guardrail id. For an instruction list, `section` is `instructions` and `field` is `<file>/<key>`. No file changed. | Correct each field, guardrail or list that the page marks, then save again. For a stale guardrail or a stale list, reload the Setup tab first. |
 | `SETUP_NOT_READY` | 409 | The state of the repo does not allow the call: a save for a repo with the state `no-config` or `legacy-config`, or a create for a repo that has a config. The message names the state. | Reload the page. Use Create config, or `/sdlc:setup --migrate`. |
 | `SETUP_READ_FAILED` | 500 | The server could not read the config files of the repo. | Read the suggestion in the message. It names the file to check. |
 | `SETUP_SAVE_FAILED` | 500 | The save failed with an error. | Read the suggestion in the message. Load the form again to see what was written. |
@@ -1292,7 +1371,7 @@ port = 7385         # 1024-65535, loopback only
 | `<repo>/.sdlc-v2/history/runs.jsonl` | ship_state `history_record` and `fail`; plan_mark `done`; server | run history. The server rewrites it without the checked rows (see [Delete History rows](#delete-history-rows)) |
 | `<repo>/.sdlc-v2/evidence/attention/*.json` | hooks `block-askuserquestion-auto`, `record-permission-wait`; server | one record for each open wait. The server deletes one record (see [Dismiss a wait](#dismiss-a-wait)) |
 | `<repo>/.sdlc-v2/config.toml` | setup tools; server | project config. The server rewrites the changed keys (see [Setup tab](#setup-tab)) |
-| `<repo>/.github/scripts/*.cjs`, `<repo>/.github/workflows/*.yml` | `scaffold_ci`; server | CI script files. A save of the `version` section creates each missing file. It does not change an existing file (see [Save](#save)) |
+| `<repo>/.github/scripts/*.cjs`, `<repo>/.github/workflows/*.yml` | `scaffold_ci`; server | CI script files. A save of the `version` section creates each missing file, except when releases are off. It does not change an existing file (see [Save](#save)) |
 | `<repo>/.sdlc-v2/local.toml` | setup tools; server | local config of the project. The server rewrites the changed keys. A save to "All my projects" removes each changed key from this file |
 | `~/.sdlc/local.toml` (or `$SDLC_USER_CONFIG`) | setup tools; server | local config of the user. The server rewrites the changed keys when the target is "All my projects" |
 | `<repo>/.sdlc-v2/.gitignore`, `<repo>/.gitignore` | setup tools; server | the sdlc block of each file. Create config adds or updates the block (see [Create config](#create-config)) |

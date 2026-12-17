@@ -272,17 +272,19 @@ function readVersionConfig(repoRoot) {
     process.exit(1);
   }
 
-  // Normalize sub-objects — missing sub-object = {enabled: false}.
+  // Normalize sub-objects — missing sub-object = {enabled: false}. Only the
+  // boolean true turns a switch on, as in the config check of the plugin: a
+  // text value such as "false" must not count as on.
   const tag = config.tag && typeof config.tag === 'object'
-    ? { enabled: !!config.tag.enabled, prefix: config.tag.prefix || '' }
+    ? { enabled: config.tag.enabled === true, prefix: config.tag.prefix || '' }
     : { enabled: false, prefix: '' };
 
   const versionFile = config.versionFile && typeof config.versionFile === 'object'
-    ? { enabled: !!config.versionFile.enabled, path: config.versionFile.path || '', fileType: config.versionFile.fileType || '' }
+    ? { enabled: config.versionFile.enabled === true, path: config.versionFile.path || '', fileType: config.versionFile.fileType || '' }
     : { enabled: false, path: '', fileType: '' };
 
   const changelog = config.changelog && typeof config.changelog === 'object'
-    ? { enabled: !!config.changelog.enabled, file: config.changelog.file || 'CHANGELOG.md' }
+    ? { enabled: config.changelog.enabled === true, file: config.changelog.file || 'CHANGELOG.md' }
     : { enabled: false, file: 'CHANGELOG.md' };
 
   const off = releasesOff(config);

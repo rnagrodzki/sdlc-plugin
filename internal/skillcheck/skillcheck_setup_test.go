@@ -988,6 +988,7 @@ func TestSetupSkillsVersionReleaseQuestion(t *testing.T) {
 		"| `yes, customize`, then `no` for both switches | the same value as `no releases` | stop the field loop, next section |",
 		"| `no releases` | `{...stored, tag:{...stored.tag, enabled:false}, versionFile:{...stored.versionFile, enabled:false}, changelog:{...stored.changelog, enabled:false}}` | next section |",
 		"| `skip` | nothing | next section |",
+		"The two switches are `tag.enabled` and `versionFile.enabled`.",
 		"Send each stored `version` key again. The write replaces the table. A key that you do not send is lost.",
 		"| chosen | no | any | ask, as now |",
 		"| chosen | yes | absent or `\"off\"` | print `Releases are off, so releaseIntent counts as \"off\".` Do not ask |",
@@ -995,6 +996,8 @@ func TestSetupSkillsVersionReleaseQuestion(t *testing.T) {
 		"| not chosen | yes | `\"ask\"` | print `releaseIntent is \"ask\": /pr still asks for a level. Run /sdlc:setup --only pr-release to change it.` |",
 		"| not chosen | yes | absent or `\"off\"` | print nothing. The value stays |",
 		"| not chosen | no | any | print nothing. The value stays |",
+		"- **`Do not ask` row:** there is no answer, so `pr-release` counts as skipped. This run writes no",
+		"- **`not chosen` rows:** apply the row one time, after the last section of the Step 3 loop and",
 	})
 	if strings.Contains(section, "Use detected settings, customize each field, or skip this section?") {
 		t.Error("skills/setup/SKILL.md 3.G: holds the old three-option question")
@@ -1025,7 +1028,9 @@ func TestSetupSkillsVersionShape(t *testing.T) {
 		"`no releases`. With config and releases on: join non-empty of `file: <versionFile.path>` (when `versionFile.enabled` is true), `tag: <tag.prefix>` (when `tag.enabled` is true)",
 		"`off (releases are off)`",
 		"| version.tag.prefix        | v             | release/      |",
-		"skip `versionFile.path`\nand `versionFile.fileType` if `versionFile.enabled` is no",
+		"| `tag.enabled` is `false` (the answer `no`) | `tag.prefix` |",
+		"| `versionFile.enabled` is `false` (the answer `no`) | `versionFile.path`, `versionFile.fileType` |",
+		"| `changelog.enabled` is `false` (the answer `no`) | `changelog.file` |",
 		"If `versionFile.enabled` is no or `preRelease` is empty/omitted",
 		"- Assume that the repo makes releases — always ask.",
 		"**The `version` section needs `tag.enabled` and `versionFile.enabled`.**",
@@ -1038,7 +1043,7 @@ func TestSetupSkillsVersionShape(t *testing.T) {
 	setupSkillsAssertInOrder(t, "skills/setup/SKILL.md Step 4", step4, []string{
 		"Custom instructions:",
 		"Edit the custom instructions of the skills in the dashboard Setup tab, group CUSTOM INSTRUCTIONS, cards Skills and Ship steps.",
-		"Always show the `Custom instructions` block.",
+		"Always show the `Custom instructions` block. This rule applies only to runs that reach Step 4.",
 		"Print the Setup tab pointer last.",
 	})
 }

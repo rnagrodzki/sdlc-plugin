@@ -1167,7 +1167,7 @@ func TestPrPrepare_BadVersionConfig_Warns(t *testing.T) {
 		noWarnings bool
 	}{
 		{
-			name:     "both version paths disabled",
+			name:     "only tag.enabled is written as false",
 			config:   "[version]\n[version.tag]\nenabled = false\n",
 			wantWarn: "requires at least one of tag.enabled or versionFile.enabled",
 		},
@@ -2787,8 +2787,8 @@ func TestPRApply_WithoutRelease_Unchanged(t *testing.T) {
 // a "user" source in autoMode) are ignored the same way. draft and base keep
 // their own behavior, and their warnings follow the release warning.
 func TestPRApply_ReleaseIntentOff(t *testing.T) {
-	const prefix = `The release intent is "off" (` + releaseIntentOffCause + `): ignored `
-	const suffix = `. Send no release fields while it is "off", or set [pr] releaseIntent to "ask" in .sdlc-v2/config.toml to use them.`
+	const prefix = `The release intent is "off" (set in [pr] releaseIntent, or because [version] turns releases off): ignored `
+	const suffix = `. Send no release fields while it is "off", or set [pr] releaseIntent to "ask" in .sdlc-v2/config.toml to use them. If [version] turns releases off, also set version.tag.enabled or version.versionFile.enabled to true. Without it CI makes no release.`
 	const draftWarn = "draft ignored: PR #7 already exists and was updated, not created; gh pr edit cannot make it a draft (run gh pr ready --undo 7 to do that by hand)."
 	const baseWarn = `base "dev" ignored: PR #7 already exists and was updated, not created; its base branch is unchanged.`
 	cases := []struct {
@@ -2965,12 +2965,14 @@ func TestPRApply_ReleaseIntentExplicitAsk(t *testing.T) {
 // any other rt call panics on a nil func and fails the test. Each case also
 // checks that the read error stays reachable as the Cause.
 func TestPRApply_ReleaseIntentReadError(t *testing.T) {
+	const secret = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
 	parseErr := fmt.Errorf("fsx: /mock/root/.sdlc-v2/config.toml: %w: bad key", fsx.ErrParse)
 	permErr := fmt.Errorf("config: %w", os.ErrPermission)
 	legacyErr := legacyLayoutReadErr(t)
 	cases := []struct {
 		name           string
 		readErr        error
+		onlyVersion    bool // only the read of [version] fails
 		wantData       bool // false: InfraError
 		wantMsg        string
 		wantSuggestion string
@@ -2994,11 +2996,48 @@ func TestPRApply_ReleaseIntentReadError(t *testing.T) {
 			wantSuggestion: "Check that .sdlc-v2/config.toml is a readable file, then call pr_apply again.",
 			wantIs:         os.ErrPermission,
 		},
+		{
+			name: "[version] parse error gives DataError", readErr: parseErr, onlyVersion: true, wantData: true,
+			wantMsg:        "[version] of .sdlc-v2/config.toml is not valid TOML: " + parseErr.Error(),
+			wantSuggestion: "Fix .sdlc-v2/config.toml so that it parses, then call pr_apply again.",
+			wantIs:         fsx.ErrParse,
+		},
+		{
+			name: "[version] legacy layout gives DataError with the migrate step", readErr: legacyErr, onlyVersion: true, wantData: true,
+			wantMsg:        "read [version] of .sdlc-v2/config.toml: " + legacyErr.Error(),
+			wantSuggestion: "Run the sdlc migrate tool to bring the project config up to date, or /setup if no config exists yet, then call pr_apply again.",
+			wantIs:         config.ErrLegacyLayout,
+		},
+		{
+			name: "[version] other error gives InfraError", readErr: permErr, onlyVersion: true,
+			wantMsg:        "read [version] of .sdlc-v2/config.toml: " + permErr.Error(),
+			wantSuggestion: "Check that .sdlc-v2/config.toml is a readable file, then call pr_apply again.",
+			wantIs:         os.ErrPermission,
+		},
+		{
+			name: "a secret in the error is masked", readErr: fmt.Errorf("%w: key token=%s", fsx.ErrParse, secret), wantData: true,
+			wantMsg:        "[pr] of .sdlc-v2/config.toml is not valid TOML: " + "fsx: parse error: key token=[REDACTED]",
+			wantSuggestion: "Fix .sdlc-v2/config.toml so that it parses, then call pr_apply again.",
+			wantIs:         fsx.ErrParse,
+		},
+		{
+			name: "a long error is cut", readErr: fmt.Errorf("%s%w", strings.Repeat("é", maxConfigErrorText), os.ErrPermission),
+			wantMsg:        "read [pr] of .sdlc-v2/config.toml: " + strings.Repeat("é", maxConfigErrorText-1) + "…",
+			wantSuggestion: "Check that .sdlc-v2/config.toml is a readable file, then call pr_apply again.",
+			wantIs:         os.ErrPermission,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			rt := prRuntime{
-				configReadSection: func(root, name string) (map[string]any, error) { return nil, tc.readErr },
+				// When each read fails, the [pr] error is the result: the read of
+				// [version] comes second.
+				configReadSection: func(root, name string) (map[string]any, error) {
+					if tc.onlyVersion && name == "pr" {
+						return map[string]any{"base": "main"}, nil
+					}
+					return nil, tc.readErr
+				},
 			}
 			_, err := prApplyCoreWith("/mock/root", "/mock/work", PRApplyIn{Title: "T", Body: "B", ReleaseLevel: "minor", ReleaseSource: "user"}, rt)
 			var msg, suggestion string
@@ -3017,6 +3056,9 @@ func TestPRApply_ReleaseIntentReadError(t *testing.T) {
 			}
 			if suggestion != tc.wantSuggestion {
 				t.Errorf("Suggestion: got %q, want %q", suggestion, tc.wantSuggestion)
+			}
+			if strings.Contains(msg+suggestion, secret) {
+				t.Errorf("the error holds the secret: %q", msg)
 			}
 			if !errors.Is(err, tc.readErr) || !errors.Is(err, tc.wantIs) {
 				t.Errorf("Cause: errors.Is(err, read error) = %v, errors.Is(err, %v) = %v; want both true",

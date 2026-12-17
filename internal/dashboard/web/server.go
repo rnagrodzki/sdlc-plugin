@@ -50,8 +50,9 @@ const (
 	// maxMutationBody is the largest body guardMutation accepts.
 	maxMutationBody = 8 << 10
 	// maxSetupSaveBody is the largest body the Setup save route accepts. A save
-	// can carry guardrail text and instruction lists, and one valid list can be
-	// larger than 64 KiB. The limit is the read limit of one config file.
+	// can carry guardrail text and instruction lists. One valid list can have
+	// config.MaxInstructionsPerKey texts of config.MaxInstructionText
+	// characters. The limit is the read limit of one config file.
 	maxSetupSaveBody = config.MaxInstructionsConfigBytes
 	// maxDetailID is the longest id, in bytes, that a detail route accepts. A
 	// run or session id is far shorter; the limit stops a large query value

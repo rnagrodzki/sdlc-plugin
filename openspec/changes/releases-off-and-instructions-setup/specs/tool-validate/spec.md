@@ -30,6 +30,10 @@ The `ci_script_drift` action SHALL compare each CI file of `scaffold_ci` with it
 - **WHEN** one installed CI file is 1048577 bytes
 - **THEN** the result is a `DataError`
 
+#### Scenario: Version section not readable
+- **WHEN** a CI file is not installed and `.sdlc-v2/config.toml` is not valid TOML
+- **THEN** the result is a `DataError` with a message that starts with `[version] of .sdlc-v2/config.toml is not valid TOML: `
+
 #### Scenario: Releases off
 - **WHEN** `[version]` turns releases off and no CI file is installed
 - **THEN** `findings` is an empty list

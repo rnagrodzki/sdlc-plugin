@@ -3971,7 +3971,7 @@ func TestShipPrepare_ReleaseIntent(t *testing.T) {
 		offCfg     = "[pr]\nreleaseIntent = \"off\"\n"
 		offRCCfg   = offCfg + "[version]\npreRelease = \"rc\"\n"
 		offPolCfg  = offCfg + "[version]\npreReleasePolicy = \"always-rc\"\n"
-		bumpOffErr = `--bump "minor" specified but the release intent is "off" (` + releaseIntentOffCause + `) — remove --bump, or set [pr] releaseIntent to "ask".`
+		bumpOffErr = `--bump "minor" specified but the release intent is "off" (set in [pr] releaseIntent, or because [version] turns releases off) — remove --bump, or set [pr] releaseIntent to "ask". If [version] turns releases off, also set version.tag.enabled or version.versionFile.enabled to true. Without it CI makes no release.`
 		bumpNoPR   = `--bump "minor" specified but pr step is skipped — resolve by removing --bump or adding "pr" to ship.steps.`
 		offNext    = `The release intent is off: skip step 6b and send no release fields to pr. Call ship_state with action:"begin-step" for the first step in flags.steps.`
 		askNext    = `Confirm release level, then call ship_state with action:"begin-step" for the first step in flags.steps.`
@@ -3998,6 +3998,13 @@ func TestShipPrepare_ReleaseIntent(t *testing.T) {
 		{name: "explicit ask", cfg: "[pr]\nreleaseIntent = \"ask\"\n", wantMode: "ask", wantBump: "patch", wantNext: askNext},
 		{name: "off without bump input", cfg: offCfg, wantMode: "off", wantNext: offNext},
 		{name: "off with CLI bump", cfg: offCfg, in: ShipPrepareIn{Bump: "minor"}, wantMode: "off", wantErrs: []string{bumpOffErr}, wantNext: errorsNext},
+		{name: "off by [version] only, without bump input", cfg: releaseIntentVersionOff, wantMode: "off", wantNext: offNext},
+		{name: "off by [version] only, with CLI bump", cfg: releaseIntentVersionOff, in: ShipPrepareIn{Bump: "minor"}, wantMode: "off", wantErrs: []string{bumpOffErr}, wantNext: errorsNext},
+		{
+			name: "off by [version] only, with local ship.bump", cfg: releaseIntentVersionOff, local: "[ship]\nbump = \"minor\"\n",
+			wantMode: "off", wantWarning: `ship.bump "minor" is ignored: the release intent is "off" (set in [pr] releaseIntent, or because [version] turns releases off).`, wantNext: offNext,
+		},
+		{name: "[version] off with releaseIntent ask", cfg: "[pr]\nreleaseIntent = \"ask\"\n" + releaseIntentVersionOff, wantMode: "ask", wantBump: "patch", wantNext: askNext},
 		{name: "off with CLI bump and preRelease", cfg: offRCCfg, in: ShipPrepareIn{Bump: "minor"}, wantMode: "off", wantErrs: []string{bumpOffErr}, wantNext: errorsNext},
 		{
 			name: "off with CLI bump and local ship.bump", cfg: offCfg, local: "[ship]\nbump = \"major\"\n", in: ShipPrepareIn{Bump: "minor"},
@@ -4009,17 +4016,17 @@ func TestShipPrepare_ReleaseIntent(t *testing.T) {
 		},
 		{
 			name: "off with local ship.bump", cfg: offCfg, local: "[ship]\nbump = \"minor\"\n",
-			wantMode: "off", wantWarning: `ship.bump "minor" is ignored: the release intent is "off" (` + releaseIntentOffCause + `).`, wantNext: offNext,
+			wantMode: "off", wantWarning: `ship.bump "minor" is ignored: the release intent is "off" (set in [pr] releaseIntent, or because [version] turns releases off).`, wantNext: offNext,
 		},
 		{name: "off with preRelease and no bump input", cfg: offRCCfg, wantMode: "off", wantNext: offNext},
 		{name: "off with preReleasePolicy and no bump input", cfg: offPolCfg, wantMode: "off", wantNext: offNext},
 		{
 			name: "off with preRelease over local ship.bump", cfg: offRCCfg, local: "[ship]\nbump = \"minor\"\n",
-			wantMode: "off", wantWarning: `ship.bump "minor" is ignored: the release intent is "off" (` + releaseIntentOffCause + `).`, wantNext: offNext,
+			wantMode: "off", wantWarning: `ship.bump "minor" is ignored: the release intent is "off" (set in [pr] releaseIntent, or because [version] turns releases off).`, wantNext: offNext,
 		},
 		{
 			name: "off with preReleasePolicy over local ship.bump", cfg: offPolCfg, local: "[ship]\nbump = \"minor\"\n",
-			wantMode: "off", wantWarning: `ship.bump "minor" is ignored: the release intent is "off" (` + releaseIntentOffCause + `).`, wantNext: offNext,
+			wantMode: "off", wantWarning: `ship.bump "minor" is ignored: the release intent is "off" (set in [pr] releaseIntent, or because [version] turns releases off).`, wantNext: offNext,
 		},
 		{
 			name: "pr section does not parse", cfg: "[pr\nreleaseIntent = \"off\"\n", wantMode: "",
@@ -4083,9 +4090,10 @@ func TestRegisteredShipPrepare_ReleaseIntentMode(t *testing.T) {
 		wantText         string // "" means no extra text is checked
 	}{
 		{name: "absent", wantLine: "- releaseIntentMode: ask"},
+		{name: "off by [version] only", cfg: releaseIntentVersionOff, wantLine: "- releaseIntentMode: off"},
 		{
 			name: "off", cfg: "[pr]\nreleaseIntent = \"off\"\n", local: "[ship]\nbump = \"minor\"\n",
-			wantLine: "- releaseIntentMode: off", wantText: `ship.bump "minor" is ignored: the release intent is "off" (` + releaseIntentOffCause + `).`,
+			wantLine: "- releaseIntentMode: off", wantText: `ship.bump "minor" is ignored: the release intent is "off" (set in [pr] releaseIntent, or because [version] turns releases off).`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

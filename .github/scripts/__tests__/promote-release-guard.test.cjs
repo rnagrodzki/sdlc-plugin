@@ -453,7 +453,7 @@ describe('promote-release - releases off', () => {
     }
   });
 
-  test('releases off: code 1, names both switches, no tag, no gh call', () => {
+  test('releases off: code 1, names the tag switch only, no tag, no gh call', () => {
     const ctx = setup();
     fs.writeFileSync(path.join(ctx.repoDir, '.sdlc-v2', 'config.toml'),
       '[version]\nmethod = "push"\n\n[version.tag]\nenabled = false\n\n[version.versionFile]\nenabled = false\n', 'utf8');
@@ -461,10 +461,25 @@ describe('promote-release - releases off', () => {
     const r = runPromote(ctx, ['patch']);
     assert.equal(r.status, 1, r.stdout + r.stderr);
     assert.match(r.stderr, /Releases are off in \.sdlc-v2\/config\.toml/);
-    assert.match(r.stderr, /version\.tag\.enabled/);
-    assert.match(r.stderr, /version\.versionFile\.enabled/);
+    assert.match(r.stderr, /Set version\.tag\.enabled to true to promote a release/);
+    // The version file path makes no RC tag, so it cannot help a promotion.
+    assert.doesNotMatch(r.stderr, /versionFile/);
     assert.equal(git('tag --list', ctx.repoDir), tagsBefore);
     assert.equal(remoteRef(ctx.bareDir, 'v1.4.10'), null);
     assert.equal(r.ghLog, '');
+  });
+
+  test('a text value does not turn the version file or the changelog on', () => {
+    const ctx = setup();
+    fs.writeFileSync(path.join(ctx.repoDir, '.sdlc-v2', 'config.toml'),
+      '[version]\nmethod = "push"\n\n[version.tag]\nenabled = true\nprefix = "v"\n\n' +
+      '[version.versionFile]\nenabled = "false"\npath = "package.json"\nfileType = "package.json"\n\n' +
+      '[version.changelog]\nenabled = "false"\nfile = "CHANGELOG.md"\n', 'utf8');
+    const mainBefore = remoteRef(ctx.bareDir, 'refs/heads/main');
+    const r = runPromote(ctx, ['patch']);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(remoteRef(ctx.bareDir, 'refs/heads/main'), mainBefore);
+    assert.match(fs.readFileSync(path.join(ctx.repoDir, 'package.json'), 'utf8'), /"1\.4\.9"/);
+    assert.equal(fs.existsSync(path.join(ctx.repoDir, 'CHANGELOG.md')), false);
   });
 });

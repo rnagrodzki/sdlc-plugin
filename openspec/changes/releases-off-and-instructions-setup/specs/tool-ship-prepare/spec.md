@@ -58,7 +58,7 @@ With `releaseIntentMode` `"off"`, the tool SHALL resolve no bump: `flags.bump` a
 #### Scenario: CLI bump refused
 - **WHEN** `releaseIntentMode` is `"off"`
 - **AND** the call passes `bump:"minor"` and `pr` is in the step list
-- **THEN** `errors` has the entry `--bump "minor" specified but the release intent is "off" (set in [pr] releaseIntent, or because [version] turns releases off) — remove --bump, or set [pr] releaseIntent to "ask".`
+- **THEN** `errors` has the entry `--bump "minor" specified but the release intent is "off" (set in [pr] releaseIntent, or because [version] turns releases off) — remove --bump, or set [pr] releaseIntent to "ask". If [version] turns releases off, also set version.tag.enabled or version.versionFile.enabled to true. Without it CI makes no release.`
 - **AND** no state file is written
 
 #### Scenario: CLI bump refused with a pre-release label

@@ -222,11 +222,11 @@ func TestReadInstructions_Errors(t *testing.T) {
 		{"key not a list", "[instructions]\npr = \"a\"\n", "instructions.pr", "not an array of tables", "use [[instructions.pr]] headers."},
 		{"key list of strings", "[instructions]\npr = [\"a\"]\n", "instructions.pr", "not an array of tables", "use [[instructions.pr]] headers."},
 		{"text absent", "[[instructions.pr]]\nnormalQuestions = true\n", "instructions.pr[1].text", "missing", "set a non-blank string or a non-empty array of strings."},
-		{"text blank", "[[instructions.pr]]\ntext = \"  \"\n", "instructions.pr[1].text", "blank", "set a non-blank string"},
-		{"text empty array", "[[instructions.pr]]\ntext = []\n", "instructions.pr[1].text", "empty array", "set a non-blank string"},
-		{"text blank item", "[[instructions.pr]]\ntext = [\"a\", \" \"]\n", "instructions.pr[1].text", "item 2: the text is blank.", "set a non-blank string"},
-		{"text item not string", "[[instructions.pr]]\ntext = [\"a\", 1]\n", "instructions.pr[1].text", "item 2: the item is not a string.", "set a non-blank string"},
-		{"text other type", "[[instructions.pr]]\ntext = 1\n", "instructions.pr[1].text", "not a string or an array of strings", "set a non-blank string"},
+		{"text blank", "[[instructions.pr]]\ntext = \"  \"\n", "instructions.pr[1].text", "blank", "set a non-blank string or a non-empty array of strings."},
+		{"text empty array", "[[instructions.pr]]\ntext = []\n", "instructions.pr[1].text", "empty array", "set a non-blank string or a non-empty array of strings."},
+		{"text blank item", "[[instructions.pr]]\ntext = [\"a\", \" \"]\n", "instructions.pr[1].text", "item 2: the text is blank.", "set a non-blank string or a non-empty array of strings."},
+		{"text item not string", "[[instructions.pr]]\ntext = [\"a\", 1]\n", "instructions.pr[1].text", "item 2: the item is not a string.", "set a non-blank string or a non-empty array of strings."},
+		{"text other type", "[[instructions.pr]]\ntext = 1\n", "instructions.pr[1].text", "not a string or an array of strings", "set a non-blank string or a non-empty array of strings."},
 		{"text too long", "[[instructions.pr]]\ntext = \"" + strings.Repeat("a", MaxInstructionText+1) + "\"\n", "instructions.pr[1].text",
 			"the text has 4001 characters. The limit is 4000.", "shorten the text or split it into 2 instructions."},
 		{"normalQuestions not bool", "[[instructions.pr]]\ntext = \"a\"\nnormalQuestions = \"yes\"\n", "instructions.pr[1].normalQuestions", "not a boolean", "use true or false."},
@@ -255,10 +255,23 @@ func TestReadInstructions_Errors(t *testing.T) {
 			if ie.Problem == "" || !strings.Contains(ie.Problem, tc.problem) {
 				t.Errorf("Problem = %q, want it to contain %q", ie.Problem, tc.problem)
 			}
-			if !strings.Contains(ie.Fix, tc.fix) {
-				t.Errorf("Fix = %q, want it to contain %q", ie.Fix, tc.fix)
+			if ie.Fix != tc.fix {
+				t.Errorf("Fix = %q, want %q", ie.Fix, tc.fix)
 			}
 		})
+	}
+}
+
+// The first error is the one of the first key in sorted order, not in file
+// order. Within a key the entries go in file order.
+func TestReadInstructions_FirstErrorInKeyOrder(t *testing.T) {
+	const toml = "[[instructions.ship]]\ntext = 1\n\n[[instructions.pr]]\ntext = \"a\"\n\n" +
+		"[[instructions.pr]]\ntext = \" \"\n\n[[instructions.pr]]\ncolor = \"red\"\n"
+	for range 20 { // a map range has a random order
+		_, err := ReadInstructions(instructionsRoot(t, toml, ""))
+		if ie := mustInstructionsError(t, err); ie.Field != "instructions.pr[2].text" {
+			t.Fatalf("Field = %q, want instructions.pr[2].text", ie.Field)
+		}
 	}
 }
 

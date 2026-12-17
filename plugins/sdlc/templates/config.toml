@@ -6,7 +6,8 @@
 # ─── Versioning ───────────────────────────────────────────────────
 
 [version]
-# Current pre-release tag (free-form string, e.g. "rc", "beta", "alpha")
+# Current pre-release label (e.g. "rc", "beta", "alpha"). Use lowercase letters and digits only,
+# and start with a letter: "RC" and "beta-1" are not valid.
 preRelease = "rc"
 
 # When to apply pre-release tags.
@@ -31,11 +32,13 @@ method = "push"
 # read/write permissions and bypass privileges on branch-protection
 # rulesets — scaffold_ci then rewrites the scaffolded workflows to
 # authenticate with it instead of the default RELEASE_TOKEN fallback.
-# Default when unset: RELEASE_TOKEN.
+# Default when unset: RELEASE_TOKEN. Use letters, digits and underscores only. Do not start the name
+# with a digit or with GITHUB_.
 # [version.pushAuth]
 # secretName = "RELEASE_TOKEN"
 
-# To make no releases, set version.tag.enabled and version.versionFile.enabled to false.
+# To make no releases, set version.tag.enabled, version.versionFile.enabled and
+# version.changelog.enabled to false, and delete the fileType = "" line below.
 [version.tag]
 # Create git tags for releases.
 enabled = true
@@ -43,7 +46,8 @@ enabled = true
 prefix = "v"
 
 # In [version.versionFile] below, path = "" and fileType = "" are placeholders.
-# fileType = "" is not a valid value. Set both, or set enabled = false.
+# fileType = "" is not a valid value, also when enabled = false. Set both keys, or set
+# enabled = false and delete the fileType line.
 
 [version.versionFile]
 # Write version number to a file on release.
@@ -61,8 +65,8 @@ enabled = true
 file = "CHANGELOG.md"
 
 # ─── Jira integration (optional — delete this section if not using Jira) ──────
-# The empty defaultProject value below is a placeholder, not a valid key.
-# Set a key, or delete this section.
+# The empty defaultProject value below is a placeholder. It is not a valid key: the schema
+# rejects it. Set a key, or delete this section.
 
 [jira]
 # Default Jira project key (2–10 uppercase letters, e.g. "PROJ").
@@ -98,7 +102,9 @@ allowedScopes = []
 # allowedTypes = ["feat", "fix", "chore", "docs", "refactor", "test", "ci", "perf"]
 # Allowed PR title scopes.
 # allowedScopes = []
-# Release intent: "ask" (default) | "off". "off": the repo has no release pipeline that reads
+# Release intent: "ask" | "off". With the key absent, the value is "off" when [version] turns
+# releases off (tag.enabled and versionFile.enabled are both false, and changelog.enabled is not
+# true), else "ask". A written value always wins. "off": no pipeline reads
 # release:<level> labels. /sdlc:pr and /sdlc:openspec-save ask no release question, pr_apply adds
 # no release label and no release markers, and /sdlc:ship skips its release-level confirmation.
 # releaseIntent = "ask"
@@ -107,7 +113,9 @@ allowedScopes = []
 # Valid: "off" (default, no automatic labels) | "rules" | "llm"
 # [pr.labels]
 # mode = "off"
-# Label rules evaluated when mode = "rules". Each rule names one label and one signal.
+# Label rules evaluated when mode = "rules". Each rule names one label and exactly one signal in
+# "when": branchPrefix, commitType, pathGlob, jiraType (each a list with at least 1 entry) or
+# diffSizeUnder (a whole number of at least 1).
 # rules = [{ label = "breaking", when = { commitType = ["feat!"] } }]
 
 # ─── Git ──────────────────────────────────────────────────────────
@@ -121,6 +129,8 @@ baseBranch = ""
 # Constraints enforced during plan creation.
 # ID is the table key — TOML enforces uniqueness, no duplicates possible.
 # severity: "error" (blocking, plan fails) or "warning" (advisory, shown but not blocking).
+# description: at most 1024 characters. A [plan.guardrails] table must hold at least 1 guardrail:
+# to have none, delete the table.
 #
 # Add your own guardrails as new [plan.guardrails.<your-id>] tables.
 # Example:
@@ -162,7 +172,8 @@ baseSync = true
 
 # ─── Execute guardrails ──────────────────────────────────────────
 # Constraints enforced during task execution.
-# Same format as plan guardrails.
+# Same format and limits as plan guardrails: a description has at most 1024 characters, and an
+# [execute.guardrails] table must hold at least 1 guardrail.
 
 [execute.guardrails.independent-completion-reverification]
 severity = "error"

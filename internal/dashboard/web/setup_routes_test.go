@@ -867,7 +867,7 @@ func TestE2E_SetupGuardrails(t *testing.T) {
 
 // TestDashboardSetupInstructions_Route pins the save of instruction lists through
 // the route with the real Setup functions: the rows of a save and of a refused
-// list, and a list larger than 64 KiB.
+// list, and a list larger than maxMutationBody.
 func TestDashboardSetupInstructions_Route(t *testing.T) {
 	t.Setenv(config.UserConfigPathEnv, filepath.Join(t.TempDir(), "local.toml"))
 	root := t.TempDir()
@@ -925,5 +925,68 @@ func TestDashboardSetupInstructions_Route(t *testing.T) {
 	}
 	if after, err := os.ReadFile(localPath); err != nil || string(after) != string(before) {
 		t.Errorf("local.toml changed after a refused save (%v)", err)
+	}
+
+	// saveOut sends changes and returns the 200 answer.
+	saveOut := func(changes ...map[string]any) tools.DashboardSetupSaveOut {
+		t.Helper()
+		rec := postJSON(h, "/api/setup-save", e2eMarshal(t, map[string]any{"repo": root, "instructions": changes}), mutationHeader())
+		if rec.Code != 200 {
+			t.Fatalf("save = %d (body %q); want 200", rec.Code, rec.Body.String())
+		}
+		var out tools.DashboardSetupSaveOut
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	lists := func() map[string]map[string]tools.DashboardSetupInstructionList {
+		return e2eSetupState(t, h, root).Instructions.Files
+	}
+	configPath := filepath.Join(root, ".sdlc-v2", "config.toml")
+
+	// A remove and a set of two files in one save. The rows are in write order.
+	out = saveOut(
+		map[string]any{"file": "project", "key": "pr", "op": "remove", "hash": lists()["project"]["pr"].Hash},
+		map[string]any{"file": "team", "key": "ship", "op": "set", "hash": "", "entries": []map[string]any{entry("Say done.")}},
+	)
+	wantRows := []tools.DashboardSetupWrite{
+		{Section: "instructions", ID: "team/ship", File: configPath},
+		{Section: "instructions", ID: "project/pr", File: localPath},
+	}
+	if !out.OK || !reflect.DeepEqual(out.Written, wantRows) {
+		t.Errorf("out = %+v; want ok with written %+v", out, wantRows)
+	}
+	files := lists()
+	if _, present := files["project"]["pr"]; present {
+		t.Error("the project list of pr is still set after the remove")
+	}
+	if got := files["team"]["ship"].Entries; len(got) != 1 || got[0].Text != "Say done." {
+		t.Errorf("team ship = %+v; want the sent entry", got)
+	}
+
+	// A write that would delete a comment fails. The other file is written, and
+	// the answer is 200 with ok false.
+	onDisk, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commented := strings.Replace(string(onDisk), "text = 'Say done.'", "text = 'Say done.' # why", 1)
+	if commented == string(onDisk) {
+		t.Fatalf("no text line to add a comment to:\n%s", onDisk)
+	}
+	e2eWriteFile(t, configPath, commented)
+	out = saveOut(
+		map[string]any{"file": "team", "key": "ship", "op": "set", "hash": files["team"]["ship"].Hash, "entries": []map[string]any{entry("New.")}},
+		map[string]any{"file": "project", "key": "pr", "op": "set", "hash": "", "entries": []map[string]any{entry("Project.")}},
+	)
+	if out.OK || len(out.Failed) != 1 || out.Failed[0].ID != "team/ship" || out.Failed[0].File != configPath || !strings.Contains(out.Failed[0].Message, "# why") {
+		t.Errorf("out = %+v; want team/ship in failed with the comment", out)
+	}
+	if len(out.Written) != 1 || out.Written[0].ID != "project/pr" {
+		t.Errorf("written = %+v; want project/pr", out.Written)
+	}
+	if after, err := os.ReadFile(configPath); err != nil || string(after) != commented {
+		t.Errorf("config.toml changed after a failed write (%v)", err)
 	}
 }

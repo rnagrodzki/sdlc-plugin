@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: No-release choice
-For the `version` section, the skill SHALL first ask `Does this repo make releases? Detected: <version file, file type, tag prefix>.` with the options `yes, detected settings`, `yes, customize`, `no releases` and `skip`. Each written value SHALL hold every stored `version` key that the answer does not change.
+For the `version` section, the skill SHALL first ask `Does this repo make releases? Detected: <version file, file type, tag prefix>.` with the options `yes, detected settings`, `yes, customize`, `no releases` and `skip`. Each written value SHALL hold every stored `version` key that the answer does not change. The recommended option SHALL be `no releases` when the stored `[version]` turns releases off, else `yes, detected settings`.
 
 #### Scenario: Written value for each answer
 - **WHEN** the user gives one answer of this table
@@ -9,10 +9,10 @@ For the `version` section, the skill SHALL first ask `Does this repo make releas
 
 | Answer | Written `version` value |
 |---|---|
-| `yes, detected settings` | the detected values |
+| `yes, detected settings` | the detected values; a stored `preRelease` stays, and a new one is not added |
 | `yes, customize` | the field answers; "no" for both switches counts as `no releases` |
 | `no releases` | `tag.enabled`, `versionFile.enabled` and `changelog.enabled` are `false` |
-| `skip` | nothing |
+| `skip` | nothing; the stored `[version]` still decides if releases are off |
 
 #### Scenario: No releases
 - **WHEN** the user answers `no releases`
@@ -22,6 +22,7 @@ For the `version` section, the skill SHALL first ask `Does this repo make releas
 #### Scenario: Both switches off in customize
 - **WHEN** the user answers `yes, customize` and then "no" for `tag.enabled` and `versionFile.enabled`
 - **THEN** the written value is the same as for `no releases`
+- **AND** the skill does not ask for `tag.prefix`
 
 #### Scenario: Menu row with releases off
 - **WHEN** `[version]` turns releases off
@@ -44,7 +45,7 @@ When releases are off, by the answer of this run or else by the stored `[version
 
 | `pr-release` selected | Stored value | Result |
 |---|---|---|
-| yes | absent or `"off"` | no question; prints `Releases are off, so releaseIntent counts as "off".` |
+| yes | absent or `"off"` | no question and no write of `releaseIntent`; prints `Releases are off, so releaseIntent counts as "off".` |
 | yes | `"ask"` | asks, with `off` first and recommended |
 | no | `"ask"` | prints `releaseIntent is "ask": /pr still asks for a level. Run /sdlc:setup --only pr-release to change it.` |
 | no | absent or `"off"` | prints nothing |
@@ -71,7 +72,7 @@ For sections with empty `delegatedTo`, the skill SHALL ask exactly one AskUserQu
 - The skill holds no option text of its own. Each option string comes from `setup_prepare`.
 - `github.expectedAccount` defaults to `remoteOwner` from `setup_prepare`.
 - A field with `whenStepInActiveSteps` is skipped unless that step is one of the selected names of the `ship.steps` answer.
-- `version`: skip `versionFile.path` and `versionFile.fileType` when `versionFile.enabled` is no; skip the changelog file when `changelog.enabled` is no; omit an empty `preRelease`.
+- `version`: skip `tag.prefix` when `tag.enabled` is no; skip `versionFile.path` and `versionFile.fileType` when `versionFile.enabled` is no; skip the changelog file when `changelog.enabled` is no; omit an empty `preRelease`.
 - When `confirmDetected` is `true` (only `version`), the first question is that of "No-release choice".
 - `yes, detected settings` writes the detected values without a new `preRelease`. With no detected file, the version file path is off.
 - `skip` writes nothing for the section.

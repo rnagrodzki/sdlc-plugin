@@ -293,9 +293,9 @@ func releaseIntentModeClass(t *testing.T, tool, mode string) releaseIntentClass 
 }
 
 // TestRegisteredPRTools_ReleaseIntentOff calls the registered pr_prepare and
-// pr_apply tools with releaseIntent = "off" and asserts the rendered text:
-// the releaseIntentMode line of pr_prepare and the ignored-fields warning of
-// pr_apply. defaultPRRuntime is swapped for the stubbed runtime of the
+// pr_apply tools with the release intent "off", from each of its two causes,
+// and asserts the rendered text: the releaseIntentMode line of pr_prepare and
+// the ignored-fields warning of pr_apply. defaultPRRuntime is swapped for the stubbed runtime of the
 // parity test, so no gh or git push runs.
 func TestRegisteredPRTools_ReleaseIntentOff(t *testing.T) {
 	rt := releaseIntentPRRuntime()
@@ -311,11 +311,23 @@ func TestRegisteredPRTools_ReleaseIntentOff(t *testing.T) {
 	defaultPRRuntime = rt
 	t.Cleanup(func() { defaultPRRuntime = orig })
 
+	for name, cfg := range map[string]string{
+		"releaseIntent off":  "[pr]\nreleaseIntent = \"off\"\n",
+		"only [version] off": releaseIntentVersionOff,
+	} {
+		t.Run(name, func(t *testing.T) { checkRegisteredPRToolsOff(t, cfg) })
+	}
+}
+
+// checkRegisteredPRToolsOff runs both registered PR tools in a repo with the
+// config cfg.
+func checkRegisteredPRToolsOff(t *testing.T, cfg string) {
+	t.Helper()
 	dir := t.TempDir()
 	initGitFixture(t, dir)
 	gitCommit(t, dir, "initial")
 	checkoutBranch(t, dir, "feat/reg-release-intent-off")
-	writeReleaseIntentConfig("[pr]\nreleaseIntent = \"off\"\n")(t, dir)
+	writeReleaseIntentConfig(cfg)(t, dir)
 	t.Chdir(dir)
 
 	res, text := callRegisteredTool(t, RegisterPRTools, "pr_prepare", map[string]any{"skipConfigCheck": true})
@@ -331,7 +343,7 @@ func TestRegisteredPRTools_ReleaseIntentOff(t *testing.T) {
 	if res.IsError {
 		t.Fatalf("pr_apply returned a tool error:\n%s", text)
 	}
-	want := `The release intent is "off" (` + releaseIntentOffCause + `): ignored releaseLevel, releaseSource. Send no release fields while it is "off", or set [pr] releaseIntent to "ask" in .sdlc-v2/config.toml to use them.`
+	want := `The release intent is "off" (set in [pr] releaseIntent, or because [version] turns releases off): ignored releaseLevel, releaseSource. Send no release fields while it is "off", or set [pr] releaseIntent to "ask" in .sdlc-v2/config.toml to use them. If [version] turns releases off, also set version.tag.enabled or version.versionFile.enabled to true. Without it CI makes no release.`
 	if !strings.Contains(text, want) {
 		t.Errorf("pr_apply: no warning %q in:\n%s", want, text)
 	}

@@ -32,6 +32,11 @@ The tool SHALL report one `ciScriptDrift` entry per CI script or workflow that `
 - **AND** `ciScriptDrift` is `[]`
 - **AND** `ciScriptDriftError` contains `Restore the file with git or delete it.`
 
+#### Scenario: Version section not readable
+- **WHEN** a CI file is not installed and `[version]` cannot be read
+- **THEN** `ciScriptDrift` is `[]`
+- **AND** `ciScriptDriftError` holds the read error of `[version]`
+
 #### Scenario: Drift after an update
 - **WHEN** `.github/workflows/release-on-main.yml` holds `# release-on-main-version: 1`
 - **AND** `scaffold_ci` runs with `updateOutdated: true` between two `setup_prepare` calls

@@ -16,7 +16,7 @@ A release is made of three independently toggleable paths, each carrying its own
 
 Each path is on or off independently — there is no single "mode" governing all three. A missing sub-object means that path is disabled; there is no ambiguous default. The three paths share only two things: the bump policy (`preRelease`, `preReleasePolicy`) and, for `versionFile`/`changelog`, a delivery `method` (`push` or `pr`) that controls how their writes land on the default branch. `tag` always pushes directly — it is never blocked by `method` or by the other two paths failing.
 
-**Both `false` means that the repo makes no releases.** Write both values. A section where one of them is absent and no path is on is rejected. `changelog` alone is rejected too: it has nothing to determine a release version from. See [Repos with no release pipeline](#repos-with-no-release-pipeline).
+**`tag.enabled` and `versionFile.enabled` both `false`, with `changelog.enabled` not `true`, means that the repo makes no releases.** Write both values. A section where one of them is absent and no path is on is rejected. `changelog` alone is rejected too: it has nothing to determine a release version from. See [Repos with no release pipeline](#repos-with-no-release-pipeline).
 
 **Which path determines the "current version"?** `versionFile.enabled` — not `tag.enabled` — decides where the current version is read from:
 - `versionFile.enabled: true` — the current version comes from the configured file (`versionSource.type` is `"file"`).
@@ -204,15 +204,15 @@ Four CI scripts handle the release pipeline. All live under `.github/scripts/` a
 | Script | Trigger | Purpose |
 |---|---|---|
 | `release-on-main.cjs` | push to main | Runs the 4-phase release flow above: file writes, tag (never blocked), and PR delivery |
-| `verify-release-intent.cjs` | pull_request | Pre-merge check: validates release markers |
+| `verify-release-intent.cjs` | pull_request | Pre-merge check: validates release markers. Ends with code 0 and checks nothing when `[version]` turns releases off |
 | `promote-release.cjs` | workflow_dispatch | Promotes RC to final release |
 | `check-changelog.cjs` | push, pull_request | Push to main: fails if `changelog.enabled` and no changelog entry exists for the current version. PR: warns (never fails) if the changelog file was hand-edited on a feature branch |
 
 Matching workflow files live under `.github/workflows/`.
 
-**To scaffold CI workflows:** Configure the `version` section in `/setup` to create missing files. When a CI script is outdated or missing, `/setup` lists it and asks before it updates it. You can also call `scaffold_ci` directly. Scaffolding also runs a read-only branch protection check against the repo's rulesets/classic protection and reports the result — see below.
+**To scaffold CI workflows:** Configure the `version` section in `/setup` to create missing files. When `[version]` turns releases off, no missing file is created: see [Repos with no release pipeline](#repos-with-no-release-pipeline). When a CI script is outdated or missing, `/setup` lists it and asks before it updates it. You can also call `scaffold_ci` directly. Scaffolding also runs a read-only branch protection check against the repo's rulesets/classic protection and reports the result — see below.
 
-**To update outdated CI scripts:** Run `/setup`. Step 3c asks before it updates a script that is `outdated` or `missing`. Or call `scaffold_ci({updateOutdated: true})` directly. It overwrites only scripts whose installed version is below the bundled version, migrates legacy `.js` files and creates missing files. Current files stay unchanged. Local edits in an overwritten script are lost; git keeps the old content of a committed file. The `force` input overwrites every existing file instead. Do not pass both inputs: the tool returns an error.
+**To update outdated CI scripts:** Run `/setup`. Step 3c asks before it updates a script that is `outdated` or `missing`. Or call `scaffold_ci({updateOutdated: true})` directly. It overwrites only scripts whose installed version is below the bundled version, migrates legacy `.js` files and creates missing files (no missing file when releases are off). Current files stay unchanged. Local edits in an overwritten script are lost; git keeps the old content of a committed file. The `force` input overwrites every existing file instead. Do not pass both inputs: the tool returns an error.
 
 ### Delivery Method (`method`)
 
@@ -460,7 +460,8 @@ Do NOT edit the `<!-- release-level:... -->` marker — change the PR label inst
 
 ### Repos with no release pipeline
 
-To make no releases, set both release paths to `false`:
+To make no releases, set both release paths to `false` and do not set
+`changelog.enabled` to `true`:
 
 ```toml
 [version.tag]
@@ -468,7 +469,17 @@ enabled = false
 
 [version.versionFile]
 enabled = false
+
+[version.changelog]
+enabled = false
 ```
+
+Releases are off only when all of these conditions are true:
+
+- `tag.enabled` is written as the boolean `false`.
+- `versionFile.enabled` is written as the boolean `false`.
+- `changelog.enabled` is absent or is not `true`. With `true`, the config is an
+  error, because a changelog entry needs a release version.
 
 | You want to use | Do this |
 |---|---|
@@ -484,8 +495,21 @@ enabled = false
 | on or not set | `"off"` | ask nothing and add no label |
 
 If the repo already has the release scripts, update them:
-`scaffold_ci({updateOutdated: true})`. A `release-on-main.cjs` before number 12
-ends with code 1 on this config.
+`scaffold_ci({updateOutdated: true})`. The workflows stay in the repo, and the
+scripts do this while releases are off:
+
+| Script | With releases off | Before the update |
+|---|---|---|
+| `release-on-main.cjs` | ends with code 0, with no bump and no tag | before number 12: ends with code 1 |
+| `verify-release-intent.cjs` | ends with code 0 and checks no marker and no tag | before number 6: checks the PR as if the repo makes releases |
+| `promote-release.cjs` | ends with code 1, because you start it by hand and it has nothing to promote | before number 12: does not check if releases are off |
+
+While releases are off, `scaffold_ci` creates no missing CI file, in any mode.
+This also applies to `updateOutdated`, to `/sdlc:setup` and to a save of the
+Setup tab. The answer holds the warning `Releases are off in
+.sdlc-v2/config.toml: no new CI file was created.` An installed file that is
+outdated is still updated. When `[version]` cannot be read, `scaffold_ci` counts
+releases as on and gives a warning.
 
 The CI scripts read `[version.tag]` table headers only. They do not read
 dotted keys such as `tag.enabled = false`.
@@ -504,13 +528,15 @@ Set `releaseIntent = "off"` under `[pr]` in `.sdlc-v2/config.toml` when
 With `"off"`, `pr_apply` ignores each release field that a caller sends, and
 names each ignored field in a warning. It does not remove a `release:*` label
 that the PR already has. With that label and no markers,
-`verify-release-intent.cjs` fails. Remove the label by hand:
+`verify-release-intent.cjs` fails, unless `[version]` turns releases off. Remove
+the label by hand:
 `gh pr edit <number> --remove-label <label>`.
 
 An absent file, `[pr]` table or key counts as `"ask"`, unless `[version]`
 turns releases off. Then it counts as `"off"`. The value is
 case-sensitive: `"Off"` is not valid. A problem with `[pr]` stops `/sdlc:pr`
-and `/sdlc:ship` with one error, before any push:
+and `/sdlc:ship` with an error, before any push. With no `releaseIntent` key, a
+problem with `[version]` stops them too:
 
 | Problem | What to do |
 |---|---|
@@ -710,7 +736,7 @@ The project's `.sdlc-v2/config.toml` still has a `version` section in the pre-re
 
 Check:
 1. Does the PR have a `release:*` label? No label = no release.
-2. Are CI workflows scaffolded and current? Run `/setup`, or call `scaffold_ci({updateOutdated: true})` to add missing files and update outdated ones.
+2. Are CI workflows scaffolded and current? Run `/setup`, or call `scaffold_ci({updateOutdated: true})` to add missing files and update outdated ones. With releases off, the call adds no missing file: see [Repos with no release pipeline](#repos-with-no-release-pipeline).
 3. Did `verify-release-intent.cjs` pass? Check the PR checks tab.
 4. Are the `<!-- release-notes-start/end -->` markers in the PR body?
 

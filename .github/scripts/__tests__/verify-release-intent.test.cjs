@@ -14,7 +14,11 @@ const SCRIPT_PATH = path.join(__dirname, '..', 'verify-release-intent.cjs');
 const {
   VERIFY_RELEASE_INTENT_SCRIPT_VERSION,
   findNextRCNumber,
+  releasesOff,
 } = require(SCRIPT_PATH);
+
+const OFF_CASES = JSON.parse(fs.readFileSync(
+  path.join(__dirname, '..', '..', '..', 'internal', 'config', 'testdata', 'releases-off-cases.json'), 'utf8'));
 
 const BODY = [
   '<!-- release-notes-start -->',
@@ -87,8 +91,18 @@ after(() => {
 });
 
 describe('script version', () => {
-  test('is 5', () => {
-    assert.equal(VERIFY_RELEASE_INTENT_SCRIPT_VERSION, 5);
+  test('is 6', () => {
+    assert.equal(VERIFY_RELEASE_INTENT_SCRIPT_VERSION, 6);
+  });
+});
+
+describe('releasesOff', () => {
+  test('gives the expected answer for each shared case, and false for no config', () => {
+    assert.ok(OFF_CASES.length > 0);
+    for (const c of OFF_CASES) {
+      assert.equal(releasesOff(c.version), c.off, c.name);
+    }
+    assert.equal(releasesOff(null), false);
   });
 });
 
@@ -173,6 +187,31 @@ describe('script run as a program', () => {
     const r = runScript(clone, ['release:patch-rc']);
     assert.equal(r.status, 0, r.stdout + r.stderr);
     assert.match(r.stdout, /Target tag "v2\.0\.1-rc1" is available \(base 2\.0\.0 -> 2\.0\.1-rc1\)/);
+  });
+
+  test('releases off: exits 0 with one line and checks no marker and no tag', () => {
+    const off = '\nenabled = false\n\n[version.versionFile]\nenabled = false\n';
+    const dir = makeRepo('run-off', ['v1.0.0', 'v1.0.1'], 'v', off);
+    // The body has no marker and the target tag exists: both fail with releases on.
+    const r = runScript(dir, ['release:patch'], 'no markers');
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /Releases are off in \.sdlc-v2\/config\.toml\. Skipping release-intent check\./);
+    assert.equal(r.stderr, '');
+  });
+
+  test('both switches off with changelog on is not "releases off": the checks run', () => {
+    const cfg = '\nenabled = false\n\n[version.versionFile]\nenabled = false\n\n[version.changelog]\nenabled = true\n';
+    const dir = makeRepo('run-off-changelog', ['v1.0.0'], 'v', cfg);
+    const r = runScript(dir, ['release:patch'], 'no markers');
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stderr, /Missing <!-- release-level/);
+  });
+
+  test('a text value of versionFile.enabled does not turn the version file on', () => {
+    const dir = makeRepo('run-text-switch', ['v1.0.0'], 'v', '\n[version.versionFile]\nenabled = "false"\npath = "missing.json"\n');
+    const r = runScript(dir, ['release:patch-rc']);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /Target tag "v1\.0\.1-rc1" is available/);
   });
 
   test('a failed tag listing exits 1 with the git cause', () => {

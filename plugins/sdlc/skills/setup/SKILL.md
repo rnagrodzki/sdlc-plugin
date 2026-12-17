@@ -300,7 +300,9 @@ branches — see Port Notes):
    missing) → `not-set`.
    The `pr` and `pr-release` sections share `configPath` `pr`. `pr-release` is `set` when
    `pr.releaseIntent` exists. `pr` is `set` when `[pr]` has a key other than `labels` and
-   `releaseIntent`.
+   `releaseIntent`. The state tells only if a value is stored. With no stored value,
+   `pr-release` is `not-set`, also when its summary shows `off (releases are off)`: that text is
+   the default that applies, not a stored value.
 3. **`.sdlc-v2/local.toml` sections** (`ship`, `review`, `received-review`, `communication-style`,
    `plan-style`, `github`, `automation`): `set` when `localValues[section.id].values` is
    non-empty (has at least one key), else `not-set`.
@@ -602,6 +604,10 @@ FIRST using AskUserQuestion:
 
 Options: `yes, detected settings`, `yes, customize`, `no releases`, `skip`.
 
+Put the default option first and mark it as recommended. The default is `no releases` when the
+stored `[version]` table turns releases off (the rule of the `version` summary row), else
+`yes, detected settings`. The default sets only the order: always wait for the answer.
+
 `<version file, file type, tag prefix>` comes from the version detection of Step 0. When no
 version file was detected, print `no version file` for the file and file type.
 
@@ -617,14 +623,22 @@ when the file or the table is absent. Each answer builds the `version` value fro
 | `no releases` | `{...stored, tag:{...stored.tag, enabled:false}, versionFile:{...stored.versionFile, enabled:false}, changelog:{...stored.changelog, enabled:false}}` | next section |
 | `skip` | nothing | next section |
 
+The two switches are `tag.enabled` and `versionFile.enabled`. In the field loop, ask `tag.enabled`
+first. When the answer is `no`, skip `tag.prefix` and ask `versionFile.enabled` next. When that
+answer is also `no`, stop the field loop. This route and the option `no releases` store the same
+value on purpose.
+
 Send each stored `version` key again. The write replaces the table. A key that you do not send is lost.
 
-Do NOT write `preRelease` on a `yes, detected settings` path. The pre-release compatibility
-check below does not apply on a `yes, detected settings` path or on a `no releases` path.
+On a `yes, detected settings` path, do NOT add a new `preRelease` key. A stored `preRelease` is
+part of `{...stored}`: send it again unchanged. The pre-release compatibility check below does
+not apply on a `yes, detected settings` path or on a `no releases` path, because the user enters
+no `preRelease` value there.
 
 `pr-release` is a separate section. When it runs in the same run as `version`, "releases off"
 means the answer of this run when `version` was answered, else the stored `[version]` table
-under the rule of the `version` summary row. The rows below decide the `pr-release` step:
+under the rule of the `version` summary row. The answer `skip` writes nothing, so it does not
+count as an answer: use the stored table. The rows below decide the `pr-release` step:
 
 | `pr-release` in the same run | Releases off? | `[pr] releaseIntent` stored | Step |
 |---|---|---|---|
@@ -634,6 +648,12 @@ under the rule of the `version` summary row. The rows below decide the `pr-relea
 | not chosen | yes | `"ask"` | print `releaseIntent is "ask": /pr still asks for a level. Run /sdlc:setup --only pr-release to change it.` |
 | not chosen | yes | absent or `"off"` | print nothing. The value stays |
 | not chosen | no | any | print nothing. The value stays |
+
+- **`chosen` rows:** apply the row at the `pr-release` step of the loop.
+- **`Do not ask` row:** there is no answer, so `pr-release` counts as skipped. This run writes no
+  `releaseIntent` key. A stored value stays.
+- **`not chosen` rows:** apply the row one time, after the last section of the Step 3 loop and
+  before the diff preview. Do this also when `version` was not chosen.
 
 For each entry `field` in `section.fields` (when iterating), dispatch one AskUserQuestion:
 
@@ -659,9 +679,16 @@ above; this loop has no retry limit — keep re-explaining until the user answer
 On a successful `explain` call, show `explanation.details` and `explanation.examples` (joined
 with "; ") to the user, then re-ask the exact same question — the field is still unanswered.
 
-Skip a field when an upstream answer makes it irrelevant: for `version`, skip `versionFile.path`
-and `versionFile.fileType` if `versionFile.enabled` is no; skip `changelogFile` if `changelog === false`; omit
-`preRelease` from the written config when the user enters an empty string.
+Skip a field when an upstream answer makes it irrelevant. For `version`:
+
+| Upstream answer | Fields to skip |
+|---|---|
+| `tag.enabled` is `false` (the answer `no`) | `tag.prefix` |
+| `versionFile.enabled` is `false` (the answer `no`) | `versionFile.path`, `versionFile.fileType` |
+| `changelog.enabled` is `false` (the answer `no`) | `changelog.file` |
+
+A skipped field keeps its stored value. Omit `preRelease` from the written config when the user
+enters an empty string.
 
 <!-- Implements R-version-prerelease-compat, G4. Fixes #338 (Gap B). -->
 **Version pre-release compatibility check:**
@@ -938,7 +965,8 @@ After collecting all answers AND confirming the diff preview above:
 2. **`pr` merge-preserve (genuinely still needed).** `pr`'s fields
    (`titlePattern`/`allowedTypes`/`allowedScopes`/etc.) are scalars, not
    tables, so — unlike every other section here — they cannot be written as a dotted leaf;
-   3.pr's write must replace the `pr` top-level key wholesale. If `pr` (3.pr) or pr-release (3.G) was configured this run,
+   3.pr's write must replace the `pr` top-level key wholesale. If `pr` (3.pr) or pr-release (3.G) was configured this run
+   (a `pr-release` step that asked no question does not count, see 3.G),
    immediately before writing, Read the current `.sdlc-v2/config.toml` and
    keep every [pr] key that this run did not set (labels, titlePattern, releaseIntent and the others).
    For example, `pr.labels` may have been written by `setup-pr-labels.md` in an earlier or
@@ -950,7 +978,7 @@ After collecting all answers AND confirming the diff preview above:
    ```
    setup_write_sections({
      sectionsJson: JSON.stringify({
-       pr: { ...<existing [pr] table>, ...assembledPrFromStep3 (when 3.pr ran), releaseIntent: <answer> (when pr-release ran) }
+       pr: { ...<existing [pr] table>, ...assembledPrFromStep3 (when 3.pr ran), releaseIntent: <answer> (when the user answered pr-release) }
      })
    }) → { ok, written, errors }
    ```
@@ -958,6 +986,8 @@ After collecting all answers AND confirming the diff preview above:
    | Sections in the run | `pr` value to write |
    |---|---|
    | `pr` only | `pr: { ...<existing [pr] table>, ...assembledPrFromStep3 }` |
+   | `pr-release` only, no question asked (releases are off) | no `pr` write |
+   | `pr` and `pr-release`, no `pr-release` question asked | the same value as `pr` only |
    | `pr-release` only | `pr: { ...<existing [pr] table>, releaseIntent: <answer> }` |
    | both | `pr: { ...<existing [pr] table>, ...assembledPrFromStep3, releaseIntent: <answer> }` |
 
@@ -1137,7 +1167,13 @@ CI scripts needing an update:
 
 Only show sections that were actually created, updated, or migrated. Omit sections that were
 skipped or unchanged. Show the `Deferred` block only when `formsDeferred` is true (Step 0 item 3).
-Always show the `Custom instructions` block. It is the only block that this skill prints for the instruction lists: `/setup` does not edit them.
+Always show the `Custom instructions` block. This rule applies only to runs that reach Step 4.
+The block is a pointer: `/setup` does not edit the lists of the `[instructions]` table. The
+`instructions` list of the `plan-style` section is a different list. Step 3 asks for it when the
+section is chosen, and the `plan-style` summary counts it.
+
+The Setup tab opens only when the dashboard runs. The Setup tab pointer at the end of this step
+gives its URL, or tells the user to run `/sdlc:dashboard` first.
 
 The `CI scripts needing an update` block comes from `ciScriptDrift[]` of the latest drift
 result: the Step 3c re-check when Step 3c made one, else Step 3b's `setup_prepare` call,

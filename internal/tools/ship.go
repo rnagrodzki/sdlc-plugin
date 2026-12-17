@@ -1197,8 +1197,8 @@ func shipApplyReleaseIntent(mode, cliBump, localBump string, steps []string, mer
 	}
 	switch {
 	case cliBump != "" && slices.Contains(steps, "pr"):
-		errs = append(errs, fmt.Sprintf("--bump %q specified but the release intent is %q (%s) — remove --bump, or set [pr] releaseIntent to %q.",
-			cliBump, config.ReleaseIntentOff, releaseIntentOffCause, config.ReleaseIntentAsk))
+		errs = append(errs, fmt.Sprintf("--bump %q specified but the release intent is %q (%s) — remove --bump, or set [pr] releaseIntent to %q.%s",
+			cliBump, config.ReleaseIntentOff, releaseIntentOffCause, config.ReleaseIntentAsk, releaseIntentOffFix))
 	case cliBump == "" && localBump != "":
 		warns = append(warns, fmt.Sprintf("ship.bump %q is ignored: the release intent is %q (%s).", localBump, config.ReleaseIntentOff, releaseIntentOffCause))
 	}

@@ -20,7 +20,7 @@ export const features = [
       { text: 'Harden instructions shape the proposals for each of the 4 hardening surfaces', doc: 'docs/skills/harden/custom-instructions.md' },
       { text: 'Guardrails, review dimensions, templates and the pipeline steps are settings of your project', doc: 'docs/skills/setup/flags-and-sections.md#section-ids' },
       { text: 'Edit the instruction lists of each skill on the Setup page, in the team file or in your own files', doc: 'docs/dashboard.md#custom-instructions' },
-      { text: 'A repo with no releases turns them off in one step: no release question, no label and no release workflow', doc: 'docs/versioning.md#repos-with-no-release-pipeline' },
+      { text: 'A repo with no releases turns them off in one step: no release question, no release label, and CI makes no release', doc: 'docs/versioning.md#repos-with-no-release-pipeline' },
     ],
   },
   {

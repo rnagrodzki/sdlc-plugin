@@ -480,7 +480,8 @@ func checkSetupSaveRequest(in DashboardSetupSaveIn) ([]*setupSaveSection, string
 	// A save with no form change is valid when it has a guardrail change or an
 	// instruction change.
 	if len(in.Changes) == 0 && len(in.Guardrails) == 0 && len(in.Instructions) == 0 {
-		return nil, "", setupRequestError("changes and guardrails are empty", "Change a field or a guardrail, then save.")
+		return nil, "", setupRequestError("changes, guardrails and instructions are empty",
+			"Change a field, a guardrail or an instruction list, then save.")
 	}
 	if err := checkSetupGuardrailRequest(in.Guardrails); err != nil {
 		return nil, "", err

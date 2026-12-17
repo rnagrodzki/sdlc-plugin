@@ -1,11 +1,11 @@
 ## ADDED Requirements
 
 ### Requirement: No new CI file with releases off
-When `[version]` turns releases off (see the `releases-off` spec), the tool SHALL create no file that is not installed, in every mode. Such a file SHALL get `action: skipped`, and the call SHALL add one warning. All other actions SHALL stay the same.
+When `[version]` turns releases off (see the `releases-off` spec), the tool SHALL create no file that is not installed, in every mode. Such a file SHALL get `action: skipped`, and the call SHALL add one warning. When `[version]` cannot be read, the tool SHALL count releases as on and add a warning with the read error. All other actions SHALL stay the same.
 
 #### Scenario: Next step
 - **WHEN** releases are off and at least one file was not created for that reason
-- **THEN** `next` is `Releases are off. To make releases again, set version.tag.enabled or version.versionFile.enabled to true, then run scaffold_ci.` in place of the text of "Next-step guidance"
+- **THEN** `next` is `Releases are off. To make releases again, set version.tag.enabled or version.versionFile.enabled to true, then run scaffold_ci. That run gives the branch protection and push auth steps.` in place of the text of "Next-step guidance"
 
 #### Scenario: Force
 - **WHEN** releases are off, no CI file is installed and `force` is `true`

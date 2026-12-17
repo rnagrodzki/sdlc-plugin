@@ -167,7 +167,8 @@ func DashboardSetupState(root string) (DashboardSetupStateOut, error) {
 		guardrailDoc = configDoc
 	}
 	out.Guardrails = setupStateGuardrails(guardrailDoc, out.Files.Config, addNote)
-	out.Instructions = setupInstructionState(state, out.Files, configDoc, projectDoc, userDoc, addNote)
+	out.Instructions = setupInstructionState(state, out.Files,
+		setupInstructionDocs{team: configDoc, project: projectDoc, user: userDoc}, addNote)
 	if len(notes) > 0 {
 		if out.ConfigError != "" {
 			notes = append([]string{out.ConfigError}, notes...)
