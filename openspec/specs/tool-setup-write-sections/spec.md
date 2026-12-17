@@ -320,6 +320,12 @@ When `version` is in `written`, the tool SHALL run the `scaffold_ci` logic once 
 - **THEN** `scaffold` is omitted
 - **AND** `.github/workflows/release-on-main.yml` is not created
 
+#### Scenario: Version write with releases off
+- **WHEN** `sectionsJson` is `{"version":{"tag.enabled":false,"versionFile.enabled":false}}` in an empty directory
+- **THEN** `ok` is `true`
+- **AND** every `scaffold` entry has `action: "skipped"`
+- **AND** `.github/workflows/release-on-main.yml` is not created
+
 ### Requirement: Project root
 The tool SHALL write `.sdlc-v2/config.toml` and the auto-scaffolded CI files under the active worktree root, SHALL write `.sdlc-v2/local.toml` under the main worktree root, SHALL write the user file at its own path when `target` is `user`, and SHALL use the current working directory for a root that cannot be resolved.
 

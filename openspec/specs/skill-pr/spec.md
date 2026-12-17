@@ -398,7 +398,7 @@ When the invocation prompt holds a valid `Approved PR draft (publish unchanged):
 - **THEN** `pr_apply` still removes it
 
 ### Requirement: Release intent off
-When `PR_CONTEXT.releaseIntentMode` is `"off"` (from `[pr] releaseIntent` via `pr_prepare`), the skill SHALL skip the release intent gate in interactive and `--auto` mode, ask no release question, show no `Release:` line, and call `pr_apply` with no release field and no `skipReleaseCheck`, even when release fields were supplied. `--auto` does not stop for missing release intent. This rule wins over the other release rules of this skill.
+When `PR_CONTEXT.releaseIntentMode` is `"off"` (set in `[pr] releaseIntent`, or because `[version]` turns releases off), the skill SHALL skip the release intent gate in interactive and `--auto` mode, ask no release question, show no `Release:` line, and call `pr_apply` with no release field and no `skipReleaseCheck`, even when release fields were supplied. `--auto` does not stop for missing release intent. This rule wins over the other release rules of this skill.
 
 #### Scenario: Auto run with release intent off
 - **WHEN** `/pr --auto` is invoked with no release intent
@@ -429,3 +429,8 @@ When `PR_CONTEXT.releaseIntentMode` is `"off"` (from `[pr] releaseIntent` via `p
 #### Scenario: Release intent off call
 - **WHEN** `PR_CONTEXT.releaseIntentMode` is `"off"`
 - **THEN** `pr_apply` receives `title`, `body` and `autoMode` and no release field
+
+#### Scenario: Releases off in the version section
+- **WHEN** `/pr` runs, `[pr]` has no `releaseIntent` and `[version]` turns releases off
+- **THEN** the skill asks no release question
+- **AND** the approval step shows no `Release:` line
