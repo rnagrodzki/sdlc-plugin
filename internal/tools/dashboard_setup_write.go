@@ -90,19 +90,22 @@ type DashboardSetupSaveIn struct {
 	// change. A listed section needs 1 to maxGuardrailChangesPerList changes,
 	// each id at most once.
 	Guardrails map[string][]DashboardSetupGuardrailChange `json:"guardrails,omitempty"`
+	// Instructions holds at most maxSetupInstructionChanges changed instruction
+	// lists, each file and key at most once. Omitted or empty: no list change.
+	Instructions []DashboardSetupInstructionChange `json:"instructions,omitempty"`
 }
 
 // DashboardSetupWrite is one section that a save wrote.
 type DashboardSetupWrite struct {
-	Section string `json:"section"`      // form section id, or guardrail section id
-	ID      string `json:"id,omitempty"` // guardrail id; absent for a form section
+	Section string `json:"section"`      // form section id, guardrail section id, or "instructions"
+	ID      string `json:"id,omitempty"` // guardrail id, or "<file>/<key>" of an instruction list; absent for a form section
 	File    string `json:"file"`         // absolute path
 }
 
 // DashboardSetupFailure is one section that a save did not write.
 type DashboardSetupFailure struct {
-	Section    string `json:"section"`      // form section id, or guardrail section id
-	ID         string `json:"id,omitempty"` // guardrail id; absent for a form section
+	Section    string `json:"section"`      // form section id, guardrail section id, or "instructions"
+	ID         string `json:"id,omitempty"` // guardrail id, or "<file>/<key>" of an instruction list; absent for a form section
 	File       string `json:"file"`
 	Message    string `json:"message"`
 	Suggestion string `json:"suggestion,omitempty"` // the recovery step of the error; absent when there is none
@@ -172,7 +175,8 @@ type setupSaveSection struct {
 
 // DashboardSetupSave applies the changes of in to the config files of root.
 // root is the main worktree of the repo. Request, state and value errors
-// change no file.
+// change no file. The instruction lists are written last: a failed write goes
+// to the Failed list of the result.
 func DashboardSetupSave(root string, in DashboardSetupSaveIn) (DashboardSetupSaveOut, error) {
 	if err := checkSetupSaveState(root); err != nil {
 		return DashboardSetupSaveOut{}, err
@@ -181,8 +185,8 @@ func DashboardSetupSave(root string, in DashboardSetupSaveIn) (DashboardSetupSav
 	if err != nil {
 		return DashboardSetupSaveOut{}, err
 	}
-	// One cache serves the form save and the guardrail save, so both give the
-	// same outcome for each state of config.toml.
+	// One cache serves the form save, the guardrail save and the instruction
+	// save, so all give the same outcome for each state of a target file.
 	docs := setupDocCache{}
 	if err := readSetupSaveSections(root, userPath, sections, docs); err != nil {
 		return DashboardSetupSaveOut{}, err
@@ -194,7 +198,16 @@ func DashboardSetupSave(root string, in DashboardSetupSaveIn) (DashboardSetupSav
 	if err != nil {
 		return DashboardSetupSaveOut{}, err
 	}
-	return writeSetupSave(root, userPath, sections, gr)
+	instructions, err := checkSetupInstructions(root, in.Instructions, docs)
+	if err != nil {
+		return DashboardSetupSaveOut{}, err
+	}
+	out, err := writeSetupSave(root, userPath, sections, gr)
+	if err != nil {
+		return DashboardSetupSaveOut{}, err
+	}
+	writeSetupInstructions(root, instructions, &out)
+	return out, nil
 }
 
 // checkSetupSaveState refuses a save in a repo that has no config or a
@@ -464,11 +477,15 @@ func checkSetupSaveRequest(in DashboardSetupSaveIn) ([]*setupSaveSection, string
 		return nil, "", setupRequestError(fmt.Sprintf("changes has %d entries, over the limit of %d", len(in.Changes), maxSetupChanges),
 			fmt.Sprintf("Save at most %d field changes at one time.", maxSetupChanges))
 	}
-	// A save with no form change is valid when it has a guardrail change.
-	if len(in.Changes) == 0 && len(in.Guardrails) == 0 {
+	// A save with no form change is valid when it has a guardrail change or an
+	// instruction change.
+	if len(in.Changes) == 0 && len(in.Guardrails) == 0 && len(in.Instructions) == 0 {
 		return nil, "", setupRequestError("changes and guardrails are empty", "Change a field or a guardrail, then save.")
 	}
 	if err := checkSetupGuardrailRequest(in.Guardrails); err != nil {
+		return nil, "", err
+	}
+	if err := checkSetupInstructionRequest(in.Instructions); err != nil {
 		return nil, "", err
 	}
 	idx := newSetupFormIndex()

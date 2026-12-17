@@ -75,8 +75,8 @@
 
 'use strict';
 
-/** @version 11 — promote-release script version. Bump when behavior changes. */
-const PROMOTE_RELEASE_SCRIPT_VERSION = 11;
+/** @version 12 — promote-release script version. Bump when behavior changes. */
+const PROMOTE_RELEASE_SCRIPT_VERSION = 12;
 
 /**
  * Allowlist for a branch name taken from the environment (RELEASE_BRANCH).
@@ -301,6 +301,13 @@ function parseSimpleToml(content) {
     current[kvMatch[1]] = parseTomlValue(kvMatch[2]);
   }
   return root;
+}
+
+// Same rule as config.VersionReleasesOff (internal/config/config.go).
+function releasesOff(version) {
+  return version?.tag?.enabled === false &&
+    version?.versionFile?.enabled === false &&
+    version?.changelog?.enabled !== true;
 }
 
 /**
@@ -698,6 +705,9 @@ function main() {
   if (!config) {
     fail('No version config found (.sdlc-v2/config.toml). Cannot promote release without versionFile/tagPrefix.');
   }
+  if (releasesOff(config)) {
+    fail('Releases are off in .sdlc-v2/config.toml. Set version.tag.enabled or version.versionFile.enabled to true to promote a release.');
+  }
 
   const tagPrefix = config.tag?.prefix || '';
 
@@ -889,6 +899,7 @@ if (require.main === module) {
 
 module.exports = {
   PROMOTE_RELEASE_SCRIPT_VERSION,
+  releasesOff,
   readAllRCNotes,
   stripRCEntries,
   prependChangelogIfMissing,

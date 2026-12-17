@@ -144,6 +144,31 @@
 .setup-used { margin-left: auto; font: 11.5px var(--font-mono); color: var(--rail-dim); }
 .setup-purpose { margin: 8px 0 14px; max-width: 86ch; font-size: 13px; line-height: 1.5; color: var(--setup-soft); }
 
+/* Release guidance: the status row of the version card, the note of the intent card. */
+.setup-release-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin: 0 0 14px;
+  padding: 10px 14px;
+  border: 1px solid var(--setup-line);
+  border-left-width: 3px;
+  border-radius: 7px;
+  background: var(--setup-well);
+  font-size: 13px;
+  color: var(--ivory);
+}
+.setup-release-status[data-state="on"] { border-left-color: var(--signal-green); }
+.setup-release-status[data-state="off"] { border-left-color: var(--scan-cyan); }
+.setup-release-status[data-state="notset"] { border-left-color: var(--rail-dim); }
+.setup-release-status[data-state="invalid"] { border-left-color: var(--signal-amber); }
+.setup-release-text { flex: 1 1 24ch; min-width: 0; line-height: 1.5; }
+.setup-release-btn { flex: 0 0 auto; }
+.setup-release-note { margin: 0 0 14px; max-width: 86ch; font-size: 12.5px; line-height: 1.5; color: var(--setup-soft); }
+.setup-release-note[hidden] { display: none; }
+.setup-review .setup-release-line { margin: 0 0 14px; font-size: 13px; color: var(--ivory); }
+
 /* Save target of a local.toml section. */
 .setup-target {
   display: flex;

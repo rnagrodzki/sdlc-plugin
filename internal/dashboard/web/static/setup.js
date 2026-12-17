@@ -1203,11 +1203,129 @@
     return { node: box, buttons: buttons, note: note };
   }
 
+  // --- Release guidance -----------------------------------------------------------
+  // The version card shows what its switches mean for releases. The state comes
+  // from the form values, so the user sees the result before the save.
+
+  var RELEASE_TEXT = {
+    off: 'The repo makes no releases. /pr and /ship ask no release question, and PRs get no release label.',
+    notset: 'No release setting is saved. /pr asks for a release level on each PR.',
+    invalid: 'This combination is not valid. Turn on the git tag or the version file, or turn releases off.',
+  };
+  var RELEASE_BUTTON = { on: 'Turn releases off', off: 'Turn releases on', notset: 'Turn releases off', invalid: 'Turn releases off' };
+  var RELEASE_NOTE = {
+    notset: 'Releases are off in the version card, so this counts as "off".',
+    ask: 'Releases are off in the version card. /pr still asks for a release level, but CI makes no release.',
+  };
+  var RELEASE_OFF_LINE = 'After this save, the repo makes no releases.';
+
+  function releaseSection() {
+    return formSections.filter(function (sec) {
+      return sec.id === 'version';
+    })[0];
+  }
+
+  // The release state of the draft values of the version card.
+  function releaseStateOfForm() {
+    var st = cur();
+    return sv.releaseState(st && st.draft ? st.draft.version : {});
+  }
+
+  function releaseStatusText(state) {
+    if (state !== 'on') return RELEASE_TEXT[state];
+    var draft = cur().draft.version || {};
+    var on = [];
+    if (draft['tag.enabled'] === true) on.push('git tag');
+    if (draft['versionFile.enabled'] === true) on.push('version file');
+    return 'Releases are on: ' + on.join(', ') + '.';
+  }
+
+  // The button writes the form values of its table. Each field keeps its Undo link.
+  function releaseSwitch(state) {
+    var sec = releaseSection();
+    if (!sec) return;
+    var names = state === 'off' ? ['tag.enabled'] : ['tag.enabled', 'versionFile.enabled', 'changelog.enabled'];
+    names.forEach(function (name) {
+      var field = sec.fields.filter(function (f) {
+        return f.name === name;
+      })[0];
+      if (field) setValue(sec, field, state === 'off');
+    });
+  }
+
+  function releaseStatusRow() {
+    var row = h('div', 'setup-release-status');
+    var text = h('span', 'setup-release-text');
+    var btn = button('setup-btn setup-release-btn');
+    row.setAttribute('role', 'status');
+    btn.addEventListener('click', function () {
+      releaseSwitch(releaseStateOfForm());
+    });
+    add(row, text, btn);
+    ui.refs.release = ui.refs.release || {};
+    ui.refs.release.row = row;
+    ui.refs.release.text = text;
+    ui.refs.release.button = btn;
+    return row;
+  }
+
+  // The note of the pr-release card. It shows while releases are off in the form.
+  function releaseNote() {
+    var note = h('p', 'setup-release-note');
+    var text = h('span', 'setup-release-note-text');
+    var link = button('setup-link', 'Go to the version card');
+    link.addEventListener('click', function () {
+      var node = doc.getElementById('setup-sec-version');
+      if (node) node.scrollIntoView({ block: 'start', behavior: 'auto' });
+      if (ui.refs.release && ui.refs.release.button) ui.refs.release.button.focus();
+    });
+    note.hidden = true;
+    add(note, text, doc.createTextNode(' '), link);
+    ui.refs.release = ui.refs.release || {};
+    ui.refs.release.note = note;
+    ui.refs.release.noteText = text;
+    return note;
+  }
+
+  // The note text for the intent card, or '' for no note.
+  function releaseNoteText(state) {
+    if (state !== 'off') return '';
+    var intent = cur().draft['pr-release'] ? cur().draft['pr-release'].releaseIntent : undefined;
+    if (intent === undefined) return RELEASE_NOTE.notset;
+    return intent === 'ask' ? RELEASE_NOTE.ask : '';
+  }
+
+  // The line above the rows of the review dialog, or '' for no line.
+  function releaseReviewLine() {
+    var state = releaseStateOfForm();
+    if (state === 'off') return RELEASE_OFF_LINE;
+    return state === 'invalid' ? RELEASE_TEXT.invalid : '';
+  }
+
+  // Draws the status row of the version card and the note of the intent card.
+  function refreshReleaseStatus() {
+    var r = ui.refs && ui.refs.release;
+    if (!r || !cur()) return;
+    var state = releaseStateOfForm();
+    if (r.row) {
+      r.row.setAttribute('data-state', state);
+      r.text.textContent = releaseStatusText(state);
+      r.button.textContent = RELEASE_BUTTON[state];
+    }
+    if (r.note) {
+      var note = releaseNoteText(state);
+      r.noteText.textContent = note;
+      r.note.hidden = !note;
+    }
+  }
+
   function buildSection(sec) {
     var card = h('section', 'setup-sec list-panel');
     var ref = { node: card, groups: [], target: null, note: h('p', 'setup-hidden-note') };
     card.id = 'setup-sec-' + sec.id;
     add(card, buildHead(sec, sec.configFile), h('p', 'setup-purpose', sec.purpose));
+    if (sec.id === 'version') card.appendChild(releaseStatusRow());
+    if (sec.id === 'pr-release') card.appendChild(releaseNote());
     if (isLocal(sec)) {
       ref.target = buildTarget(sec);
       card.appendChild(ref.target.node);
@@ -1761,6 +1879,7 @@
       perSource[list.length ? 'config' : 'default']++;
     });
     errors += grErrorCount();
+    refreshReleaseStatus();
 
     ui.refs.views.all.count.textContent = String(total);
     ui.refs.views.changed.count.textContent = String(changes.length);
@@ -1835,6 +1954,8 @@
       add(stall, h('b', '', 'PIPELINE STALLED'), h('span', '', 'A pipeline is stalled in this repo. A save can change how its next steps run.'));
       nodes.push(stall);
     }
+    var releaseLine = releaseReviewLine();
+    if (releaseLine) nodes.push(h('p', 'setup-release-line', releaseLine));
     changes.forEach(function (c) {
       if (files.indexOf(c.file) === -1) files.push(c.file);
     });

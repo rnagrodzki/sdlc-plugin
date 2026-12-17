@@ -1872,6 +1872,189 @@ func TestBrowserE2E_Setup(t *testing.T) {
 	}
 }
 
+// Selectors of the release guidance on the Setup tab.
+const (
+	browserReleaseRow    = "#setup-sec-version .setup-release-status"
+	browserReleaseBtn    = browserReleaseRow + " .setup-release-btn"
+	browserReleaseNote   = "#setup-sec-pr-release .setup-release-note"
+	browserReleaseIntent = `#setup-sec-pr-release [data-key="pr-release/releaseIntent"]`
+)
+
+// browserReleaseWait waits until the status row has the state and the button
+// text, and the status text equals text.
+func browserReleaseWait(page *browserPage, state, text, button string) {
+	page.t.Helper()
+	page.wait("the release status "+state, `(function () {
+		var r = document.querySelector(`+browserJSON(browserReleaseRow)+`);
+		var b = document.querySelector(`+browserJSON(browserReleaseBtn)+`);
+		return !!r && !!b && r.getAttribute('data-state') === `+browserJSON(state)+` &&
+			r.querySelector('.setup-release-text').textContent === `+browserJSON(text)+` &&
+			b.textContent === `+browserJSON(button)+`;
+	})()`)
+}
+
+// browserReleaseNoteWait waits until the note of the intent card is hidden (text
+// is "") or shows text.
+func browserReleaseNoteWait(page *browserPage, text string) {
+	page.t.Helper()
+	page.wait("the release note "+text, `(function () {
+		var n = document.querySelector(`+browserJSON(browserReleaseNote)+`);
+		if (!n) return false;
+		if (`+browserJSON(text)+` === '') return n.hidden;
+		return !n.hidden && n.querySelector('.setup-release-note-text').textContent === `+browserJSON(text)+`;
+	})()`)
+}
+
+// TestBrowserE2E_SetupRelease drives the release guidance of the Setup tab: the
+// status row of the version card, its button, the note of the intent card, the
+// line of the review dialog, and the save with releases off.
+//
+// With no Chrome the test fails when CI is set, else it skips.
+// TestBrowserE2E_SetupReleaseNotSet covers the "notset" state of the version
+// card: no release setting is saved.
+func TestBrowserE2E_SetupReleaseNotSet(t *testing.T) {
+	t.Setenv(config.UserConfigPathEnv, filepath.Join(t.TempDir(), "local.toml"))
+	isolateCacheDir(t)
+	chrome := browserPath(t)
+
+	const (
+		textNotSet = "No release setting is saved. /pr asks for a release level on each PR."
+		textOff    = "The repo makes no releases. /pr and /ship ask no release question, and PRs get no release label."
+	)
+
+	repoA := t.TempDir()
+	e2eWriteFile(t, filepath.Join(repoA, ".sdlc-v2", "config.toml"), "[pr]\nreleaseIntent = \"ask\"\n")
+	base, page := browserLaunch(t, chrome, []string{repoA})
+	page.do("open the Setup tab", chromedp.Navigate(base+"/#setup"))
+	browserReleaseWait(page, "notset", textNotSet, "Turn releases off")
+	page.click("Turn releases off", browserReleaseBtn)
+	browserReleaseWait(page, "off", textOff, "Turn releases on")
+}
+
+// TestBrowserE2E_SetupReleaseInvalid covers the "invalid" state of the version
+// card: a combination that the config check refuses.
+func TestBrowserE2E_SetupReleaseInvalid(t *testing.T) {
+	t.Setenv(config.UserConfigPathEnv, filepath.Join(t.TempDir(), "local.toml"))
+	isolateCacheDir(t)
+	chrome := browserPath(t)
+
+	const (
+		textInvalid = "This combination is not valid. Turn on the git tag or the version file, or turn releases off."
+		textOff     = "The repo makes no releases. /pr and /ship ask no release question, and PRs get no release label."
+	)
+
+	repo := t.TempDir()
+	e2eWriteFile(t, filepath.Join(repo, ".sdlc-v2", "config.toml"),
+		"[version.tag]\nenabled = false\n[version.versionFile]\nenabled = false\n[version.changelog]\nenabled = true\n")
+	base, page := browserLaunch(t, chrome, []string{repo})
+	page.do("open the Setup tab", chromedp.Navigate(base+"/#setup"))
+	browserReleaseWait(page, "invalid", textInvalid, "Turn releases off")
+
+	// One unrelated change makes the save possible. The review names the
+	// invalid state and still allows the save.
+	page.click("the ask option of releaseIntent", browserReleaseIntent+` [data-opt="ask"]`)
+	page.click("Review and save", browserSetupSave)
+	page.wait("the review dialog", `document.getElementById('setup-review').open`)
+	if got := page.text("#setup-review-body .setup-release-line"); got != textInvalid {
+		t.Errorf("review line = %q; want %q", got, textInvalid)
+	}
+	page.click("Cancel in the review dialog", "#setup-review-cancel")
+	page.wait("the review dialog to close", `!document.getElementById('setup-review').open`)
+
+	page.click("Turn releases off", browserReleaseBtn)
+	browserReleaseWait(page, "off", textOff, "Turn releases on")
+}
+
+func TestBrowserE2E_SetupRelease(t *testing.T) {
+	t.Setenv(config.UserConfigPathEnv, filepath.Join(t.TempDir(), "local.toml"))
+	isolateCacheDir(t)
+	chrome := browserPath(t)
+
+	repo := t.TempDir()
+	configPath := filepath.Join(repo, ".sdlc-v2", "config.toml")
+	e2eWriteFile(t, configPath, "[version.tag]\nenabled = true\n")
+	base, page := browserLaunch(t, chrome, []string{repo})
+
+	const (
+		textOn   = "Releases are on: git tag."
+		textOff  = "The repo makes no releases. /pr and /ship ask no release question, and PRs get no release label."
+		noteNone = `Releases are off in the version card, so this counts as "off".`
+		noteAsk  = "Releases are off in the version card. /pr still asks for a release level, but CI makes no release."
+	)
+
+	// Step 1: the version card shows the state "on" and the status row is a live region.
+	page.do("open the Setup tab", chromedp.Navigate(base+"/#setup"))
+	browserReleaseWait(page, "on", textOn, "Turn releases off")
+	if got := browserMust[string](page, "role of the status row", `document.querySelector(`+browserJSON(browserReleaseRow)+`).getAttribute('role')`); got != "status" {
+		t.Errorf("role of the status row = %q; want status", got)
+	}
+	browserReleaseNoteWait(page, "")
+
+	// Step 2: the button writes three form values. The note of the intent card
+	// follows the state and the intent in the form.
+	page.click("Turn releases off", browserReleaseBtn)
+	browserReleaseWait(page, "off", textOff, "Turn releases on")
+	page.wait("three unsaved changes", `document.getElementById('n-setup').textContent === '3'`)
+	browserReleaseNoteWait(page, noteNone)
+	page.click("the ask option of releaseIntent", browserReleaseIntent+` [data-opt="ask"]`)
+	browserReleaseNoteWait(page, noteAsk)
+	page.click("Undo of releaseIntent", browserReleaseIntent+` .setup-f-meta .setup-link`)
+	browserReleaseNoteWait(page, noteNone)
+
+	// Step 3: the button works from the keyboard. Turn releases on sets the tag only.
+	page.do("press Enter on the button", chromedp.SendKeys(chromedp.CSS(browserReleaseBtn), "\r"))
+	browserReleaseWait(page, "on", textOn, "Turn releases off")
+	browserReleaseNoteWait(page, "")
+	if !browserMust[bool](page, "focus on the button", `document.activeElement === document.querySelector(`+browserJSON(browserReleaseBtn)+`)`) {
+		t.Error("the button lost the focus after the key press")
+	}
+
+	// Step 4: the user undoes one value in the form. The state follows the form.
+	page.click("Undo of versionFile.enabled", `#setup-sec-version [data-key="version/versionFile.enabled"] .setup-f-meta .setup-link`)
+	browserReleaseWait(page, "on", textOn, "Turn releases off")
+	page.click("Turn releases off", browserReleaseBtn)
+	browserReleaseWait(page, "off", textOff, "Turn releases on")
+
+	// Step 5: the review dialog names the result. The save stores the three values.
+	page.click("Review and save", browserSetupSave)
+	page.wait("the review dialog", `document.getElementById('setup-review').open`)
+	if got := page.text("#setup-review-body .setup-release-line"); got != "After this save, the repo makes no releases." {
+		t.Errorf("review line = %q", got)
+	}
+	page.click("Save in the review dialog", "#setup-review-ok")
+	page.wait("the save note", `(function () {
+		var n = document.querySelector(`+browserJSON(browserSetupNote)+`);
+		return !!n && n.textContent.indexOf('Saved 3 changes.') === 0;
+	})()`)
+	page.wait("no config problem", `!Array.from(document.querySelectorAll('.setup-warn')).some(function (n) {
+		return !n.hidden && n.textContent.indexOf('CONFIG PROBLEM') !== -1;
+	})`)
+	if _, err := config.Read(repo); err != nil {
+		t.Errorf("config.Read after the save: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(repo, ".github")); !os.IsNotExist(err) {
+		t.Errorf(".github after the save: %v; want it absent", err)
+	}
+	var saved struct {
+		Version map[string]map[string]any `toml:"version"`
+	}
+	if err := toml.Unmarshal([]byte(browserReadFile(t, configPath)), &saved); err != nil {
+		t.Fatalf("parse config.toml: %v", err)
+	}
+	for _, key := range []string{"tag", "versionFile", "changelog"} {
+		if got := saved.Version[key]["enabled"]; got != false {
+			t.Errorf("version.%s.enabled = %v; want false", key, got)
+		}
+	}
+
+	// Step 6: after a reload the state is still "off".
+	page.do("reload the page", chromedp.Reload())
+	browserReleaseWait(page, "off", textOff, "Turn releases on")
+	page.wait("no config problem after the reload", `!Array.from(document.querySelectorAll('.setup-warn')).some(function (n) {
+		return !n.hidden && n.textContent.indexOf('CONFIG PROBLEM') !== -1;
+	})`)
+}
+
 // browserSetupFileCounts is the count of each file chip of the Setup bar.
 type browserSetupFileCounts struct {
 	Any     int `json:"any"`
