@@ -1002,6 +1002,25 @@ func TestDashboardSetupSave_CIFiles(t *testing.T) {
 	}
 }
 
+// TestDashboardSetupSave_ReleasesOff saves both release switches as "no" and
+// checks that the file is valid for config.Read and that no CI file is created.
+func TestDashboardSetupSave_ReleasesOff(t *testing.T) {
+	root, _ := saveRepo(t, "[version.tag]\nenabled = true\n", "", "")
+	out := saveOK(t, root, DashboardSetupSaveIn{Changes: []DashboardSetupChange{
+		saveSet("version", "tag.enabled", false),
+		saveSet("version", "versionFile.enabled", false),
+	}})
+	if out.CIFiles == nil || len(out.CIFiles) != 0 {
+		t.Errorf("ciFiles = %v, want []", out.CIFiles)
+	}
+	if _, err := config.Read(root); err != nil {
+		t.Errorf("config.Read after the save: %v", err)
+	}
+	if scaffoldFileExists(filepath.Join(root, ".github")) {
+		t.Error(".github was created")
+	}
+}
+
 // TestSetupParity_ToolAndSave runs one state of the target file through
 // setup_write_sections and through the save of the page, and compares the
 // results as the parity table states.

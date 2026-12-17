@@ -1783,3 +1783,225 @@ func scaffoldPayloadVersion(t *testing.T, key string) int {
 	t.Fatalf("no manifest entry for payload %q", key)
 	return 0
 }
+
+// --- releases off ---
+
+const releasesOffTOML = "[version.tag]\nenabled = false\n\n[version.versionFile]\nenabled = false\n"
+
+// writeReleasesConfig writes TOML to the config file of root.
+func writeReleasesConfig(t *testing.T, root, toml string) {
+	t.Helper()
+	writeFile(t, filepath.Join(root, paths.DataDir, "config.toml"), toml)
+}
+
+// TestScaffoldCI_ReleasesOff_CreatesNothing verifies that with both switches
+// off and no CI file installed, each mode writes no file and gives one warning.
+func TestScaffoldCI_ReleasesOff_CreatesNothing(t *testing.T) {
+	modes := map[string]scaffoldOptions{
+		scaffoldModeDefault:        {},
+		scaffoldModeForce:          {Force: true},
+		scaffoldModeUpdateOutdated: {UpdateOutdated: true},
+	}
+	for name, opts := range modes {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			writeReleasesConfig(t, root, releasesOffTOML)
+
+			out, err := scaffoldCIWith(root, opts, noGhExec)
+			if err != nil {
+				t.Fatalf("scaffoldCIWith: %v", err)
+			}
+			if len(out.Files) != len(scaffoldManifest) {
+				t.Fatalf("expected %d file reports, got %d", len(scaffoldManifest), len(out.Files))
+			}
+			for _, f := range out.Files {
+				if f.Action != "skipped" {
+					t.Errorf("%s: expected 'skipped', got %q", f.Path, f.Action)
+				}
+				if scaffoldFileExists(filepath.Join(root, f.Path)) {
+					t.Errorf("%s: a file was written", f.Path)
+				}
+			}
+			if !reflect.DeepEqual(out.Warnings, []string{releasesOffWarning}) {
+				t.Errorf("warnings = %v, want only %q", out.Warnings, releasesOffWarning)
+			}
+			if want := "Releases are off in .sdlc-v2/config.toml: no new CI file was created."; releasesOffWarning != want {
+				t.Errorf("warning text = %q, want %q", releasesOffWarning, want)
+			}
+			if want := "Releases are off. To make releases again, set version.tag.enabled or version.versionFile.enabled to true, then run scaffold_ci."; out.Next != want {
+				t.Errorf("next = %q, want %q", out.Next, want)
+			}
+			if _, err := os.Stat(filepath.Join(root, ".github")); err == nil {
+				t.Error(".github folder was created")
+			}
+		})
+	}
+}
+
+// TestScaffoldCI_ReleasesOff_KeepsInstalledFiles verifies that with both
+// switches off, an installed old file still gets its outdated, overwritten or
+// migrated action.
+func TestScaffoldCI_ReleasesOff_KeepsInstalledFiles(t *testing.T) {
+	outdatedRel := filepath.Join(".github", "workflows", "release-on-main.yml")
+	legacyRel := filepath.Join(".github", "scripts", "check-changelog.js")
+	newChangelogRel := filepath.Join(".github", "scripts", "check-changelog.cjs")
+
+	setup := func(t *testing.T) string {
+		root := t.TempDir()
+		writeReleasesConfig(t, root, releasesOffTOML)
+		writeFile(t, filepath.Join(root, outdatedRel), "# release-on-main-version: 1\n")
+		writeFile(t, filepath.Join(root, legacyRel), "// legacy\n")
+		return root
+	}
+
+	t.Run("default", func(t *testing.T) {
+		root := setup(t)
+		out, err := scaffoldCIWith(root, scaffoldOptions{}, noGhExec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		actions := scaffoldActions(out)
+		if actions[outdatedRel] != "outdated" || actions[newChangelogRel] != "outdated" {
+			t.Errorf("actions = %v, want outdated for the old files", actions)
+		}
+		joined := strings.Join(out.Warnings, "\n")
+		if !strings.Contains(joined, outdatedRel+" is outdated") || !strings.Contains(joined, "Legacy file found") {
+			t.Errorf("outdated warnings missing: %v", out.Warnings)
+		}
+		if !strings.Contains(joined, releasesOffWarning) {
+			t.Errorf("releases off warning missing: %v", out.Warnings)
+		}
+	})
+
+	t.Run("updateOutdated", func(t *testing.T) {
+		root := setup(t)
+		out, err := scaffoldCIWith(root, scaffoldOptions{UpdateOutdated: true}, noGhExec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		actions := scaffoldActions(out)
+		if actions[outdatedRel] != "overwritten" || actions[newChangelogRel] != "migrated" {
+			t.Errorf("actions = %v, want overwritten and migrated", actions)
+		}
+		if scaffoldFileExists(filepath.Join(root, legacyRel)) {
+			t.Error("legacy file stays after the migration")
+		}
+	})
+
+	t.Run("force", func(t *testing.T) {
+		root := setup(t)
+		out, err := scaffoldCIWith(root, scaffoldOptions{Force: true}, noGhExec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		actions := scaffoldActions(out)
+		if actions[outdatedRel] != "overwritten" || actions[newChangelogRel] != "migrated" {
+			t.Errorf("actions = %v, want overwritten and migrated", actions)
+		}
+	})
+}
+
+// TestScaffoldCI_ReleasesOnOrUnreadable_CreatesFiles verifies that with
+// releases on, with changelog on, or with a [version] table that cannot be
+// read, scaffold_ci creates every file as before.
+func TestScaffoldCI_ReleasesOnOrUnreadable_CreatesFiles(t *testing.T) {
+	cases := map[string]string{
+		"tag on":       "[version.tag]\nenabled = true\n\n[version.versionFile]\nenabled = false\n",
+		"changelog on": releasesOffTOML + "\n[version.changelog]\nenabled = true\n",
+		"no version":   "[jira]\ndefaultProject = \"A\"\n",
+		"unreadable":   "[version\n",
+	}
+	for name, toml := range cases {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			writeReleasesConfig(t, root, toml)
+			out, err := scaffoldCIWith(root, scaffoldOptions{}, noGhExec)
+			if err != nil {
+				t.Fatalf("scaffoldCIWith: %v", err)
+			}
+			for _, f := range out.Files {
+				if f.Action != "created" {
+					t.Errorf("%s: expected 'created', got %q", f.Path, f.Action)
+				}
+			}
+			for _, w := range out.Warnings {
+				if w == releasesOffWarning {
+					t.Errorf("unexpected releases off warning")
+				}
+			}
+			if strings.HasPrefix(out.Next, "Releases are off") {
+				t.Errorf("unexpected releases off next text: %s", out.Next)
+			}
+		})
+	}
+}
+
+// TestCIScriptDrift_ReleasesOff verifies that with both switches off a file
+// that is not installed has no drift entry, and an installed file keeps its
+// entry.
+func TestCIScriptDrift_ReleasesOff(t *testing.T) {
+	root := t.TempDir()
+	writeReleasesConfig(t, root, releasesOffTOML)
+
+	entries, err := ciScriptDrift(root)
+	if err != nil {
+		t.Fatalf("ciScriptDrift: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("expected no entry, got %v", entries)
+	}
+
+	outdatedRel := filepath.Join(".github", "workflows", "release-on-main.yml")
+	writeFile(t, filepath.Join(root, outdatedRel), "# release-on-main-version: 1\n")
+	legacyRel := filepath.Join(".github", "scripts", "check-changelog.js")
+	writeFile(t, filepath.Join(root, legacyRel), "// legacy\n")
+
+	entries, err = ciScriptDrift(root)
+	if err != nil {
+		t.Fatalf("ciScriptDrift: %v", err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("expected 2 entries, got %v", entries)
+	}
+	for _, e := range entries {
+		if e.Action != "outdated" {
+			t.Errorf("%s: expected 'outdated', got %q", e.Script, e.Action)
+		}
+	}
+
+	// With releases on, the same project has a missing entry again.
+	writeReleasesConfig(t, root, "[version.tag]\nenabled = true\n")
+	entries, err = ciScriptDrift(root)
+	if err != nil {
+		t.Fatalf("ciScriptDrift: %v", err)
+	}
+	if len(entries) != len(scaffoldManifest) {
+		t.Errorf("releases on: expected %d entries, got %d", len(scaffoldManifest), len(entries))
+	}
+}
+
+// TestSetupPrepareAndValidate_ReleasesOff_NoMissingCIFile verifies that
+// setup_prepare and validate report no missing CI file with both switches off.
+func TestSetupPrepareAndValidate_ReleasesOff_NoMissingCIFile(t *testing.T) {
+	root := t.TempDir()
+	writeReleasesConfig(t, root, releasesOffTOML)
+
+	out, err := setupPrepare(root, SetupPrepareIn{})
+	if err != nil {
+		t.Fatalf("setupPrepare: %v", err)
+	}
+	if out.CIScriptDriftError != "" {
+		t.Fatalf("ciScriptDriftError = %q", out.CIScriptDriftError)
+	}
+	if out.CIScriptDrift == nil || len(out.CIScriptDrift) != 0 {
+		t.Errorf("ciScriptDrift = %v, want an empty list", out.CIScriptDrift)
+	}
+
+	findings, err := validateCIScriptDrift(root)
+	if err != nil {
+		t.Fatalf("validateCIScriptDrift: %v", err)
+	}
+	if len(findings) != 0 {
+		t.Errorf("findings = %v, want none", findings)
+	}
+}

@@ -182,7 +182,7 @@ type SetupPrepareOut struct {
 	// against the version currently embedded in this binary (Task 3, R2).
 	// Best-effort: when the comparison fails it is empty and
 	// CIScriptDriftError holds the error, so setup_prepare does not fail.
-	CIScriptDrift []CIScriptDriftEntry `json:"ciScriptDrift" jsonschema_description:"One entry per scaffold_ci-managed CI file: script, installedVersion, currentVersion and action (current, outdated or missing). An empty list has two meanings: read ciScriptDriftError first. When ciScriptDriftError is set, the check failed and the list holds no result."`
+	CIScriptDrift []CIScriptDriftEntry `json:"ciScriptDrift" jsonschema_description:"One entry per scaffold_ci-managed CI file. With releases off, a file that is not installed has no entry. An entry has script, installedVersion, currentVersion and action (current, outdated or missing). An empty list has two meanings: read ciScriptDriftError first. When ciScriptDriftError is set, the check failed and the list holds no result."`
 	// CIScriptDriftError holds the drift check error and its Suggestion.
 	// Absent when the check works.
 	CIScriptDriftError string `json:"ciScriptDriftError,omitempty" jsonschema_description:"Set only when the CI script drift check failed (for example an installed CI file above the read limit of scaffold_ci, or a file that cannot be read): the error message, then its Suggestion. ciScriptDrift is then empty. Omitted when the check works."`

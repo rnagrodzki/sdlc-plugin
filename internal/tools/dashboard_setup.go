@@ -82,6 +82,8 @@ type DashboardSetupStateOut struct {
 	// Guardrails maps "plan.guardrails" and "execute.guardrails" to the
 	// guardrails of config.toml, sorted by id. Each list is [] when empty.
 	Guardrails map[string][]DashboardGuardrail `json:"guardrails"`
+	// Instructions holds the instruction lists of the three config files.
+	Instructions DashboardSetupInstructions `json:"instructions"`
 }
 
 // DashboardSetupFields returns the full field list: every section of
@@ -165,6 +167,7 @@ func DashboardSetupState(root string) (DashboardSetupStateOut, error) {
 		guardrailDoc = configDoc
 	}
 	out.Guardrails = setupStateGuardrails(guardrailDoc, out.Files.Config, addNote)
+	out.Instructions = setupInstructionState(state, out.Files, configDoc, projectDoc, userDoc, addNote)
 	if len(notes) > 0 {
 		if out.ConfigError != "" {
 			notes = append([]string{out.ConfigError}, notes...)

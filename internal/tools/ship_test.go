@@ -3971,9 +3971,9 @@ func TestShipPrepare_ReleaseIntent(t *testing.T) {
 		offCfg     = "[pr]\nreleaseIntent = \"off\"\n"
 		offRCCfg   = offCfg + "[version]\npreRelease = \"rc\"\n"
 		offPolCfg  = offCfg + "[version]\npreReleasePolicy = \"always-rc\"\n"
-		bumpOffErr = `--bump "minor" specified but [pr] releaseIntent is "off" — remove --bump, or set [pr] releaseIntent to "ask".`
+		bumpOffErr = `--bump "minor" specified but the release intent is "off" (` + releaseIntentOffCause + `) — remove --bump, or set [pr] releaseIntent to "ask".`
 		bumpNoPR   = `--bump "minor" specified but pr step is skipped — resolve by removing --bump or adding "pr" to ship.steps.`
-		offNext    = `Release intent is off ([pr] releaseIntent): skip step 6b and send no release fields to pr. Call ship_state with action:"begin-step" for the first step in flags.steps.`
+		offNext    = `The release intent is off: skip step 6b and send no release fields to pr. Call ship_state with action:"begin-step" for the first step in flags.steps.`
 		askNext    = `Confirm release level, then call ship_state with action:"begin-step" for the first step in flags.steps.`
 		errorsNext = "Fix the errors above, then call ship_prepare again."
 		badValue   = `[pr] releaseIntent in .sdlc-v2/config.toml is %s; allowed values are "ask" and "off". Set [pr] releaseIntent to "ask" or "off", or delete the key, then call ship_prepare again.`
@@ -4009,17 +4009,17 @@ func TestShipPrepare_ReleaseIntent(t *testing.T) {
 		},
 		{
 			name: "off with local ship.bump", cfg: offCfg, local: "[ship]\nbump = \"minor\"\n",
-			wantMode: "off", wantWarning: `ship.bump "minor" is ignored: [pr] releaseIntent is "off".`, wantNext: offNext,
+			wantMode: "off", wantWarning: `ship.bump "minor" is ignored: the release intent is "off" (` + releaseIntentOffCause + `).`, wantNext: offNext,
 		},
 		{name: "off with preRelease and no bump input", cfg: offRCCfg, wantMode: "off", wantNext: offNext},
 		{name: "off with preReleasePolicy and no bump input", cfg: offPolCfg, wantMode: "off", wantNext: offNext},
 		{
 			name: "off with preRelease over local ship.bump", cfg: offRCCfg, local: "[ship]\nbump = \"minor\"\n",
-			wantMode: "off", wantWarning: `ship.bump "minor" is ignored: [pr] releaseIntent is "off".`, wantNext: offNext,
+			wantMode: "off", wantWarning: `ship.bump "minor" is ignored: the release intent is "off" (` + releaseIntentOffCause + `).`, wantNext: offNext,
 		},
 		{
 			name: "off with preReleasePolicy over local ship.bump", cfg: offPolCfg, local: "[ship]\nbump = \"minor\"\n",
-			wantMode: "off", wantWarning: `ship.bump "minor" is ignored: [pr] releaseIntent is "off".`, wantNext: offNext,
+			wantMode: "off", wantWarning: `ship.bump "minor" is ignored: the release intent is "off" (` + releaseIntentOffCause + `).`, wantNext: offNext,
 		},
 		{
 			name: "pr section does not parse", cfg: "[pr\nreleaseIntent = \"off\"\n", wantMode: "",
@@ -4046,7 +4046,7 @@ func TestShipPrepare_ReleaseIntent(t *testing.T) {
 			}) {
 				t.Errorf("Errors = %q, want one entry %q...%q", out.Errors, tc.wantErrPrefix, tc.wantErrSuffix)
 			}
-			if hits := errorsContaining(out.Warnings, "is ignored: [pr] releaseIntent"); tc.wantWarning == "" {
+			if hits := errorsContaining(out.Warnings, "is ignored: the release intent"); tc.wantWarning == "" {
 				if len(hits) != 0 {
 					t.Errorf("Warnings = %v, want no releaseIntent warning", out.Warnings)
 				}
@@ -4085,7 +4085,7 @@ func TestRegisteredShipPrepare_ReleaseIntentMode(t *testing.T) {
 		{name: "absent", wantLine: "- releaseIntentMode: ask"},
 		{
 			name: "off", cfg: "[pr]\nreleaseIntent = \"off\"\n", local: "[ship]\nbump = \"minor\"\n",
-			wantLine: "- releaseIntentMode: off", wantText: `ship.bump "minor" is ignored: [pr] releaseIntent is "off".`,
+			wantLine: "- releaseIntentMode: off", wantText: `ship.bump "minor" is ignored: the release intent is "off" (` + releaseIntentOffCause + `).`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

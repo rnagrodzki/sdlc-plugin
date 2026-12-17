@@ -195,6 +195,119 @@
   }
 
   /**
+   * The release state of the version card. The rule is the same as the Go
+   * rule in internal/config (cases: internal/config/testdata/releases-off-cases.json):
+   * - on: tag.enabled or versionFile.enabled is true;
+   * - off: both are false, and changelog.enabled is not true;
+   * - notset: the card has no value at all;
+   * - invalid: each other case, for example one switch absent or not a boolean.
+   * @param {Object<string, *>} version draft values of the version card, for example {'tag.enabled': false}
+   * @returns {'on'|'off'|'notset'|'invalid'}
+   */
+  function releaseState(version) {
+    var v = version || {};
+    var set = Object.keys(v).some(function (key) {
+      return v[key] !== undefined && v[key] !== null;
+    });
+    if (!set) return 'notset';
+    var tag = v['tag.enabled'];
+    var file = v['versionFile.enabled'];
+    if (tag === true || file === true) return 'on';
+    if (tag === false && file === false && v['changelog.enabled'] !== true) return 'off';
+    return 'invalid';
+  }
+
+  var INSTRUCTION_FILES = ['team', 'project', 'user'];
+
+  /**
+   * One entry of an instruction list, with the four keys that the save sends.
+   * @param {object} entry
+   * @returns {{text: string, normalQuestions: boolean, criticalQuestions: boolean, onQuestionNotAllowed: string}}
+   */
+  function instructionEntry(entry) {
+    return {
+      text: entry.text,
+      normalQuestions: entry.normalQuestions,
+      criticalQuestions: entry.criticalQuestions,
+      onQuestionNotAllowed: entry.onQuestionNotAllowed,
+    };
+  }
+
+  /**
+   * The instruction changes between the disk lists and the lists of the form,
+   * as the instructions field of POST /api/setup-save. A list is one value:
+   * - a list of the draft that is not on disk, or that has other entries than
+   *   the disk list, gives set with all of its entries;
+   * - a list of the disk that the draft does not have gives remove;
+   * - a list that has its first value again gives nothing.
+   * The hash is the hash of the disk list, and '' for a key that is not on disk.
+   * @param {Object<string, Object<string, {hash: string, entries: object[]}>>} base
+   *   file (team, project, user) -> key -> disk list
+   * @param {Object<string, Object<string, {hash?: string, entries: object[]}>>} draft
+   *   same shape, for the lists of the form
+   * @returns {{file: string, key: string, op: 'set'|'remove', hash: string, entries?: object[]}[]}
+   *   [] when nothing changed
+   */
+  function instructionChanges(base, draft) {
+    var out = [];
+    INSTRUCTION_FILES.forEach(function (file) {
+      var disk = (base && base[file]) || {};
+      var form = (draft && draft[file]) || {};
+      var keys = Object.keys(disk);
+      Object.keys(form).forEach(function (key) {
+        if (keys.indexOf(key) < 0) keys.push(key);
+      });
+      keys.sort().forEach(function (key) {
+        var was = disk[key];
+        var now = form[key];
+        var hash = was && was.hash ? was.hash : '';
+        if (!now) {
+          if (was) out.push({ file: file, key: key, op: 'remove', hash: hash });
+          return;
+        }
+        var entries = (now.entries || []).map(instructionEntry);
+        if (was && same((was.entries || []).map(instructionEntry), entries)) return;
+        out.push({ file: file, key: key, op: 'set', hash: hash, entries: entries });
+      });
+    });
+    return out;
+  }
+
+  /**
+   * The entries of one key in the order of work: team first, then the local
+   * list that the runtime uses. A project list that is set, also an empty one,
+   * hides the user list of that key. The hidden user entries come last.
+   * @param {Object<string, Object<string, {entries: object[]}|object[]>>} files
+   *   file (team, project, user) -> key -> list; a list can also be the array of entries
+   * @param {string} key name of the list, for example 'pr'
+   * @returns {{file: string, entry: object, hidden: boolean}[]}
+   */
+  function instructionOrder(files, key) {
+    function entriesOf(file) {
+      var list = files && files[file] ? files[file][key] : undefined;
+      if (list === undefined || list === null) return null;
+      return Array.isArray(list) ? list : (list.entries || []);
+    }
+    var team = entriesOf('team');
+    var project = entriesOf('project');
+    var user = entriesOf('user');
+    var rows = [];
+    function add(file, list, hidden) {
+      (list || []).forEach(function (entry) {
+        rows.push({ file: file, entry: entry, hidden: hidden });
+      });
+    }
+    add('team', team, false);
+    if (project !== null) {
+      add('project', project, false);
+      add('user', user, true);
+    } else {
+      add('user', user, false);
+    }
+    return rows;
+  }
+
+  /**
    * The effect of each option, as the draft script reads it. The options yes
    * and no of a boolean field become on and off.
    * @param {object[]} sections sections of the field list
@@ -227,13 +340,17 @@
   /**
    * The body of POST /api/setup-save: one entry for each changed field, the
    * target file of each local section with a change, and the guardrail
-   * changes. The key guardrails is there only when a guardrail list changed.
+   * changes, and the instruction changes. The key guardrails is there only when
+   * a guardrail list changed. The key instructions is there only when an
+   * instruction list changed.
    * @param {string} repo repo root
    * @param {object[]} sections the form sections of the draft
-   * @param {{base: object, draft: object, target: object, grBase?: object, gr?: object}} st
-   *   form state of the repo; grBase and gr are the base and draft of guardrailChanges
+   * @param {{base: object, draft: object, target: object, grBase?: object, gr?: object,
+   *   insBase?: object, ins?: object}} st
+   *   form state of the repo; grBase and gr are the base and draft of guardrailChanges;
+   *   insBase and ins are the base and draft of instructionChanges
    * @returns {{repo: string, changes: object[], targets: Object<string, string>,
-   *   guardrails?: object}}
+   *   guardrails?: object, instructions?: object[]}}
    */
   function saveBody(repo, sections, st) {
     var changes = [];
@@ -259,6 +376,8 @@
     var body = { repo: repo, changes: changes, targets: targets };
     var gr = guardrailChanges(st.grBase || {}, st.gr || {});
     if (Object.keys(gr).length) body.guardrails = gr;
+    var ins = instructionChanges(st.insBase || {}, st.ins || {});
+    if (ins.length) body.instructions = ins;
     return body;
   }
 
@@ -317,7 +436,7 @@
   function saveNote(status, body, count) {
     var obj = body && typeof body === 'object' ? body : null;
     if (status === 200 && obj && obj.ok === true) {
-      return { note: 'Saved ' + plural(count, 'change') + '.', noteState: 'set', errors: [], reload: true };
+      return { note: ['Saved ' + plural(count, 'change') + '.'].concat(obj.warnings || []).join(' '), noteState: 'set', errors: [], reload: true };
     }
     if (status === 200 && obj && obj.ok === false) {
       var written = (obj.written || []).length;
@@ -329,6 +448,7 @@
       if (obj.next) {
         parts.push(obj.next);
       }
+      parts = parts.concat(obj.warnings || []);
       return { note: parts.join(' '), noteState: 'error', errors: [], reload: true };
     }
     var code = obj && obj.error && typeof obj.error === 'object' ? obj.error.code : '';
@@ -359,6 +479,9 @@
     draftState: draftState,
     overrideText: overrideText,
     guardrailChanges: guardrailChanges,
+    releaseState: releaseState,
+    instructionChanges: instructionChanges,
+    instructionOrder: instructionOrder,
     helpTable: helpTable,
     saveBody: saveBody,
     saveRequest: saveRequest,

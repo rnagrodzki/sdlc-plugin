@@ -586,7 +586,7 @@ func prSectionRuntime(prSection map[string]any, prErr error) prRuntime {
 	}, "")
 }
 
-const prOffNext = `Call pr_apply with title and body. [pr] releaseIntent is "off": send no release fields (releaseLevel, releasePreRelease, releaseSource, releaseNotes, skipReleaseCheck, skipReleaseReason).`
+const prOffNext = `Call pr_apply with title and body. The release intent is "off": send no release fields (releaseLevel, releasePreRelease, releaseSource, releaseNotes, skipReleaseCheck, skipReleaseReason).`
 
 func TestPRPrepare_ReleaseIntentMode(t *testing.T) {
 	legacyErr := legacyLayoutReadErr(t)
@@ -1162,6 +1162,9 @@ func TestPrPrepare_BadVersionConfig_Warns(t *testing.T) {
 		name     string
 		config   string // empty = no config.toml at all
 		wantWarn string // empty = no "version config unreadable" warning
+		// noWarnings: pr_prepare gives no version or tag warning. Releases are off, so
+		// it runs no tag lookup and no version diagnostics.
+		noWarnings bool
 	}{
 		{
 			name:     "both version paths disabled",
@@ -1179,6 +1182,11 @@ func TestPrPrepare_BadVersionConfig_Warns(t *testing.T) {
 			wantWarn: "unknown top-level keys",
 		},
 		{name: "no config file"},
+		{
+			name:       "both version paths off: releases off, no version diagnostics",
+			config:     "[version]\n[version.tag]\nenabled = false\n[version.versionFile]\nenabled = false\n",
+			noWarnings: true,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1215,6 +1223,13 @@ func TestPrPrepare_BadVersionConfig_Warns(t *testing.T) {
 			}
 			if out.VersionConfig != nil || out.BumpOptions != nil {
 				t.Errorf("expected no version diagnostics, got versionConfig=%+v bumpOptions=%+v", out.VersionConfig, out.BumpOptions)
+			}
+			if tc.noWarnings {
+				for _, w := range out.Warnings {
+					if strings.Contains(strings.ToLower(w), "version") || strings.Contains(w, "tag") {
+						t.Errorf("expected no version warning, got %q", w)
+					}
+				}
 			}
 			var cfgWarn string
 			for _, w := range out.Warnings {
@@ -2772,7 +2787,7 @@ func TestPRApply_WithoutRelease_Unchanged(t *testing.T) {
 // a "user" source in autoMode) are ignored the same way. draft and base keep
 // their own behavior, and their warnings follow the release warning.
 func TestPRApply_ReleaseIntentOff(t *testing.T) {
-	const prefix = `[pr] releaseIntent is "off": ignored `
+	const prefix = `The release intent is "off" (` + releaseIntentOffCause + `): ignored `
 	const suffix = `. Send no release fields while it is "off", or set [pr] releaseIntent to "ask" in .sdlc-v2/config.toml to use them.`
 	const draftWarn = "draft ignored: PR #7 already exists and was updated, not created; gh pr edit cannot make it a draft (run gh pr ready --undo 7 to do that by hand)."
 	const baseWarn = `base "dev" ignored: PR #7 already exists and was updated, not created; its base branch is unchanged.`
