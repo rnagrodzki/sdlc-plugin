@@ -351,4 +351,4 @@ All limits are fixed. No config key changes them.
 - A config file or an instruction over a limit is a config error.
 - The outcome limit applies when a record is written. The plugin trims the outcome first, then counts its characters. An outcome over 1000 characters is rejected. The record call fails, and the record stays as it was. This is not a config error.
 
-`/sdlc:setup` has no menu entry for this section. Edit the files by hand.
+Use the Setup tab of the dashboard, or edit the files. `/sdlc:setup` has no menu entry for this section. A save writes a text array as separate entries. A comment in a changed list can move.

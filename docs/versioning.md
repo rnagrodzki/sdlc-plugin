@@ -16,7 +16,7 @@ A release is made of three independently toggleable paths, each carrying its own
 
 Each path is on or off independently — there is no single "mode" governing all three. A missing sub-object means that path is disabled; there is no ambiguous default. The three paths share only two things: the bump policy (`preRelease`, `preReleasePolicy`) and, for `versionFile`/`changelog`, a delivery `method` (`push` or `pr`) that controls how their writes land on the default branch. `tag` always pushes directly — it is never blocked by `method` or by the other two paths failing.
 
-**At least one of `tag.enabled` or `versionFile.enabled` must be `true`.** A version section where both are false (or absent) is rejected — `changelog` alone has nothing to determine a release version from.
+**Both `false` means that the repo makes no releases.** Write both values. A section where one of them is absent and no path is on is rejected. `changelog` alone is rejected too: it has nothing to determine a release version from. See [Repos with no release pipeline](#repos-with-no-release-pipeline).
 
 **Which path determines the "current version"?** `versionFile.enabled` — not `tag.enabled` — decides where the current version is read from:
 - `versionFile.enabled: true` — the current version comes from the configured file (`versionSource.type` is `"file"`).
@@ -80,6 +80,7 @@ When `versionFile.enabled` is true and `versionFile.path` is omitted, the plugin
 ### Setup
 
 Run `/setup` to auto-detect and configure versioning. The setup skill:
+- Asks if the repo makes releases. The answer "no releases" turns off all three paths
 - Probes for known version files (package.json, Cargo.toml, etc.)
 - If found: proposes `versionFile.enabled: true` with the detected path and type, plus `tag.enabled: true`
 - If none found: proposes `tag.enabled: true` with `tag.prefix: "v"` and `versionFile` left disabled
@@ -459,9 +460,39 @@ Do NOT edit the `<!-- release-level:... -->` marker — change the PR label inst
 
 ### Repos with no release pipeline
 
-Set `releaseIntent = "off"` under `[pr]` in `.sdlc-v2/config.toml` when no
-workflow reads the `release:<level>` labels. `/sdlc:setup` and the dashboard
-Setup tab also set it (section `pr-release`).
+To make no releases, set both release paths to `false`:
+
+```toml
+[version.tag]
+enabled = false
+
+[version.versionFile]
+enabled = false
+```
+
+| You want to use | Do this |
+|---|---|
+| the dashboard | open Setup, `version` card, click **Turn releases off** |
+| the skill | run `/sdlc:setup --only version` and answer **no releases** |
+| the file | write the block above |
+
+| `[version]` | `[pr] releaseIntent` | `/sdlc:pr` and `/sdlc:ship` |
+|---|---|---|
+| off | not set, or `"off"` | ask nothing and add no label |
+| off | `"ask"` | ask for a level. CI makes no release |
+| on or not set | not set, or `"ask"` | ask for a level |
+| on or not set | `"off"` | ask nothing and add no label |
+
+If the repo already has the release scripts, update them:
+`scaffold_ci({updateOutdated: true})`. A `release-on-main.cjs` before number 12
+ends with code 1 on this config.
+
+The CI scripts read `[version.tag]` table headers only. They do not read
+dotted keys such as `tag.enabled = false`.
+
+Set `releaseIntent = "off"` under `[pr]` in `.sdlc-v2/config.toml` when
+`[version]` makes releases but no workflow reads the `release:<level>` labels.
+`/sdlc:setup` and the dashboard Setup tab also set it (section `pr-release`).
 
 | Release flow step | `"ask"` (default) | `"off"` |
 |---|---|---|
@@ -476,7 +507,8 @@ that the PR already has. With that label and no markers,
 `verify-release-intent.cjs` fails. Remove the label by hand:
 `gh pr edit <number> --remove-label <label>`.
 
-An absent file, `[pr]` table or key counts as `"ask"`. The value is
+An absent file, `[pr]` table or key counts as `"ask"`, unless `[version]`
+turns releases off. Then it counts as `"off"`. The value is
 case-sensitive: `"Off"` is not valid. A problem with `[pr]` stops `/sdlc:pr`
 and `/sdlc:ship` with one error, before any push:
 
@@ -596,13 +628,13 @@ Full `.sdlc-v2/config.toml` `version` section:
 | `changelog.file` | No | `"CHANGELOG.md"` (used only when `changelog.enabled`) | Path to changelog file. |
 | `pushAuth.secretName` | No | `""` (effectively `RELEASE_TOKEN`) | Name of the repo secret holding the App or PAT token used in place of the default `RELEASE_TOKEN` fallback for release pushes. When set to a value other than `RELEASE_TOKEN`, `scaffold_ci` rewrites the scaffolded workflows' `secrets.RELEASE_TOKEN` reference to this name, for any `method`. See [Protected branches and rulesets](#protected-branches-and-rulesets). |
 
-At least one of `tag.enabled` or `versionFile.enabled` must be `true` — a config with both false (or absent) is rejected by `release-on-main.cjs`. `pr_prepare` treats it as "no version config" and returns no version diagnostics; `pr_apply` does not read the version config.
+With both `tag.enabled` and `versionFile.enabled` `false`, `release-on-main.cjs` ends with success and makes no release. `promote-release.cjs` refuses. With one of them absent and no path on, the config is rejected. `pr_prepare` treats it as "no version config" and returns no version diagnostics; `pr_apply` does not read the version config.
 
 The release intent key of the `[pr]` section:
 
 | Field | Required | Default | Description |
 |---|---|---|---|
-| `pr.releaseIntent` | No | `"ask"` | `"ask"`: `/sdlc:pr` and `/sdlc:ship` decide a release level for each PR. `"off"`: the repo has no release pipeline. See [Repos with no release pipeline](#repos-with-no-release-pipeline). |
+| `pr.releaseIntent` | No | `"ask"`, or `"off"` when `[version]` turns releases off | `"ask"`: `/sdlc:pr` and `/sdlc:ship` decide a release level for each PR. `"off"`: the repo has no release pipeline. See [Repos with no release pipeline](#repos-with-no-release-pipeline). |
 
 ## Release Workflow Automation
 

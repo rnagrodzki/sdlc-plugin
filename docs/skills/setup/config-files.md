@@ -28,7 +28,7 @@ Setup does not save the answer to this question. A later run that configures a p
 
 ## Options that setup does not ask about
 
-Edit these options by hand. Each option is in `.sdlc-v2/config.toml`, except `[instructions]`, which can be in all three config files.
+Edit these options by hand. You can also edit `[instructions]` in the Setup tab. Each option is in `.sdlc-v2/config.toml`, except `[instructions]`, which can be in all three config files.
 
 | Option | What it does | More |
 |--------|--------------|------|

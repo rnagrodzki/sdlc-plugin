@@ -1037,7 +1037,7 @@ func TestSetupSkillsVersionShape(t *testing.T) {
 	step4 := setupSkillsSection(t, "### Step 4", "## Idempotency")
 	setupSkillsAssertInOrder(t, "skills/setup/SKILL.md Step 4", step4, []string{
 		"Custom instructions:",
-		"Edit the custom instructions of the skills in the dashboard Setup tab, group CUSTOM INSTRUCTIONS.",
+		"Edit the custom instructions of the skills in the dashboard Setup tab, group CUSTOM INSTRUCTIONS, cards Skills and Ship steps.",
 		"Always show the `Custom instructions` block.",
 		"Print the Setup tab pointer last.",
 	})

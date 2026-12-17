@@ -795,6 +795,8 @@ Three limits apply to the tab:
   that file is in git. The page builds the form from the field list of
   `GET /api/setup-fields`. A new option in the field list gets a field with no
   change of the page.
+- **Release status.** The `version` card shows if the repo makes releases. Its
+  button turns releases off or on. The change is saved with the form.
 - **Fields.** A field shows its label, its description, its default, and the
   file that holds its current value. A field with a list of options shows one
   row for each option with its effect on the plugin. A choice field can also
@@ -824,6 +826,9 @@ Three limits apply to the tab:
 - **Guardrail sections.** The cards `plan-guardrails` and
   `execution-guardrails` list and edit the guardrails. See
   [Guardrail sections](#guardrail-sections).
+- **Instruction cards.** The group `CUSTOM INSTRUCTIONS` has two cards, `Skills`
+  and `Ship steps`. They edit the lists of `[instructions]`. See
+  [Custom instructions](#custom-instructions).
 - **Pipeline notice.** When a pipeline of the selected repo has the status
   `running`, the notice `PIPELINE RUNS` shows above the form and in the review
   dialog. The save stays possible.
@@ -833,14 +838,17 @@ names its source file: `config`, `project` or `user`. When both
 `.sdlc-v2/local.toml` and the user file hold a key, the source is `project`.
 When the config check of the whole config fails, the state stays `ready` and
 `configError` holds the error text. An empty `[version]` table gives this
-notice too. Set `tag.enabled` or `versionFile.enabled` again to clear it.
+notice too. Set `tag.enabled` or `versionFile.enabled` again to clear it, or
+click **Turn releases off**.
 
-The answer also has two fields for the file chips and the guardrail sections:
+The answer also has three fields for the file chips, the guardrail sections and
+the instruction lists:
 
 | Field | Meaning |
 |---|---|
 | `layers` | Maps `<section id>.<field>` to the value of each file that sets the field: `{"config": …, "project": …, "user": …}`. It includes a value that another file overrides. `values` stays the winning value. |
 | `guardrails` | Maps `plan.guardrails` and `execute.guardrails` to the guardrails of `config.toml`, sorted by `id`. Each entry is `{id, severity, description}`. A list with no guardrail is `[]`. Both lists are `[]` when the state is not `ready`. See the table below for the other cases. |
+| `instructions` | The keys, the lists of each file with a hash, and the error of each file. See [Custom instructions](#custom-instructions). |
 
 How the `guardrails` lists read each value of `config.toml`:
 
@@ -885,6 +893,24 @@ A list that `config.toml` holds as an array (`[[plan.guardrails]]` or
 `guardrails = [...]`) shows its entries, but a save with a change of that list
 fails. See [Save](#save). Change the list to `[plan.guardrails.<id>]` tables in
 the file by hand, then reload the page. The page does not convert the list.
+
+### Custom instructions
+
+Two cards show the lists of [`[instructions]`](./instructions.md): one for
+skills, one for ship steps.
+
+| Part of a row | File | Who gets it |
+|---|---|---|
+| Team | `.sdlc-v2/config.toml` | each developer of the repo |
+| This project only | `.sdlc-v2/local.toml` | you, in this repo |
+| All my projects | your user file | you, in each repo |
+
+- The agent does the team list first. Then it does the project list, or your
+  user list when the project list does not exist.
+- **Hide my user list here** writes an empty project list. Your user list then
+  does not run in this repo.
+- The `plan` instructions are a field of the `plan-style` card.
+- Edit `[harden.instructions]` in the file. The page does not show it.
 
 ### Save
 
@@ -1041,14 +1067,17 @@ change:
 
 The server also refuses a save in these cases:
 
-- The body is over 64 KiB (`413 BODY_TOO_LARGE`). Save fewer fields or
-  guardrails at one time. The save route takes a larger body than the other
-  `POST` routes (8 KiB), because a guardrail description has up to 1024 bytes.
-  The 64 KiB limit applies to `POST /api/setup-save` only. `POST
+- The body is over 1 MiB (`413 BODY_TOO_LARGE`). Save fewer fields,
+  guardrails or instruction lists at one time. The save route takes a larger
+  body than the other `POST` routes (8 KiB), because a guardrail description has
+  up to 1024 bytes and an instruction list holds up to 50 entries of 4000
+  characters. The 1 MiB limit applies to `POST /api/setup-save` only. `POST
   /api/setup-create` keeps 8 KiB.
 - A guardrail change is stale: the file no longer holds the guardrail state
   that the page showed (`400 SETUP_INVALID`). Reload the Setup tab. See
   [Guardrail changes](#guardrail-changes).
+- An instruction list changed on disk after the page read it
+  (`400 SETUP_INVALID`). Reload the Setup tab.
 - The repo has the state `no-config` or `legacy-config`
   (`409 SETUP_NOT_READY`).
 - A stored section in the target file is not a table. The error names the key
@@ -1339,7 +1368,8 @@ all, such as a `curl` replay run from the same machine.
 The archive, clear, delete, item, status, dismiss, save and create routes read a JSON body. After the Origin and token
 checks, they also need the header `Content-Type: application/json` (else
 `415`) and a body of at most 8 KiB (else `413`). The setup save route takes a
-body of at most 64 KiB, because it can carry guardrail text. The item delete
+body of at most 1 MiB, because it can carry guardrail text and instruction
+lists. The item delete
 route takes at most 64 KiB, and the item save route at most 256 KiB, because it
 carries the full text of an item. The stop route
 has no body, so it skips these two checks.
@@ -1355,7 +1385,7 @@ has no body, so it skips these two checks.
 | `POST /api/preplan-status` | Sets the `**Status:**` line of one preplan topic file. See [Change a preplan status](#change-a-preplan-status). | Origin, token, JSON content type, body of 8 KiB or less. The body is `{"repo", "slug", "status"}`. All are required. `status` is `in progress`, `ready for plan` or `paused`. |
 | `POST /api/history-delete` | Deletes the `runs.jsonl` lines that match the keys. See [Delete History rows](#delete-history-rows). | Same. The body is `{"repo", "rows"}`. `rows` holds 1 to 50 keys `{"kind", "branch", "endedAt"}`. `repo`, `rows`, and `kind` and `endedAt` of each key are required. |
 | `POST /api/wait-dismiss` | Deletes one wait record. See [Dismiss a wait](#dismiss-a-wait). | Same. The body is `{"repo", "kind", "sessionId", "toolUseId"}`. `repo`, `kind` and `sessionId` are required. `kind` is `question` or `permission`. A question needs `toolUseId`. A permission has none. |
-| `POST /api/setup-save` | Saves the changed fields and the guardrail changes of the Setup form. See [Setup tab](#setup-tab). | Origin, token, JSON content type, body of 64 KiB or less. The body is `{"repo", "changes", "targets", "guardrails"}`. `repo` is required. A save needs at least one entry in `changes` or in `guardrails`. |
+| `POST /api/setup-save` | Saves the changed fields, the guardrail changes and the instruction lists of the Setup form. See [Setup tab](#setup-tab). | Origin, token, JSON content type, body of 1 MiB or less. The body is `{"repo", "changes", "targets", "guardrails", "instructions"}`. `repo` is required. A save needs at least one entry in `changes`, `guardrails` or `instructions`. |
 | `POST /api/setup-create` | Creates the first config files of one repo. See [Setup tab](#setup-tab). | Same. The body is `{"repo"}`, and `repo` is required. |
 | `GET /api/item?repo=…&id=…` | Returns the full text, the fields and the `version` of one item. See [Detail viewer](#detail-viewer). | No Origin check and no token: the route only reads, like `GET /api/snapshot`. `repo` and `id` are required, as for `run-detail`. A missing file gets `404` with `ITEM_GONE`. |
 | `GET /api/run-detail?repo=…&id=…` | Returns the full steps and issues of one run. See [Detail on open](#detail-on-open). | No Origin check and no token: the route only reads. `repo` and `id` are required. `id` is at most 256 bytes and `repo` is at most 4096 bytes. A longer value gets `400` with the code `BAD_REQUEST`. |
@@ -1376,7 +1406,7 @@ with a wrong method (`405`) answer with plain text. The Setup routes add more co
 |---|---|---|---|
 | 403 | `FORBIDDEN_ORIGIN`, `FORBIDDEN_TOKEN` | The Origin or the token check failed | The eleven `POST` routes |
 | 415 | `BAD_CONTENT_TYPE` | The content type is not `application/json` | Archive, clear, delete, item routes, status, dismiss, setup save, setup create |
-| 413 | `BODY_TOO_LARGE` | The body is over 8 KiB. For setup save and item delete, the body is over 64 KiB. For item save, the body is over 256 KiB. | Archive, clear, delete, item routes, status, dismiss, setup save, setup create |
+| 413 | `BODY_TOO_LARGE` | The body is over 8 KiB. For item delete, the body is over 64 KiB. For setup save, the body is over 1 MiB. For item save, the body is over 256 KiB. | Archive, clear, delete, item routes, status, dismiss, setup save, setup create |
 | 400 | `BAD_BODY` | The server could not read the body | Archive, clear, delete, item routes, status, dismiss, setup save, setup create |
 | 400 | `BAD_REQUEST` | The body is not a JSON object of the shape of the route. Or `repo` or `runId` is missing (archive). Or `repo` is missing (clear). Or `repo` or `slug` is missing, or `slug` is not a file name, or the topic path is a folder (preplan delete). Or `repo` or `id` is missing (`GET /api/item`). Or `repo` or `id` is missing or too long (run detail, session detail). Or the `slug` or the `status` breaks a rule, or the topic file is gone, a folder or a link (preplan status). Or `rows` is empty or holds more than 50 keys, a key is not valid, or a key matches no line (History delete). Or `kind`, `sessionId` or `toolUseId` breaks a rule (wait dismiss). Or `repo` is missing, or a Setup save breaks a request rule of [Save](#save) (setup save). Or `repo` is missing (setup state, setup create). | Archive, clear, delete, item routes, status, dismiss, run detail, session detail, setup state, setup save, setup create |
 | 404 | `REPO_NOT_FOUND` | `repo` is not a repo that the page shows. | Archive, clear, delete, item routes, status, dismiss, run detail, session detail, setup state, setup save, setup create |
@@ -1567,7 +1597,7 @@ flowchart LR
     G1[Page: guardrail edits] -.->|not sent| X1[Lost after reload]
   end
   subgraph After
-    P2[Page: field changes] --> S2[POST /api/setup-save, 64 KiB]:::changed
+    P2[Page: field changes] --> S2[POST /api/setup-save, 1 MiB]:::changed
     G2[Page: guardrail changes]:::new --> S2
     S2 --> R2[Request rules]:::new --> V2[Stale check and guardrail rules]:::new --> W2[Section writer, one call for config.toml]:::changed
   end

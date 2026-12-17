@@ -1123,7 +1123,7 @@ Deferred:
   Form sections           — <F> sections deferred to the dashboard Setup tab; this run did not save them
 
 Custom instructions:
-  Edit the custom instructions of the skills in the dashboard Setup tab, group CUSTOM INSTRUCTIONS.
+  Edit the custom instructions of the skills in the dashboard Setup tab, group CUSTOM INSTRUCTIONS, cards Skills and Ship steps.
 
 Migrated:
   .sdlc-v2/review-dimensions/  — imported from .sdlc/ (one line per migrate `changed[]` entry)

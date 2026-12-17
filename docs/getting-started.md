@@ -79,7 +79,7 @@ whole config shape before running `/sdlc:setup`.
 
 To add fixed actions that run after a ship step, after a ship run, or after
 a skill, see [Follow-up instructions](./instructions.md). `/sdlc:setup` does not
-write that section: edit the files by hand.
+write that section: use the Setup tab of the dashboard, or edit the files.
 
 ### Who changes each section
 

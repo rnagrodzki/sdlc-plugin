@@ -153,8 +153,9 @@ file then depends on the fix commit:
 ### pr
 
 The `pr` step runs [/sdlc:pr](../pr.md) with the release level that ship
-resolved before the first step. When `[pr] releaseIntent` is `"off"`, ship
-resolves no level, and the step adds no release label. A `release:*` label
+resolved before the first step. When the release intent is `"off"` (see
+[Repos with no release pipeline](../../versioning.md#repos-with-no-release-pipeline)),
+ship resolves no level, and the step adds no release label. A `release:*` label
 that the PR already has stays. Before it creates or updates the pull
 request, the step pushes the branch when the branch has no upstream or has
 commits that the upstream does not have:

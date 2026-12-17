@@ -52,7 +52,7 @@ Setup configures the selected sections in the order of this table.
 
 | ID | What it configures | Saved in |
 |----|-------------------|----------|
-| `version` | Where the version string lives | `config.toml` |
+| `version` | If the repo makes releases, and where the version string lives | `config.toml` |
 | `ship` | Ship pipeline preferences | `local.toml` |
 | `jira` | Default Jira project key and allowed project list | `config.toml` |
 | `review` | Review scope and settings | `local.toml` |

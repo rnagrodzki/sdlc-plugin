@@ -91,6 +91,10 @@ Both files are commented TOML that lists every option, so you can also change a 
 The menu does not ask about some options. One of them is `[harden.instructions]`: see [Custom instructions](./harden/custom-instructions.md).
 [Config files](./setup/config-files.md#options-that-setup-does-not-ask-about) lists the others.
 
+## Next steps
+
+- Custom instructions of the skills: see the [Setup tab](../dashboard.md#custom-instructions).
+
 ## Reference
 
 - [Flags and sections](./setup/flags-and-sections.md): each flag, the menu replies, the section IDs, and how to ask what an option means.
