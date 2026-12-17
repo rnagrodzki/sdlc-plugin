@@ -35,6 +35,7 @@ method = "push"
 # [version.pushAuth]
 # secretName = "RELEASE_TOKEN"
 
+# To make no releases, set version.tag.enabled and version.versionFile.enabled to false.
 [version.tag]
 # Create git tags for releases.
 enabled = true

@@ -1165,7 +1165,12 @@ func TestPrPrepare_BadVersionConfig_Warns(t *testing.T) {
 	}{
 		{
 			name:     "both version paths disabled",
-			config:   "[version]\n[version.tag]\nenabled = false\n[version.versionFile]\nenabled = false\n",
+			config:   "[version]\n[version.tag]\nenabled = false\n",
+			wantWarn: "requires at least one of tag.enabled or versionFile.enabled",
+		},
+		{
+			name:     "both version paths off with changelog on",
+			config:   "[version]\n[version.tag]\nenabled = false\n[version.versionFile]\nenabled = false\n[version.changelog]\nenabled = true\n",
 			wantWarn: "requires at least one of tag.enabled or versionFile.enabled",
 		},
 		{

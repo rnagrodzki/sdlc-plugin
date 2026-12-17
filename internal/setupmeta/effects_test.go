@@ -294,6 +294,34 @@ func TestEffects_PushAutoApproveSharedText(t *testing.T) {
 	}
 }
 
+// TestEffects_ReleasesOffTexts compares the three effect texts of the release
+// choices with the contract text. No text says that the tag must be on.
+func TestEffects_ReleasesOffTexts(t *testing.T) {
+	tests := []struct {
+		section, field, option, want string
+	}{
+		{"version", "tag.enabled", "no", "No tag and no GitHub Release. If the version file is also off, the repo makes no releases."},
+		{"version", "versionFile.enabled", "no", "The release writes no version file. If the tag is also off, the repo makes no releases."},
+		{"pr-release", "releaseIntent", "off", "Before: /pr asks for a release level on every PR. After: no question, no release label, and /pr --auto does not stop. /ship skips its release question. When the version section turns releases off, \"off\" is the default."},
+	}
+	for _, tc := range tests {
+		t.Run(tc.section+"/"+tc.field+"/"+tc.option, func(t *testing.T) {
+			got := effectText(t, tc.section, tc.field, tc.option)
+			if got != tc.want {
+				t.Errorf("effect text =\n%q\nwant\n%q", got, tc.want)
+			}
+			if strings.Contains(got, "must be on") {
+				t.Errorf("effect text still says a path must be on: %s", got)
+			}
+		})
+	}
+
+	for _, name := range []string{"tag.enabled", "versionFile.enabled"} {
+		f := findField(t, "version", name)
+		wantContains(t, name+" description", f.Description, "to false")
+	}
+}
+
 func TestSections_ReviewDimensionsNamesMd(t *testing.T) {
 	for _, s := range Sections() {
 		if s.ID != "review-dimensions" {

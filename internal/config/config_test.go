@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pelletier/go-toml/v2"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/rnagrodzki/sdlc-plugin/internal/fsx"
@@ -2886,4 +2887,120 @@ func TestDeleteTable_Errors(t *testing.T) {
 			t.Errorf("deleteTable = (%q, %v, %v), want (nil, false, duplicate key error)", out, found, err)
 		}
 	})
+}
+
+// ---------------------------------------------------------------------------
+// Releases off
+// ---------------------------------------------------------------------------
+
+// releasesOffCase is one row of testdata/releases-off-cases.json. The same file
+// is read by the tests of release-on-main.cjs, promote-release.cjs and the
+// Setup page, so every copy of the rule gives the same result for each row.
+type releasesOffCase struct {
+	Name    string         `json:"name"`
+	Version map[string]any `json:"version"`
+	Off     bool           `json:"off"`
+	Valid   bool           `json:"valid"`
+}
+
+func loadReleasesOffCases(t *testing.T) []releasesOffCase {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", "releases-off-cases.json"))
+	if err != nil {
+		t.Fatalf("read case file: %v", err)
+	}
+	var cases []releasesOffCase
+	if err := json.Unmarshal(data, &cases); err != nil {
+		t.Fatalf("parse case file: %v", err)
+	}
+	if len(cases) == 0 {
+		t.Fatal("case file holds no case")
+	}
+	return cases
+}
+
+// TestVersionReleasesOff_Cases runs the shared case file through
+// VersionReleasesOff and the config check (parseVersionSection).
+func TestVersionReleasesOff_Cases(t *testing.T) {
+	const wantErr = "config: version section requires at least one of tag.enabled or versionFile.enabled to be true"
+	for _, tc := range loadReleasesOffCases(t) {
+		t.Run(tc.Name, func(t *testing.T) {
+			raw := tc.Version
+
+			if got := VersionReleasesOff(raw); got != tc.Off {
+				t.Errorf("VersionReleasesOff = %v, want %v", got, tc.Off)
+			}
+
+			v, err := parseVersionSection(raw)
+			if tc.Valid {
+				if err != nil {
+					t.Fatalf("parseVersionSection: unexpected error: %v", err)
+				}
+				if v.ReleasesOff != tc.Off {
+					t.Errorf("VersionSection.ReleasesOff = %v, want %v", v.ReleasesOff, tc.Off)
+				}
+				return
+			}
+			if err == nil || err.Error() != wantErr {
+				t.Errorf("parseVersionSection error = %v, want %q", err, wantErr)
+			}
+		})
+	}
+}
+
+// TestVersionReleasesOff_TOMLForms reads TOML text: the dotted, inline and
+// nested forms of the same keys give the same result.
+func TestVersionReleasesOff_TOMLForms(t *testing.T) {
+	tests := []struct {
+		name string
+		toml string
+		off  bool
+	}{
+		{"dotted keys", "[version]\ntag.enabled = false\nversionFile.enabled = false\n", true},
+		{"inline tables", "[version]\ntag = { enabled = false }\nversionFile = { enabled = false }\n", true},
+		{"nested tables", "[version.tag]\nenabled = false\n[version.versionFile]\nenabled = false\n", true},
+		{"nested tables with other keys", "[version]\npreRelease = \"rc\"\n\n[version.tag]\nprefix = \"v\"\nenabled = false\n\n[version.versionFile]\npath = \"\"\nenabled = false\n", true},
+		{"dotted keys, changelog true", "[version]\ntag.enabled = false\nversionFile.enabled = false\nchangelog.enabled = true\n", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var doc map[string]any
+			if err := toml.Unmarshal([]byte(tc.toml), &doc); err != nil {
+				t.Fatalf("parse TOML: %v", err)
+			}
+			raw, _ := doc["version"].(map[string]any)
+			if got := VersionReleasesOff(raw); got != tc.off {
+				t.Errorf("VersionReleasesOff = %v, want %v", got, tc.off)
+			}
+		})
+	}
+}
+
+func TestVersionReleasesOff_Nil(t *testing.T) {
+	if VersionReleasesOff(nil) {
+		t.Error("VersionReleasesOff(nil) = true, want false")
+	}
+}
+
+// TestRead_ReleasesOffConfig reads a real config.toml with both switches false
+// through Read: the config check gives no error and ReleasesOff is set.
+func TestRead_ReleasesOffConfig(t *testing.T) {
+	resetTrace()
+	Quiet = true
+	defer func() { Quiet = false }()
+	root := t.TempDir()
+	setupProjectConfig(t, root, map[string]any{
+		"version": map[string]any{
+			"tag":         map[string]any{"enabled": false},
+			"versionFile": map[string]any{"enabled": false},
+		},
+	})
+
+	cfg, err := Read(root)
+	if err != nil {
+		t.Fatalf("Read: unexpected error: %v", err)
+	}
+	if cfg.Version == nil || !cfg.Version.ReleasesOff {
+		t.Fatalf("Version = %+v, want ReleasesOff true", cfg.Version)
+	}
 }

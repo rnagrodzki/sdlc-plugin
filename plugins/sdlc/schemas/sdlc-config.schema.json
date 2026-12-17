@@ -43,7 +43,7 @@
           "properties": {
             "enabled": {
               "type": "boolean",
-              "description": "Whether the tag path is active."
+              "description": "Whether the tag path is active. With versionFile.enabled also written as false, the repo makes no releases."
             },
             "prefix": {
               "type": "string",
@@ -58,7 +58,7 @@
           "properties": {
             "enabled": {
               "type": "boolean",
-              "description": "Whether the versionFile path is active."
+              "description": "Whether the versionFile path is active. With tag.enabled also written as false, the repo makes no releases."
             },
             "path": {
               "type": "string",
