@@ -14,3 +14,4 @@ Default severity: high
 - Permission-scope claims: trace the code that uses the configured value and confirm the stated scope covers every call.
 - Default claims: a default stated in prose must also be a `"default"` keyword in the schema.
 - Examples: an example value in prose must pass the property's enum, pattern and type constraints.
+- Changed and conditional defaults: when a diff changes the default of a setting, adds a mode value, or makes the default depend on another setting or section, grep the schema `description` and `default` keyword, the template comment, the Go doc comment, `docs/` and SKILL.md for the old default word beside the setting name. A text that names the old default, or that states a default and leaves out the condition that the code reads, is a finding. Report every stale site together.

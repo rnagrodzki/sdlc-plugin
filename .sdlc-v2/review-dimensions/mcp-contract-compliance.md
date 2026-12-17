@@ -287,6 +287,10 @@ When reviewing changes to MCP handler code, perform these concrete checks:
   whose new action writes a file) is a finding, unless
   `docs/internal/mcp-tool-annotations.md` names an exception that covers the action.
 
+## Default and mode changes
+
+- A diff that changes the default of a config setting that a tool reads, or adds or changes a mode value of that setting (for example a release mode such as `off`), re-states every text that names the old default or that describes what the action does in each mode: the `jsonschema_description` tag of each `*In` and `*Out` field that carries the setting, the registered tool and action description, the schema `description` and `default` keyword, the template comment and the docs page. Verify: grep `internal/tools`, `plugins/sdlc/schemas`, `plugins/sdlc/templates` and `docs` for the old default word (for example `ask`) beside the setting name, and read each tool and action description against every mode of the setting. A tag or description that still names the old default, or that lists what the action does and leaves out a mode, is a finding, also when the changed lines read correctly alone. This extends the `*In` and `*Out` tag bullets above, which check that a tag exists and that it lists a closed set, and not that it still states the current default. Example: a `releaseLevel` tag that named `ask` as the default after the default changed, and a `pr_prepare` description that was stale after the change.
+
 ## Cross-references
 
 - General MCP tool quality rules are in `mcp-tool-review.md` — this
