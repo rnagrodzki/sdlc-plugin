@@ -90,10 +90,7 @@ No menu. The skill selects all sections, including the sections that are already
 Both files are commented TOML that lists every option, so you can also change a setting by hand.
 The menu does not ask about some options. One of them is `[harden.instructions]`: see [Custom instructions](./harden/custom-instructions.md).
 [Config files](./setup/config-files.md#options-that-setup-does-not-ask-about) lists the others.
-
-## Next steps
-
-- Custom instructions of the skills: see the [Setup tab](../dashboard.md#custom-instructions).
+Custom instructions of the skills: see the [Setup tab](../dashboard.md#custom-instructions).
 
 ## Reference
 
