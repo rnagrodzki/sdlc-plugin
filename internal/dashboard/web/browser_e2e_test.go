@@ -1699,8 +1699,9 @@ func browserCommentLines(text string) []string {
 // Selectors and note text of the Setup tab, shared by the Setup test and its
 // helpers.
 const (
-	browserSetupForm       = ".setup-sec:not(.setup-deleg):not(.setup-gr)"
+	browserSetupForm       = ".setup-sec:not(.setup-deleg):not(.setup-gr):not(.setup-ins)"
 	browserSetupGr         = ".setup-sec.setup-gr"
+	browserSetupIns        = ".setup-sec.setup-ins"
 	browserSetupDeleg      = ".setup-sec.setup-deleg"
 	browserSetupNote       = ".setup-save-note"
 	browserSetupField      = "#setup-f-ship-verifyPipelineMaxIterations"
@@ -2431,6 +2432,488 @@ func TestBrowserE2E_SetupGuardrails(t *testing.T) {
 	if got := browserReadFile(t, configPath); got != diskBefore {
 		t.Errorf("config.toml changed by a refused save:\n%s", got)
 	}
+}
+
+// Selectors of the instruction lists on the Setup tab.
+const (
+	browserInsPr         = `.setup-ins-row[data-ins-key="pr"]`
+	browserInsPrHead     = browserInsPr + " > .setup-ins-head"
+	browserInsPrOrder    = browserInsPr + " .setup-ins-order"
+	browserInsPrTeam     = browserInsPr + ` [data-file="team"]`
+	browserInsPrProject  = browserInsPr + ` [data-file="project"]`
+	browserInsPrUser     = browserInsPr + ` [data-file="user"]`
+	browserInsRefused    = "Not saved. The config check refused 1 field. No file changed."
+	browserInsChanged    = "The list changed on disk. Reload the page."
+	browserInsBlank      = "Add a text that states what to do."
+	browserInsMarkupText = "Post <b>the PR</b> link."
+)
+
+// browserInsEntry is the selector of entry n of the list.
+func browserInsEntry(list string, n int) string {
+	return list + ` .setup-ins-entry[data-n="` + strconv.Itoa(n) + `"]`
+}
+
+// browserInsClick sends a click to the element that matches sel. The click does
+// not move the mouse, so the sticky save bar cannot take it. A disabled or hidden
+// button fails the test.
+func browserInsClick(page *browserPage, sel string) {
+	page.t.Helper()
+	if !browserMust[bool](page, "click "+sel, `(function () {
+		var n = document.querySelector(`+browserJSON(sel)+`);
+		if (!n || n.disabled || n.closest('[hidden]')) return false;
+		n.click();
+		return true;
+	})()`) {
+		page.t.Fatalf("no active element %s", sel)
+	}
+}
+
+// browserInsWaitText waits until the text of sel equals text and sel is not hidden.
+func browserInsWaitText(page *browserPage, sel, text string) {
+	page.t.Helper()
+	page.wait(sel+" to read "+text, `(function () {
+		var n = document.querySelector(`+browserJSON(sel)+`);
+		return !!n && !n.closest('[hidden]') && n.textContent === `+browserJSON(text)+`;
+	})()`)
+}
+
+// browserInsTexts returns the texts of the text boxes of a list, in order.
+func browserInsTexts(page *browserPage, list string) []string {
+	page.t.Helper()
+	return browserMust[[]string](page, "the texts of "+list, `Array.prototype.map.call(
+		document.querySelectorAll(`+browserJSON(list+" .setup-ins-text")+`), function (n) { return n.value; })`)
+}
+
+// browserInsUnsaved waits until the tab count is n. "" is no unsaved change.
+func browserInsUnsaved(page *browserPage, n string) {
+	page.t.Helper()
+	page.wait(n+" unsaved changes", `document.getElementById('n-setup').textContent === `+browserJSON(n))
+}
+
+// browserInsSave saves through the review dialog and waits for the note.
+func browserInsSave(page *browserPage, note string) {
+	page.t.Helper()
+	browserSetupGrReview(page)
+	browserInsWaitText(page, browserSetupNote, note)
+}
+
+// browserInsOpen loads the Setup tab and opens the /pr row.
+func browserInsOpen(page *browserPage, base string) {
+	page.t.Helper()
+	page.do("open the Setup tab", chromedp.Navigate(base+"/#setup"))
+	page.wait("the instruction cards", `document.querySelectorAll(`+browserJSON(browserSetupIns)+`).length === 2`)
+	browserInsClick(page, browserInsPrHead)
+	page.wait("the open /pr row", `!!document.querySelector(`+browserJSON(browserInsPrOrder)+`)`)
+}
+
+// browserInsLists returns the raw [instructions] table of a config file.
+func browserInsLists(t *testing.T, path string) map[string][]map[string]any {
+	t.Helper()
+	var doc struct {
+		Instructions map[string][]map[string]any `toml:"instructions"`
+	}
+	if err := toml.Unmarshal([]byte(browserReadFile(t, path)), &doc); err != nil {
+		t.Fatalf("parse %s: %v", path, err)
+	}
+	return doc.Instructions
+}
+
+// browserInsWant fails when the pr list of the file at path does not hold
+// exactly the texts. nil texts is an absent key.
+func browserInsWant(t *testing.T, path string, texts []string) {
+	t.Helper()
+	list, ok := browserInsLists(t, path)["pr"]
+	if ok != (texts != nil) {
+		t.Errorf("%s sets instructions.pr = %v; want %v", path, ok, texts != nil)
+		return
+	}
+	got := []string{}
+	for _, e := range list {
+		got = append(got, fmt.Sprint(e["text"]))
+	}
+	if !slices.Equal(got, texts) {
+		t.Errorf("instructions.pr of %s = %q; want %q", path, got, texts)
+	}
+}
+
+// TestBrowserE2E_SetupInstructions drives the instruction lists of the Setup tab
+// in a repo with the shipped template files: the two cards and their 13 rows, the
+// link to the plan field, markup in a text, add, change, move, remove and undo in
+// each file, the settings of an entry, the review dialog, and the files on disk.
+//
+// With no Chrome the test fails when CI is set, else it skips.
+func TestBrowserE2E_SetupInstructions(t *testing.T) {
+	userPath := filepath.Join(t.TempDir(), "local.toml")
+	t.Setenv(config.UserConfigPathEnv, userPath)
+	isolateCacheDir(t)
+	chrome := browserPath(t)
+
+	repo := t.TempDir()
+	configPath, localPath := browserSetupSeedA(t, repo)
+	e2eWriteFile(t, configPath, strings.Replace(browserReadFile(t, configPath), "\n[instructions]\n",
+		"\n[instructions]\n[[instructions.pr]]\ntext = \""+browserInsMarkupText+"\"\ncriticalQuestions = true\n\n[[instructions.ship]]\ntext = \"Tell the team.\"\n\n", 1))
+	browserInsWant(t, configPath, []string{browserInsMarkupText})
+	e2eWriteFile(t, userPath, "[[instructions.pr]]\ntext = [\"User one.\", \"User two.\"]\n")
+	comments := append(browserCommentLines(browserReadFile(t, configPath)), browserCommentLines(browserReadFile(t, localPath))...)
+	base, page := browserLaunch(t, chrome, []string{repo})
+
+	// Step 1: the index has the group with two cards. The cards show each key one
+	// time. The link row opens the plan instructions field.
+	page.do("open the Setup tab", chromedp.Navigate(base+"/#setup"))
+	page.wait("the instruction cards", `document.querySelectorAll(`+browserJSON(browserSetupIns)+`).length === 2`)
+	if !browserMust[bool](page, "the index group", `Array.prototype.some.call(document.querySelectorAll('.setup-rail-title'), function (n) {
+		return n.textContent === 'CUSTOM INSTRUCTIONS' && !n.hidden &&
+			Array.prototype.map.call(n.nextElementSibling.querySelectorAll('.setup-rail-name'), function (i) { return i.textContent; }).join(',') === 'Skills,Ship steps';
+	})`) {
+		t.Error("the index has no group CUSTOM INSTRUCTIONS with the items Skills and Ship steps")
+	}
+	keys := browserMust[[]string](page, "the instruction keys", `Array.prototype.map.call(document.querySelectorAll('[data-ins-key]'), function (n) { return n.getAttribute('data-ins-key'); })`)
+	wantKeys := slices.Clone(config.InstructionKeys)
+	slices.Sort(keys)
+	slices.Sort(wantKeys)
+	if !slices.Equal(keys, wantKeys) {
+		t.Errorf("instruction rows = %q; want %q", keys, wantKeys)
+	}
+	browserInsWaitText(page, browserInsPr+" .setup-ins-counts", "Team 1 · Project 0 · User 2")
+	browserInsClick(page, "#setup-sec-ins-skills .setup-ins-link .setup-link")
+	page.wait("the focus in the plan instructions field", `!!document.activeElement.closest('.setup-field[data-key="plan-style/instructions"]')`)
+
+	// Step 2: an open row shows three lists and the order of work. Markup in a
+	// text stays text.
+	browserInsClick(page, browserInsPrHead)
+	browserInsWaitText(page, browserInsPrOrder, "Order of work: 1 Team · 2 User · 3 User")
+	if n := page.count(browserInsPr + " .setup-ins-list"); n != 3 {
+		t.Errorf("lists in the open row = %d; want 3", n)
+	}
+	if got := browserInsTexts(page, browserInsPrTeam); !slices.Equal(got, []string{browserInsMarkupText}) {
+		t.Errorf("team texts = %q; want the markup as characters", got)
+	}
+	if n := page.count(browserInsPr + " b"); n != 0 {
+		t.Errorf("b elements in the row = %d; want 0", n)
+	}
+	if !browserMust[bool](page, "the critical check box", `document.querySelector(`+browserJSON(browserInsPrTeam+` [data-field="criticalQuestions"]`)+`).checked`) {
+		t.Error("the critical questions box is clear; want it set")
+	}
+
+	// Step 3: a new project entry starts blank. The blank text blocks the save.
+	browserInsClick(page, browserInsPrProject+" .setup-ins-add")
+	first := browserInsEntry(browserInsPrProject, 1)
+	browserInsWaitText(page, first+" .setup-f-error", browserInsBlank)
+	page.wait("the focus in the new text box", `document.activeElement === document.querySelector(`+browserJSON(first+" .setup-ins-text")+`)`)
+	page.wait("the save button to be disabled", `document.querySelector(`+browserJSON(browserSetupSave)+`).disabled`)
+	page.do("type the text", chromedp.SendKeys(chromedp.CSS(first+" .setup-ins-text"), "Project one."))
+	page.wait("the save button to be active", `!document.querySelector(`+browserJSON(browserSetupSave)+`).disabled`)
+	browserInsWaitText(page, browserInsPrOrder, "Order of work: 1 Team · 2 Project · User (hidden) · User (hidden)")
+	browserInsClick(page, first+` [data-field="normalQuestions"]`)
+	browserInsClick(page, first+` [data-value="decide"]`)
+
+	// Step 4: undo puts back the list of one file only. Then move, change and
+	// remove in the user and team lists.
+	browserInsClick(page, browserInsEntry(browserInsPrUser, 2)+" .setup-gr-icon-trash")
+	browserInsUnsaved(page, "2")
+	browserInsClick(page, browserInsPrUser+" .setup-ins-undo")
+	browserInsUnsaved(page, "1")
+	if got := browserInsTexts(page, browserInsPrUser); !slices.Equal(got, []string{"User one.", "User two."}) {
+		t.Errorf("user texts after the undo = %q", got)
+	}
+	browserInsClick(page, browserInsEntry(browserInsPrUser, 1)+" .setup-gr-icon-down")
+	if got := browserInsTexts(page, browserInsPrUser); !slices.Equal(got, []string{"User two.", "User one."}) {
+		t.Errorf("user texts after the move = %q", got)
+	}
+	browserInsClick(page, browserInsEntry(browserInsPrUser, 2)+" .setup-gr-icon-up")
+	browserInsUnsaved(page, "1")
+	browserInsClick(page, browserInsEntry(browserInsPrUser, 1)+" .setup-gr-icon-down")
+	browserSetupGrSet(page, browserInsEntry(browserInsPrTeam, 1)+" .setup-ins-text", "Post the link.")
+	browserInsUnsaved(page, "3")
+
+	// Step 5: the review names each list. The save writes the three files.
+	page.click("Review and save", browserSetupSave)
+	page.wait("the review dialog", `document.getElementById('setup-review').open`)
+	rows := browserMust[[]string](page, "the review rows", `Array.prototype.map.call(document.querySelectorAll('#setup-review-body tr'), function (r) { return r.textContent; })`)
+	wantRows := []string{
+		"instructions.pr1 instruction→1 instruction · text changed",
+		"instructions.prnot set→1 instruction",
+		"instructions.pr2 instructions→2 instructions · order changed",
+	}
+	if !slices.Equal(rows, wantRows) {
+		t.Errorf("review rows = %q; want %q", rows, wantRows)
+	}
+	page.click("Save in the review dialog", "#setup-review-ok")
+	browserInsWaitText(page, browserSetupNote, "Saved 3 changes.")
+	browserInsUnsaved(page, "")
+	browserInsWant(t, configPath, []string{"Post the link."})
+	browserInsWant(t, localPath, []string{"Project one."})
+	browserInsWant(t, userPath, []string{"User two.", "User one."})
+	if got := browserInsLists(t, localPath)["pr"][0]; got["normalQuestions"] != true || got["onQuestionNotAllowed"] != "decide" {
+		t.Errorf("project entry = %v; want normalQuestions true and onQuestionNotAllowed decide", got)
+	}
+	if got := browserInsLists(t, configPath); len(got["ship"]) != 1 || got["pr"][0]["criticalQuestions"] != true {
+		t.Errorf("config.toml lists = %v; want the ship list and the critical setting kept", got)
+	}
+	after := append(browserCommentLines(browserReadFile(t, configPath)), browserCommentLines(browserReadFile(t, localPath))...)
+	for _, line := range comments {
+		// The writer turns this placeholder of local.toml into the live header.
+		if line != "# [instructions]" && !slices.Contains(after, line) {
+			t.Errorf("the save lost the comment line %q", line)
+		}
+	}
+
+	// Step 6: the last entry of a list goes. The key leaves the file, and the user
+	// list shows again in the order of work.
+	browserInsClick(page, browserInsEntry(browserInsPrProject, 1)+" .setup-gr-icon-trash")
+	browserInsClick(page, browserInsEntry(browserInsPrTeam, 1)+" .setup-gr-icon-trash")
+	browserInsWaitText(page, browserInsPrOrder, "Order of work: 1 User · 2 User")
+	browserInsSave(page, "Saved 2 changes.")
+	browserInsWant(t, configPath, nil)
+	browserInsWant(t, localPath, nil)
+	browserInsWant(t, userPath, []string{"User two.", "User one."})
+}
+
+// TestBrowserE2E_SetupInstructionsTemplate adds the first entry of a list in the
+// files that Create config writes. These files hold commented examples of the same
+// lists, and the save must keep them.
+//
+// With no Chrome the test fails when CI is set, else it skips.
+func TestBrowserE2E_SetupInstructionsTemplate(t *testing.T) {
+	t.Setenv(config.UserConfigPathEnv, filepath.Join(t.TempDir(), "local.toml"))
+	isolateCacheDir(t)
+	chrome := browserPath(t)
+
+	repo := t.TempDir()
+	configPath, localPath := browserSetupSeedA(t, repo)
+	comments := map[string][]string{
+		configPath: browserCommentLines(browserReadFile(t, configPath)),
+		localPath:  browserCommentLines(browserReadFile(t, localPath)),
+	}
+	base, page := browserLaunch(t, chrome, []string{repo})
+	browserInsOpen(page, base)
+	for _, add := range []struct{ key, file string }{{"pr", "team"}, {"ship", "project"}, {"harden", "project"}} {
+		row := `.setup-ins-row[data-ins-key="` + add.key + `"]`
+		if add.key != "pr" {
+			browserInsClick(page, row+" > .setup-ins-head")
+		}
+		list := row + ` [data-file="` + add.file + `"]`
+		browserInsClick(page, list+" .setup-ins-add")
+		browserSetupGrSet(page, browserInsEntry(list, 1)+" .setup-ins-text", "First "+add.key+".")
+	}
+	browserInsSave(page, "Saved 3 changes.")
+
+	lists, err := config.ReadInstructions(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"pr", "ship", "harden"} {
+		if len(lists[key]) != 1 || lists[key][0].Text != "First "+key+"." {
+			t.Errorf("merged %s list = %+v; want the added entry", key, lists[key])
+		}
+	}
+	for path, before := range comments {
+		after := browserCommentLines(browserReadFile(t, path))
+		for _, line := range before {
+			// The writer turns this placeholder of local.toml into the live header.
+			if line != "# [instructions]" && !slices.Contains(after, line) {
+				t.Errorf("%s lost the comment line %q", path, line)
+			}
+		}
+	}
+}
+
+// TestBrowserE2E_SetupInstructionsHide covers the control that hides the user
+// list, the file chips of the lists, and a repo switch with an unsaved list.
+//
+// With no Chrome the test fails when CI is set, else it skips.
+func TestBrowserE2E_SetupInstructionsHide(t *testing.T) {
+	userPath := filepath.Join(t.TempDir(), "local.toml")
+	t.Setenv(config.UserConfigPathEnv, userPath)
+	isolateCacheDir(t)
+	chrome := browserPath(t)
+
+	repoA, repoB := t.TempDir(), t.TempDir()
+	for _, repo := range []string{repoA, repoB} {
+		e2eWriteFile(t, filepath.Join(repo, ".sdlc-v2", "config.toml"), "[[instructions.pr]]\ntext = \"Team one.\"\n")
+	}
+	localPath := filepath.Join(repoA, ".sdlc-v2", "local.toml")
+	e2eWriteFile(t, userPath, "[[instructions.pr]]\ntext = \"User one.\"\n")
+	base, page := browserLaunch(t, chrome, []string{repoA, repoB})
+	hide := browserInsPrProject + " .setup-ins-hide"
+
+	// counts returns the chip counts and checks that they add up.
+	counts := func(when string) browserSetupFileCounts {
+		t.Helper()
+		c := browserMust[browserSetupFileCounts](page, "the chip counts", browserSetupFileCountsJS)
+		if c.Any == 0 || c.sum() != c.Any {
+			t.Errorf("chip counts %s = %+v; want the sum %d to equal Any file %d", when, c, c.sum(), c.Any)
+		}
+		return c
+	}
+
+	// Step 1: hide the user list, show it, and hide it again. The empty project
+	// list counts as one value of local.toml.
+	browserInsOpen(page, base)
+	page.click("the chip of repo A", `.setup-bar .chip[title=`+browserJSON(repoA)+`]`)
+	browserInsWaitText(page, browserInsPrOrder, "Order of work: 1 Team · 2 User")
+	before := counts("before the change")
+	browserInsWaitText(page, hide, "Hide my user list here")
+	browserInsClick(page, hide)
+	browserInsWaitText(page, browserInsPrOrder, "Order of work: 1 Team · User (hidden)")
+	browserInsWaitText(page, browserInsPr+" .setup-ins-counts", "Team 1 · Project 0 · User 1 (hidden)")
+	browserInsUnsaved(page, "1")
+	want := before
+	want.Any++
+	want.Project++
+	if got := counts("with the empty project list"); got != want {
+		t.Errorf("chip counts = %+v; want %+v", got, want)
+	}
+	browserInsWaitText(page, hide, "Show my user list here")
+	browserInsClick(page, hide)
+	browserInsUnsaved(page, "")
+	browserInsClick(page, hide)
+
+	// Step 2: a switch to repo B and back keeps the unsaved list.
+	page.click("the chip of repo B", `.setup-bar .chip[title=`+browserJSON(repoB)+`]`)
+	browserInsWaitText(page, browserInsPrOrder, "Order of work: 1 Team · 2 User")
+	browserInsUnsaved(page, "")
+	page.click("the chip of repo A", `.setup-bar .chip[title=`+browserJSON(repoA)+`]`)
+	browserInsWaitText(page, browserInsPrOrder, "Order of work: 1 Team · User (hidden)")
+	browserInsUnsaved(page, "1")
+
+	// Step 3: the save writes pr = []. A run in this repo then has no user entry.
+	browserInsSave(page, "Saved 1 change.")
+	browserInsWant(t, localPath, []string{})
+	lists, err := config.ReadInstructions(repoA)
+	if err != nil || len(lists["pr"]) != 1 || lists["pr"][0].Text != "Team one." {
+		t.Errorf("merged pr list = %+v, %v; want the team entry only", lists["pr"], err)
+	}
+
+	// Step 4: each file chip shows the rows with a list in its file. Default shows
+	// the keys with no list.
+	shown := `Array.prototype.filter.call(document.querySelectorAll('[data-ins-key]'), function (n) {
+		return !n.closest('[hidden]');
+	}).map(function (n) { return n.getAttribute('data-ins-key'); }).join(',')`
+	for _, id := range []string{"config", "project", "user"} {
+		page.click("the chip "+id, `.setup-file-chips .chip[data-file="`+id+`"]`)
+		page.wait("only the /pr row for "+id, shown+` === 'pr'`)
+	}
+	page.click("the Default chip", `.setup-file-chips .chip[data-file="default"]`)
+	page.wait("the rows with no list", shown+`.split(',').length === `+strconv.Itoa(len(config.InstructionKeys)-1))
+	page.click("the Other files chip", `.setup-file-chips .chip[data-file="other"]`)
+	page.wait("no instruction card", `!document.querySelector(`+browserJSON(browserSetupIns+":not([hidden])")+`)`)
+	page.click("the Any file chip", `.setup-file-chips .chip[data-file="any"]`)
+
+	// Step 5: Show my user list here removes the key.
+	browserInsWaitText(page, hide, "Show my user list here")
+	browserInsClick(page, hide)
+	browserInsWaitText(page, browserInsPrOrder, "Order of work: 1 Team · 2 User")
+	browserInsSave(page, "Saved 1 change.")
+	browserInsWant(t, localPath, nil)
+}
+
+// TestBrowserE2E_SetupInstructionsErrors covers each row of the error table: the
+// local checks, a list that changed on disk, a list that the writer cannot save,
+// and a file with an error in the state.
+//
+// With no Chrome the test fails when CI is set, else it skips.
+func TestBrowserE2E_SetupInstructionsErrors(t *testing.T) {
+	userPath := filepath.Join(t.TempDir(), "local.toml")
+	t.Setenv(config.UserConfigPathEnv, userPath)
+	isolateCacheDir(t)
+	chrome := browserPath(t)
+
+	repo := t.TempDir()
+	configPath := filepath.Join(repo, ".sdlc-v2", "config.toml")
+	localPath := filepath.Join(repo, ".sdlc-v2", "local.toml")
+	// The write of this inline list would delete the comment in it.
+	e2eWriteFile(t, configPath, "[instructions]\npr = [\n  # keep this comment\n  { text = \"Team one.\" },\n]\n")
+	e2eWriteFile(t, localPath, "[[instructions.pr]]\ntext = \"Project one.\"\n")
+	many := make([]string, config.MaxInstructionsPerKey)
+	for i := range many {
+		many[i] = strconv.Quote("User " + strconv.Itoa(i+1) + ".")
+	}
+	e2eWriteFile(t, userPath, "[[instructions.pr]]\ntext = ["+strings.Join(many, ", ")+"]\n")
+	base, page := browserLaunch(t, chrome, []string{repo})
+	browserInsOpen(page, base)
+	disabled := `document.querySelector(` + browserJSON(browserSetupSave) + `).disabled`
+	text := browserInsEntry(browserInsPrProject, 1) + " .setup-ins-text"
+	listError := func(list string) string { return list + " .setup-ins-error" }
+
+	// Step 1: a text at the limit is valid. The limit counts characters, so an
+	// emoji is one. One character more blocks the save.
+	browserSetupGrSet(page, text, strings.Repeat("\U0001F600", config.MaxInstructionText))
+	browserInsUnsaved(page, "1")
+	page.wait("an active save button at the limit", `!`+disabled)
+	browserSetupGrSet(page, text, strings.Repeat("a", config.MaxInstructionText+1))
+	browserInsWaitText(page, browserInsEntry(browserInsPrProject, 1)+" .setup-f-error",
+		"The text has 4001 characters. The maximum is 4000. Shorten it, or split it into two instructions.")
+	page.wait("a disabled save button over the limit", disabled)
+	browserInsClick(page, browserInsPrProject+" .setup-ins-undo")
+	browserInsUnsaved(page, "")
+
+	// Step 2: entry 51 of a list shows the error at the list.
+	browserInsClick(page, browserInsPrUser+" .setup-ins-add")
+	browserSetupGrSet(page, browserInsEntry(browserInsPrUser, config.MaxInstructionsPerKey+1)+" .setup-ins-text", "One more.")
+	browserInsWaitText(page, listError(browserInsPrUser), "The list has 51 instructions. The maximum is 50. Remove some.")
+	page.wait("a disabled save button for a long list", disabled)
+	browserInsClick(page, browserInsPrHead)
+	page.wait("the error mark on the closed row", `document.querySelector(`+browserJSON(browserInsPr+`[data-open="false"]`)+`).classList.contains('has-error')`)
+	browserInsClick(page, browserInsPrHead)
+	browserInsClick(page, browserInsPrUser+" .setup-ins-undo")
+
+	// Step 3: the project list changes on disk after the page read it. The refused
+	// save opens the closed row, shows the message at the list, and keeps the edit.
+	browserSetupGrSet(page, text, "My edit.")
+	browserInsClick(page, browserInsPrHead)
+	page.wait("the closed /pr row", `!document.querySelector(`+browserJSON(browserInsPrOrder)+`)`)
+	hand := "[[instructions.pr]]\ntext = \"Hand edit.\"\n"
+	e2eWriteFile(t, localPath, hand)
+	browserInsSave(page, browserInsRefused)
+	browserInsWaitText(page, listError(browserInsPrProject), browserInsChanged)
+	if got := browserInsTexts(page, browserInsPrProject); !slices.Equal(got, []string{"My edit."}) {
+		t.Errorf("project texts after the refused save = %q; want the edit kept", got)
+	}
+	browserInsUnsaved(page, "1")
+	if got := browserReadFile(t, localPath); got != hand {
+		t.Errorf("local.toml changed by a refused save:\n%s", got)
+	}
+
+	// Step 4: the writer refuses the team list. The save note names the list, and
+	// the page loads the state again.
+	page.click("Discard changes", ".setup-savebar .setup-btn")
+	browserInsUnsaved(page, "")
+	browserInsClick(page, browserInsPrHead)
+	browserSetupGrSet(page, browserInsEntry(browserInsPrTeam, 1)+" .setup-ins-text", "Team edit.")
+	teamBefore := browserReadFile(t, configPath)
+	browserSetupGrReview(page)
+	page.wait("the note of the failed list", `document.querySelector(`+browserJSON(browserSetupNote)+`).textContent.indexOf('Not saved: instructions team/pr (') !== -1`)
+	browserInsUnsaved(page, "")
+	if got := browserInsTexts(page, browserInsPrProject); !slices.Equal(got, []string{"Hand edit."}) {
+		t.Errorf("project texts after the reload = %q; want the text on disk", got)
+	}
+	if got := browserReadFile(t, configPath); got != teamBefore {
+		t.Errorf("config.toml changed by a failed write:\n%s", got)
+	}
+
+	// Step 5: a user file with an error shows the error in place of its lists.
+	e2eWriteFile(t, userPath, "[[instructions.pr]]\ntext = \" \"\n")
+	browserInsOpenAfterReload(page)
+	browserInsWaitText(page, browserInsPrUser+" .setup-f-error",
+		"instructions.pr[1].text: the text is blank. set a non-blank string or a non-empty array of strings.")
+	if n := page.count(browserInsPrUser + " button, " + browserInsPrUser + " textarea, " + browserInsPrUser + " input"); n != 0 {
+		t.Errorf("controls in the user list with an error = %d; want 0", n)
+	}
+	if n := page.count(browserInsPrTeam + " .setup-ins-add"); n != 1 {
+		t.Errorf("Add buttons of the team list = %d; want 1", n)
+	}
+}
+
+// browserInsOpenAfterReload reloads the page and opens the /pr row.
+func browserInsOpenAfterReload(page *browserPage) {
+	page.t.Helper()
+	page.do("reload the page", chromedp.Reload())
+	page.wait("the closed /pr row after the reload", `(function () {
+		var n = document.querySelector(`+browserJSON(browserInsPrHead)+`);
+		return !!n && n.getAttribute('aria-expanded') === 'false';
+	})()`)
+	browserInsClick(page, browserInsPrHead)
 }
 
 // TestBrowserE2E_DetailLoad drives the real page against the slim snapshot of

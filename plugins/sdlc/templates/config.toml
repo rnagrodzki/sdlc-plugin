@@ -202,7 +202,7 @@ copilot-instructions = []
 # text is required: a non-blank string, or an array of 1-50 non-blank strings.
 # Max 50 instructions for each key after text expansion, 4000 characters each.
 # Defaults: normalQuestions = false, criticalQuestions = false, onQuestionNotAllowed = "skip".
-# Edit this section by hand. The /setup skill does not manage it.
+# Edit this section by hand or in the Setup tab of the dashboard. The /setup skill does not manage it.
 
 [instructions]
 # [[instructions.pr]]
