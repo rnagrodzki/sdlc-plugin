@@ -187,7 +187,7 @@
 # text is required: a non-blank string, or an array of 1-50 non-blank strings.
 # Max 50 instructions for each key after text expansion, 4000 characters each.
 # Defaults: normalQuestions = false, criticalQuestions = false, onQuestionNotAllowed = "skip".
-# Edit this section by hand. The /setup skill does not manage it.
+# Edit this section by hand or in the Setup tab of the dashboard. The /setup skill does not manage it.
 # A key set in .sdlc-v2/local.toml replaces the user-level list of that key.
 # An empty list in .sdlc-v2/local.toml hides the user-level list for that key
 # (in the user-level file, an empty list hides nothing):

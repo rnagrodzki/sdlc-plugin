@@ -40,10 +40,13 @@ records, alongside the resolved pipeline flags:
 - **`versionCfg`** — a snapshot of the `[version]` config section as read
   at flag-resolution time, for diagnosing version/bump issues without
   needing to reconstruct what the config looked like when the run started.
-- **`releaseIntentMode`** — the `[pr] releaseIntent` value when the run started:
-  "ask" or "off". `--resume` reads it from the state file and does not read
-  the config again. A change to `[pr] releaseIntent` applies to the next new
-  run only. With "off", `flags` and `sources` hold
+- **`releaseIntentMode`** — the release intent when the run started: "ask" or
+  "off". It is the `[pr] releaseIntent` value. With that key absent, it is
+  "off" when `[version]` turns releases off, else "ask". See
+  [Repos with no release pipeline](../../versioning.md#repos-with-no-release-pipeline).
+  `--resume` reads it from the state file and does not read the config again.
+  A change to `[pr] releaseIntent` or `[version]` applies to the next new run
+  only. With "off", `flags` and `sources` hold
   no bump. A state file written before this key existed has none, and counts
   as "ask".
 - **`binaryVersion`** — the sdlc binary's build metadata (plugin version,

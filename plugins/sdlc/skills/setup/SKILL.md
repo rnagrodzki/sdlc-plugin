@@ -300,7 +300,9 @@ branches — see Port Notes):
    missing) → `not-set`.
    The `pr` and `pr-release` sections share `configPath` `pr`. `pr-release` is `set` when
    `pr.releaseIntent` exists. `pr` is `set` when `[pr]` has a key other than `labels` and
-   `releaseIntent`.
+   `releaseIntent`. The state tells only if a value is stored. With no stored value,
+   `pr-release` is `not-set`, also when its summary shows `off (releases are off)`: that text is
+   the default that applies, not a stored value.
 3. **`.sdlc-v2/local.toml` sections** (`ship`, `review`, `received-review`, `communication-style`,
    `plan-style`, `github`, `automation`): `set` when `localValues[section.id].values` is
    non-empty (has at least one key), else `not-set`.
@@ -321,14 +323,14 @@ otherwise). A local-toml section (`ship`, `review`, `received-review`,
 
 | id | Summary rule |
 |---|---|
-| `version` | No config: `detected: <versionFile> (<fileType>), tag: <tagPrefix>` if detected, else empty. With config: join non-empty of `file: <versionFile>` (when `mode=file`), `mode: tag` (when `mode=tag`), `tag: <tagPrefix>`, `pre: <preRelease>`. |
+| `version` | No config: `detected: <versionFile> (<fileType>), tag: <tagPrefix>` if detected, else empty. With config and releases off (`tag.enabled` and `versionFile.enabled` are both stored as `false`, and `changelog.enabled` is not `true`): `no releases`. With config and releases on: join non-empty of `file: <versionFile.path>` (when `versionFile.enabled` is true), `tag: <tag.prefix>` (when `tag.enabled` is true), `pre: <preRelease>`. |
 | `ship` | Join non-empty (joined with two spaces) of `steps: <a,b,c>` (the steps set to true, in pipeline order), `bump: <bump>`, and any present R57 tunable rendered as `<field>: <value>` (`verifyPipelineTimeout`, `verifyPipelineInterval`, `verifyPipelineMaxIterations`, `awaitRemoteReviewTimeout`, `awaitRemoteReviewInterval`, `awaitRemoteReviewers` joined `a,b`). |
 | `jira` | `project: <defaultProject>` or empty. |
 | `review` | `scope: <scope>` or empty. |
 | `received-review` | `auto-apply: <a,b>` (joined `alwaysFixSeverities`) or empty. |
 | `commit` | Join non-empty (two spaces) of `pattern: <subjectPattern>` (truncate to 37 chars + `...` if over 40) and `types: <allowedTypes.length>`. |
 | `pr` | `pattern: <titlePattern>` (same 40-char truncation), or empty. Does **not** include `labels` — see the `pr-labels` row. |
-| `pr-release` | `release intent: <pr.releaseIntent>`, or empty. |
+| `pr-release` | `release intent: <pr.releaseIntent>`. When `pr.releaseIntent` is absent and releases are off (the rule of the `version` row): `off (releases are off)`. Otherwise empty. |
 | `github` | `account: <expectedAccount>`, or empty. |
 | `pr-labels` | From `pr.labels.mode`: `off` → `off — no automatic labels`; `rules` → `rules: <N> rule(s)`; `llm` → `llm — model picks labels`; absent → empty. |
 | `review-dimensions` | `<count> installed` or empty. |
@@ -598,17 +600,60 @@ For sections with no `delegatedTo` (`version`, `ship`, `jira`, `review`, `receiv
 If `section.confirmDetected === true` (currently only `version`), dispatch a meta-prompt
 FIRST using AskUserQuestion:
 
-> Use detected settings, customize each field, or skip this section?
+> Does this repo make releases? Detected: <version file, file type, tag prefix>.
 
-Options: `yes` (write detected values directly), `customize` (iterate `section.fields`),
-`skip` (write nothing for this section).
+Options: `yes, detected settings`, `yes, customize`, `no releases`, `skip`.
 
-- On **yes**: build the section value from the version detection gathered in Step 0 (e.g.
-  `{ mode: 'file', versionFile, fileType, tagPrefix }`; if no version file was detected, use
-  `{ mode: 'tag', tagPrefix }`). Do NOT write `preRelease` on the yes path. The pre-release
-  compatibility check below does not apply on the yes path.
-- On **customize**: continue to the field iteration below.
-- On **skip**: stop processing this section; do not write anything.
+Put the default option first and mark it as recommended. The default is `no releases` when the
+stored `[version]` table turns releases off (the rule of the `version` summary row), else
+`yes, detected settings`. The default sets only the order: always wait for the answer.
+
+`<version file, file type, tag prefix>` comes from the version detection of Step 0. When no
+version file was detected, print `no version file` for the file and file type.
+
+`stored` is the stored `[version]` table: the `version` key of `projectConfig`. It is empty
+when the file or the table is absent. Each answer builds the `version` value from `stored`:
+
+| Answer in 3.G | `version` value that the skill stores | Next step |
+|---|---|---|
+| `yes, detected settings`, with a detected version file | `{...stored, tag:{...stored.tag, enabled:true, prefix:<tagPrefix>}, versionFile:{...stored.versionFile, enabled:true, path:<versionFile>, fileType:<fileType>}}` | next section |
+| `yes, detected settings`, no detected version file | `{...stored, tag:{...stored.tag, enabled:true, prefix:<tagPrefix>}, versionFile:{...stored.versionFile, enabled:false}}` | next section |
+| `yes, customize`, then `yes` for one switch or for both | the field answers | field loop, then the compatibility check |
+| `yes, customize`, then `no` for both switches | the same value as `no releases` | stop the field loop, next section |
+| `no releases` | `{...stored, tag:{...stored.tag, enabled:false}, versionFile:{...stored.versionFile, enabled:false}, changelog:{...stored.changelog, enabled:false}}` | next section |
+| `skip` | nothing | next section |
+
+The two switches are `tag.enabled` and `versionFile.enabled`. In the field loop, ask `tag.enabled`
+first. When the answer is `no`, skip `tag.prefix` and ask `versionFile.enabled` next. When that
+answer is also `no`, stop the field loop. This route and the option `no releases` store the same
+value on purpose.
+
+Send each stored `version` key again. The write replaces the table. A key that you do not send is lost.
+
+On a `yes, detected settings` path, do NOT add a new `preRelease` key. A stored `preRelease` is
+part of `{...stored}`: send it again unchanged. The pre-release compatibility check below does
+not apply on a `yes, detected settings` path or on a `no releases` path, because the user enters
+no `preRelease` value there.
+
+`pr-release` is a separate section. When it runs in the same run as `version`, "releases off"
+means the answer of this run when `version` was answered, else the stored `[version]` table
+under the rule of the `version` summary row. The answer `skip` writes nothing, so it does not
+count as an answer: use the stored table. The rows below decide the `pr-release` step:
+
+| `pr-release` in the same run | Releases off? | `[pr] releaseIntent` stored | Step |
+|---|---|---|---|
+| chosen | no | any | ask, as now |
+| chosen | yes | absent or `"off"` | print `Releases are off, so releaseIntent counts as "off".` Do not ask |
+| chosen | yes | `"ask"` | ask, with `off` first and marked as recommended |
+| not chosen | yes | `"ask"` | print `releaseIntent is "ask": /pr still asks for a level. Run /sdlc:setup --only pr-release to change it.` |
+| not chosen | yes | absent or `"off"` | print nothing. The value stays |
+| not chosen | no | any | print nothing. The value stays |
+
+- **`chosen` rows:** apply the row at the `pr-release` step of the loop.
+- **`Do not ask` row:** there is no answer, so `pr-release` counts as skipped. This run writes no
+  `releaseIntent` key. A stored value stays.
+- **`not chosen` rows:** apply the row one time, after the last section of the Step 3 loop and
+  before the diff preview. Do this also when `version` was not chosen.
 
 For each entry `field` in `section.fields` (when iterating), dispatch one AskUserQuestion:
 
@@ -634,15 +679,22 @@ above; this loop has no retry limit — keep re-explaining until the user answer
 On a successful `explain` call, show `explanation.details` and `explanation.examples` (joined
 with "; ") to the user, then re-ask the exact same question — the field is still unanswered.
 
-Skip a field when an upstream answer makes it irrelevant: for `version`, skip `versionFile`
-and `fileType` if `mode === 'tag'`; skip `changelogFile` if `changelog === false`; omit
-`preRelease` from the written config when the user enters an empty string.
+Skip a field when an upstream answer makes it irrelevant. For `version`:
+
+| Upstream answer | Fields to skip |
+|---|---|
+| `tag.enabled` is `false` (the answer `no`) | `tag.prefix` |
+| `versionFile.enabled` is `false` (the answer `no`) | `versionFile.path`, `versionFile.fileType` |
+| `changelog.enabled` is `false` (the answer `no`) | `changelog.file` |
+
+A skipped field keeps its stored value. Omit `preRelease` from the written config when the user
+enters an empty string.
 
 <!-- Implements R-version-prerelease-compat, G4. Fixes #338 (Gap B). -->
 **Version pre-release compatibility check:**
 After all `version` section fields are collected and BEFORE storing the section object:
 
-1. If `mode === 'tag'` or `preRelease` is empty/omitted → skip this check.
+1. If `versionFile.enabled` is no or `preRelease` is empty/omitted → skip this check.
 2. Look up `<chosen fileType>` in this static table (ported verbatim from source's
    `PRE_RELEASE_COMPAT`, `scripts/skill/setup.js`):
 
@@ -879,7 +931,7 @@ Save target: /Users/you/.sdlc/local.toml
 
 | path                      | before        | after         |
 |---------------------------|---------------|---------------|
-| version.tagPrefix         | v             | release/      |
+| version.tag.prefix        | v             | release/      |
 ```
 
 (The last, unlabeled table holds config.toml paths, which have no save-target choice.)
@@ -913,7 +965,8 @@ After collecting all answers AND confirming the diff preview above:
 2. **`pr` merge-preserve (genuinely still needed).** `pr`'s fields
    (`titlePattern`/`allowedTypes`/`allowedScopes`/etc.) are scalars, not
    tables, so — unlike every other section here — they cannot be written as a dotted leaf;
-   3.pr's write must replace the `pr` top-level key wholesale. If `pr` (3.pr) or pr-release (3.G) was configured this run,
+   3.pr's write must replace the `pr` top-level key wholesale. If `pr` (3.pr) or pr-release (3.G) was configured this run
+   (a `pr-release` step that asked no question does not count, see 3.G),
    immediately before writing, Read the current `.sdlc-v2/config.toml` and
    keep every [pr] key that this run did not set (labels, titlePattern, releaseIntent and the others).
    For example, `pr.labels` may have been written by `setup-pr-labels.md` in an earlier or
@@ -925,7 +978,7 @@ After collecting all answers AND confirming the diff preview above:
    ```
    setup_write_sections({
      sectionsJson: JSON.stringify({
-       pr: { ...<existing [pr] table>, ...assembledPrFromStep3 (when 3.pr ran), releaseIntent: <answer> (when pr-release ran) }
+       pr: { ...<existing [pr] table>, ...assembledPrFromStep3 (when 3.pr ran), releaseIntent: <answer> (when the user answered pr-release) }
      })
    }) → { ok, written, errors }
    ```
@@ -933,6 +986,8 @@ After collecting all answers AND confirming the diff preview above:
    | Sections in the run | `pr` value to write |
    |---|---|
    | `pr` only | `pr: { ...<existing [pr] table>, ...assembledPrFromStep3 }` |
+   | `pr-release` only, no question asked (releases are off) | no `pr` write |
+   | `pr` and `pr-release`, no `pr-release` question asked | the same value as `pr` only |
    | `pr-release` only | `pr: { ...<existing [pr] table>, releaseIntent: <answer> }` |
    | both | `pr: { ...<existing [pr] table>, ...assembledPrFromStep3, releaseIntent: <answer> }` |
 
@@ -1097,6 +1152,9 @@ Content:
 Deferred:
   Form sections           — <F> sections deferred to the dashboard Setup tab; this run did not save them
 
+Custom instructions:
+  Edit the custom instructions of the skills in the dashboard Setup tab, group CUSTOM INSTRUCTIONS, cards Skills and Ship steps.
+
 Migrated:
   .sdlc-v2/review-dimensions/  — imported from .sdlc/ (one line per migrate `changed[]` entry)
   ...
@@ -1109,6 +1167,13 @@ CI scripts needing an update:
 
 Only show sections that were actually created, updated, or migrated. Omit sections that were
 skipped or unchanged. Show the `Deferred` block only when `formsDeferred` is true (Step 0 item 3).
+Always show the `Custom instructions` block. This rule applies only to runs that reach Step 4.
+The block is a pointer: `/setup` does not edit the lists of the `[instructions]` table. The
+`instructions` list of the `plan-style` section is a different list. Step 3 asks for it when the
+section is chosen, and the `plan-style` summary counts it.
+
+The Setup tab opens only when the dashboard runs. The Setup tab pointer at the end of this step
+gives its URL, or tells the user to run `/sdlc:dashboard` first.
 
 The `CI scripts needing an update` block comes from `ciScriptDrift[]` of the latest drift
 result: the Step 3c re-check when Step 3c made one, else Step 3b's `setup_prepare` call,
@@ -1175,7 +1240,7 @@ the same way produces the same files.
 - Skip AskUserQuestion for any user interaction — do not print questions and wait for
   freeform input, except at the two literal-chat-output points explicitly marked as such in
   Step 1 (Phases 1–4).
-- Assume `mode` for the `version` section — it is a required field, always ask or detect.
+- Assume that the repo makes releases — always ask.
 - Write the `pr` config key without first checking for and keeping every existing `[pr]`
   key that the run did not set (`labels`, `releaseIntent` and the others; see "Writing
   config files") — this is the one remaining wholesale-key write in this file.
@@ -1195,9 +1260,9 @@ the same way produces the same files.
 internally; if invoked from an unexpected working directory inside a detached checkout,
 detection may return unexpected results.
 
-**The `version` section requires `mode` as a required field.** When a version file was
-detected in Step 0, default to `mode: "file"`. When none was found, default to
-`mode: "tag"`. Always include `mode` in the written config.
+**The `version` section needs `tag.enabled` and `versionFile.enabled`.** Write both keys
+as booleans. Both `false` means the repo makes no releases. Send each stored `version` key
+again, because the write replaces the table.
 
 **Ship config is developer-local.** Ship preferences live in `.sdlc-v2/local.toml`
 (gitignored) or in the user file (`~/.sdlc/local.toml` or `$SDLC_USER_CONFIG`) — never in

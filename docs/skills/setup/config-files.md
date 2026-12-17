@@ -28,7 +28,7 @@ Setup does not save the answer to this question. A later run that configures a p
 
 ## Options that setup does not ask about
 
-Edit these options by hand. Each option is in `.sdlc-v2/config.toml`, except `[instructions]`, which can be in all three config files.
+Edit these options by hand. You can also edit `[instructions]` in the Setup tab. Each option is in `.sdlc-v2/config.toml`, except `[instructions]`, which can be in all three config files.
 
 | Option | What it does | More |
 |--------|--------------|------|
@@ -59,7 +59,7 @@ When the drift check fails, `setup_prepare` returns `ciScriptDriftError` and Ste
 
 **Size limit:** the check reads at most 1 MiB of each installed CI file. A larger file is not a plugin CI file, so the check stops: `setup_prepare` returns `ciScriptDriftError`, and `scaffold_ci` and `validate({action: "ci_script_drift"})` return a `DataError`. To fix it, restore the file with git or delete it, then run the same call again.
 
-- **Update outdated and missing scripts:** run `scaffold_ci({updateOutdated: true})`. It overwrites only the outdated scripts, migrates legacy `.js` files and creates missing scripts. It leaves current scripts unchanged. Local edits in an overwritten script are lost; git keeps the old content of a committed file. A script with no version marker counts as version 1, so it is overwritten, and the output has a warning for it.
+- **Update outdated and missing scripts:** run `scaffold_ci({updateOutdated: true})`. It overwrites only the outdated scripts, migrates legacy `.js` files and creates missing scripts. While releases are off, it creates no missing script and gives a warning (see [Repos with no release pipeline](../../versioning.md#repos-with-no-release-pipeline)). It leaves current scripts unchanged. Local edits in an overwritten script are lost; git keeps the old content of a committed file. A script with no version marker counts as version 1, so it is overwritten, and the output has a warning for it.
 - **Overwrite all scripts:** run `scaffold_ci({force: true})`. It overwrites every existing script, also the current ones.
 - **Do not pass both:** `scaffold_ci` returns the error `force and updateOutdated cannot both be true`.
 - **Check drift only:** call `validate({action: "ci_script_drift"})`. It does not touch the sections of `/sdlc:setup`.

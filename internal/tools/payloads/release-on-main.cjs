@@ -31,15 +31,18 @@
  * Decision: RC releases skip phase 2 entirely — no changelog or version
  * file writes. This differs from v6 which delivered RC changelog entries.
  *
- * Exit codes: 0 = success / no-op (no release label), 1 = any path failed
+ * Releases off: when version.tag.enabled and version.versionFile.enabled are
+ * both false (and changelog is not on), the script prints one line and exits 0.
+ *
+ * Exit codes: 0 = success / no-op (no release label, releases off), 1 = any path failed
  *
  * Uses only Node.js built-in modules + gh CLI. No npm install required.
  */
 
 'use strict';
 
-/** @version 11 — release-on-main script version. Bump when behavior changes. */
-const RELEASE_ON_MAIN_SCRIPT_VERSION = 11;
+/** @version 12 — release-on-main script version. Bump when behavior changes. */
+const RELEASE_ON_MAIN_SCRIPT_VERSION = 12;
 
 /** Max PRs fetched for release notes; hitting it means the notes may be incomplete. */
 const PR_NOTES_LIMIT = 1000;
@@ -227,12 +230,21 @@ function parseSimpleToml(content) {
   return root;
 }
 
+// Same rule as config.VersionReleasesOff (internal/config/config.go).
+// Reads the raw version table: an absent key or a text value never counts as false.
+function releasesOff(version) {
+  return version?.tag?.enabled === false &&
+    version?.versionFile?.enabled === false &&
+    version?.changelog?.enabled !== true;
+}
+
 /**
  * Read the version section from .sdlc-v2/config.toml and validate the
  * nested config shape. Old flat config shape triggers a hard error.
  *
  * Returns the validated config object with normalized sub-objects, or null
- * if no config file exists.
+ * if no config file exists. The returned object has releasesOff: true when
+ * both switches are written as false; that case skips the "at least one" check.
  */
 function readVersionConfig(repoRoot) {
   const currentPath = path.join(repoRoot, '.sdlc-v2', 'config.toml');
@@ -260,21 +272,26 @@ function readVersionConfig(repoRoot) {
     process.exit(1);
   }
 
-  // Normalize sub-objects — missing sub-object = {enabled: false}.
+  // Normalize sub-objects — missing sub-object = {enabled: false}. Only the
+  // boolean true turns a switch on, as in the config check of the plugin: a
+  // text value such as "false" must not count as on.
   const tag = config.tag && typeof config.tag === 'object'
-    ? { enabled: !!config.tag.enabled, prefix: config.tag.prefix || '' }
+    ? { enabled: config.tag.enabled === true, prefix: config.tag.prefix || '' }
     : { enabled: false, prefix: '' };
 
   const versionFile = config.versionFile && typeof config.versionFile === 'object'
-    ? { enabled: !!config.versionFile.enabled, path: config.versionFile.path || '', fileType: config.versionFile.fileType || '' }
+    ? { enabled: config.versionFile.enabled === true, path: config.versionFile.path || '', fileType: config.versionFile.fileType || '' }
     : { enabled: false, path: '', fileType: '' };
 
   const changelog = config.changelog && typeof config.changelog === 'object'
-    ? { enabled: !!config.changelog.enabled, file: config.changelog.file || 'CHANGELOG.md' }
+    ? { enabled: config.changelog.enabled === true, file: config.changelog.file || 'CHANGELOG.md' }
     : { enabled: false, file: 'CHANGELOG.md' };
 
-  // Validate: at least one of tag or versionFile must be enabled.
-  if (!tag.enabled && !versionFile.enabled) {
+  const off = releasesOff(config);
+
+  // Validate: at least one of tag or versionFile must be enabled, unless
+  // both are explicitly false (releases off).
+  if (!off && !tag.enabled && !versionFile.enabled) {
     process.stderr.write('Error: at least one of version.tag.enabled or version.versionFile.enabled must be true.\n');
     process.exit(1);
   }
@@ -288,6 +305,7 @@ function readVersionConfig(repoRoot) {
     tag,
     versionFile,
     changelog,
+    releasesOff: off,
   };
 }
 
@@ -1122,6 +1140,11 @@ function main() {
     process.exit(0);
   }
 
+  if (config.releasesOff) {
+    console.log('Releases are off in .sdlc-v2/config.toml. Skipping release.');
+    process.exit(0);
+  }
+
   const pr = findMergedPR(repoRoot);
   if (!pr) {
     console.log('No merged PR found for HEAD. Skipping release.');
@@ -1218,6 +1241,7 @@ module.exports = {
   RELEASE_ON_MAIN_SCRIPT_VERSION,
   PR_NOTES_LIMIT,
   SAFE_REF,
+  releasesOff,
   readVersionConfig,
   runRelease,
   prependChangelog,

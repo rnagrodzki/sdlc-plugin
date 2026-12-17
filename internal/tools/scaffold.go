@@ -94,8 +94,8 @@ var scaffoldManifest = []scaffoldManifestEntry{
 
 // ScaffoldCIIn is the input for the scaffold_ci tool.
 type ScaffoldCIIn struct {
-	Force          bool `json:"force,omitempty" jsonschema_description:"Overwrite every CI script and workflow file that already exists, current ones too, and migrate legacy .js files. Local edits in current files are lost. Missing files are created in every mode. Cannot be combined with updateOutdated."`
-	UpdateOutdated bool `json:"updateOutdated,omitempty" jsonschema_description:"Overwrite only the CI files whose installed version is below the bundled version, and migrate legacy .js files. A file with no version marker counts as version 1, so it is overwritten and the output has a warning for it. Local edits in an overwritten file are lost. Current files stay unchanged. Missing files are created in every mode. Cannot be combined with force."`
+	Force          bool `json:"force,omitempty" jsonschema_description:"Overwrite every CI script and workflow file that already exists, current ones too, and migrate legacy .js files. Local edits in current files are lost. Missing files are created in every mode, except when releases are off. Cannot be combined with updateOutdated."`
+	UpdateOutdated bool `json:"updateOutdated,omitempty" jsonschema_description:"Overwrite only the CI files whose installed version is below the bundled version, and migrate legacy .js files. A file with no version marker counts as version 1, so it is overwritten and the output has a warning for it. Local edits in an overwritten file are lost. Current files stay unchanged. Missing files are created in every mode, except when releases are off. Cannot be combined with force."`
 }
 
 // scaffoldOptions holds the overwrite modes of scaffoldCIWith. At most one of
@@ -120,8 +120,8 @@ const (
 // ScaffoldFileReport describes the result for a single manifest entry.
 type ScaffoldFileReport struct {
 	Path             string `json:"path"`
-	Action           string `json:"action" jsonschema_description:"One of created, overwritten, migrated (written by this call), outdated (not written; a warning names the fix) or skipped (not written)."`
-	InstalledVersion *int   `json:"installedVersion"`
+	Action           string `json:"action" jsonschema_description:"One of created, overwritten, migrated (written by this call), outdated (not written; a warning names the fix) or skipped (not written). skipped has two causes, and installedVersion tells them apart: a number means that the installed file stays as it is, null means that the file was not created because releases are off."`
+	InstalledVersion *int   `json:"installedVersion" jsonschema_description:"Version of the installed file before this call. A file with no version marker counts as 1. null when no file was installed."`
 	CurrentVersion   int    `json:"currentVersion"`
 	Group            string `json:"group"`
 }
@@ -133,7 +133,7 @@ type ScaffoldCIOut struct {
 	Warnings   []string             `json:"warnings"`
 	Files      []ScaffoldFileReport `json:"files"`
 	Protection RulesetCheckResult   `json:"protection"`
-	Next       string               `json:"next" jsonschema_description:"Actionable next-step guidance after scaffolding completes."`
+	Next       string               `json:"next" jsonschema_description:"Actionable next-step guidance after scaffolding completes. When a file was not created because releases are off, it tells how to turn releases on in place of the branch protection and push auth steps; protection still holds the check result."`
 }
 
 // CIScriptDriftEntry reports how one CI scaffold script/workflow compares to
@@ -144,7 +144,7 @@ type CIScriptDriftEntry struct {
 	Script           string `json:"script"`
 	InstalledVersion int    `json:"installedVersion"`
 	CurrentVersion   int    `json:"currentVersion"`
-	Action           string `json:"action"` // outdated|missing|current
+	Action           string `json:"action"` // outdated|missing|current (no missing entry with releases off)
 }
 
 // scaffoldExtractVersion extracts a version number from content using the
@@ -270,9 +270,13 @@ func scaffoldVersionReadError(entry scaffoldManifestEntry, verr error, suggestio
 // A legacy (.js) file is reported as "outdated" (it always needs an overwrite
 // mode to migrate); an entry with neither file installed is reported as "missing"
 // rather than folded into "outdated", so callers can distinguish "never
-// scaffolded" from "stale".
+// scaffolded" from "stale". With releases off an entry with neither file
+// installed has no entry at all: scaffold_ci creates no new file then. A
+// [version] section that cannot be read is an error, but only when a file is
+// not installed: for installed files the section changes nothing.
 func ciScriptDrift(root string) ([]CIScriptDriftEntry, error) {
 	payloads := Payloads()
+	off, offErr := releasesOff(root)
 
 	entries := make([]CIScriptDriftEntry, 0, len(scaffoldManifest))
 	for _, entry := range scaffoldManifest {
@@ -305,6 +309,12 @@ func ciScriptDrift(root string) ([]CIScriptDriftEntry, error) {
 			installed = *st.installedVersion
 			action = "outdated"
 		default:
+			if offErr != nil {
+				return nil, configSectionReadError("version", offErr, ", then re-run the same setup_prepare or validate call.")
+			}
+			if off {
+				continue // no "missing" entry
+			}
 			action = "missing"
 		}
 
@@ -376,6 +386,29 @@ func scaffoldActionWrites(action string) bool {
 	return false
 }
 
+// releasesOff reads [version] of root. An absent file or section gives false
+// with no error. Any other read error is returned.
+func releasesOff(root string) (bool, error) {
+	raw, err := config.ReadSection(root, "version")
+	if err != nil {
+		if errors.Is(err, config.ErrNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	return config.VersionReleasesOff(raw), nil
+}
+
+// releasesOffWarning is the one warning of scaffoldCIWith when the releases-off
+// rule skipped at least one file.
+const releasesOffWarning = "Releases are off in .sdlc-v2/config.toml: no new CI file was created."
+
+// releasesOffNext is ScaffoldCIOut.Next when the releases-off rule skipped at
+// least one file. It takes the place of scaffoldNextGuidance: the branch
+// protection and push auth steps are for release workflows, which do not run
+// while releases are off.
+const releasesOffNext = "Releases are off. To make releases again, set version.tag.enabled or version.versionFile.enabled to true, then run scaffold_ci. That run gives the branch protection and push auth steps."
+
 // scaffoldCI runs scaffoldCIWith with the real git and gh binaries. force
 // true selects the force mode; false selects the default mode, which writes
 // only missing files.
@@ -405,10 +438,14 @@ func scaffoldCIWith(root string, opts scaffoldOptions, execRun scaffoldExecFunc)
 	// fully-validated VersionSection) so scaffold_ci keeps working even when
 	// version config is absent or fails validation for reasons unrelated to
 	// CI auth (e.g. neither tag nor versionFile enabled yet).
+	// A section that cannot be read counts as releases on: versionRaw is nil
+	// then, and the warning tells it.
 	var warnings []string
 	var pushAuthSecret string
-	if versionRaw, err := config.ReadSection(root, "version"); err != nil && !errors.Is(err, config.ErrNotFound) {
-		warnings = append(warnings, fmt.Sprintf("reading version config: %s", err.Error()))
+	versionRaw, err := config.ReadSection(root, "version")
+	off := config.VersionReleasesOff(versionRaw)
+	if err != nil && !errors.Is(err, config.ErrNotFound) {
+		warnings = append(warnings, fmt.Sprintf("reading version config: %s", configErrorText(err)))
 	} else if versionRaw != nil {
 		if pa, ok := versionRaw["pushAuth"].(map[string]any); ok {
 			if s, ok := pa["secretName"].(string); ok {
@@ -427,6 +464,7 @@ func scaffoldCIWith(root string, opts scaffoldOptions, execRun scaffoldExecFunc)
 		}
 	}
 	var files []ScaffoldFileReport
+	offSkipped := false
 
 	for _, entry := range scaffoldManifest {
 		srcContent, ok := payloads[entry.PayloadKey]
@@ -459,6 +497,10 @@ func scaffoldCIWith(root string, opts scaffoldOptions, execRun scaffoldExecFunc)
 			action = "outdated"
 			warnings = append(warnings,
 				fmt.Sprintf("Legacy file found: %s → run scaffold_ci with updateOutdated true to migrate to %s", entry.LegacyDest, entry.Dest))
+		case !st.destExists && off:
+			// Releases are off: scaffold_ci creates no new CI file, in any mode.
+			action = "skipped"
+			offSkipped = true
 		case !st.destExists:
 			action = "created"
 		case mode == scaffoldModeForce:
@@ -526,11 +568,19 @@ func scaffoldCIWith(root string, opts scaffoldOptions, execRun scaffoldExecFunc)
 		})
 	}
 
+	if offSkipped {
+		warnings = append(warnings, releasesOffWarning)
+	}
 	if warnings == nil {
 		warnings = []string{}
 	}
 
 	protection := checkBranchProtection(root, execRun)
+
+	next := scaffoldNextGuidance(protection, pushAuthSecret)
+	if offSkipped {
+		next = releasesOffNext
+	}
 
 	return ScaffoldCIOut{
 		Root:       root,
@@ -538,7 +588,7 @@ func scaffoldCIWith(root string, opts scaffoldOptions, execRun scaffoldExecFunc)
 		Warnings:   warnings,
 		Files:      files,
 		Protection: protection,
-		Next:       scaffoldNextGuidance(protection, pushAuthSecret),
+		Next:       next,
 	}, nil
 }
 
@@ -731,8 +781,8 @@ func verifyTagAncestry(root, tag string) (VerifyTagAncestryOut, error) {
 func RegisterScaffoldTools(s *mcpserver.Server) {
 	mcpserver.Register(s, "scaffold_ci",
 		"INTERNAL — called by sdlc skills only. Deterministically copies CI scripts and workflow files into a user project from embedded payloads. Writes into the active git worktree (git rev-parse --show-toplevel) and returns that path as root. "+
-			"Every mode creates missing files. force rewrites every existing file; updateOutdated rewrites only outdated files; with neither, existing files stay unchanged. Both modes migrate a legacy .js file: the new .cjs file is written first, then the legacy file is deleted. An overwrite keeps the permission bits of the existing file. "+
-			"Output: mode echoes the overwrite mode (default, force or updateOutdated); files[].action is created, overwritten, migrated, outdated or skipped. "+
+			"Every mode creates missing files, except when releases are off: when both version.tag.enabled and version.versionFile.enabled are false (and version.changelog.enabled is not true) in .sdlc-v2/config.toml, no mode creates a missing file, its action is skipped, and the output has one warning ("+"`"+releasesOffWarning+"`"+") and a next text ("+"`"+releasesOffNext+"`"+"). A [version] section that cannot be read counts as releases on, and the output has a warning with the read error. An installed old file still gets its outdated, overwritten or migrated action. force rewrites every existing file; updateOutdated rewrites only outdated files; with neither, existing files stay unchanged. Both modes migrate a legacy .js file: the new .cjs file is written first, then the legacy file is deleted. An overwrite keeps the permission bits of the existing file. "+
+			"Output: mode echoes the overwrite mode (default, force or updateOutdated); files[].action is created, overwritten, migrated, outdated or skipped; a skipped file with installedVersion null was not created because releases are off. "+
 			"Errors: force plus updateOutdated is a DomainError (nothing is read or written); an installed CI file above "+maxCheckedFileText+" is a DataError; a failed read, folder creation, write or legacy file deletion is an InfraError, and files written before it stay on disk.",
 		mcpserver.Annotations{
 			Title:       "Scaffold CI workflow files",

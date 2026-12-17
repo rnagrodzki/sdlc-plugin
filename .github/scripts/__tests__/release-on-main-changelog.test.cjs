@@ -15,6 +15,7 @@ const path = require('node:path');
 const { execSync, spawnSync } = require('node:child_process');
 
 const {
+  releasesOff,
   readVersionConfig,
   runRelease,
   prependChangelog,
@@ -351,14 +352,111 @@ describe('readVersionConfig — old shape rejection', () => {
 
   test('rejects config with neither tag nor versionFile enabled', () => {
     const dir = mkTmpDir('release-config-');
+    writeConfig(dir, {});
+
+    const result = runConfigInSubprocess(dir);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /at least one/);
+  });
+
+  test('rejects config where tag is false and versionFile is absent', () => {
+    const dir = mkTmpDir('release-config-');
     writeConfig(dir, {
       tag: { enabled: false },
-      versionFile: { enabled: false },
     });
 
     const result = runConfigInSubprocess(dir);
     assert.equal(result.status, 1);
     assert.match(result.stderr, /at least one/);
+  });
+
+  test('rejects config with both switches false and changelog on', () => {
+    const dir = mkTmpDir('release-config-');
+    writeConfig(dir, {
+      tag: { enabled: false },
+      versionFile: { enabled: false },
+      changelog: { enabled: true },
+    });
+
+    const result = runConfigInSubprocess(dir);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /at least one/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Releases off — both switches false
+// ---------------------------------------------------------------------------
+
+const OFF_CASES = JSON.parse(fs.readFileSync(
+  path.join(__dirname, '..', '..', '..', 'internal', 'config', 'testdata', 'releases-off-cases.json'), 'utf8'));
+
+describe('release-on-main - releases off', () => {
+  test('releasesOff gives the expected answer for each shared case', () => {
+    assert.ok(OFF_CASES.length > 0);
+    for (const c of OFF_CASES) {
+      assert.equal(releasesOff(c.version), c.off, c.name);
+    }
+  });
+
+  test('readVersionConfig accepts both switches false and flags releasesOff', () => {
+    const dir = mkTmpDir('release-config-');
+    writeConfig(dir, {
+      tag: { enabled: false },
+      versionFile: { enabled: false },
+    });
+
+    const config = readVersionConfig(dir);
+    assert.equal(config.releasesOff, true);
+  });
+
+  test('readVersionConfig does not flag releasesOff when a switch is on', () => {
+    const dir = mkTmpDir('release-config-');
+    writeConfig(dir, {
+      tag: { enabled: true },
+      versionFile: { enabled: false },
+    });
+
+    const config = readVersionConfig(dir);
+    assert.equal(config.releasesOff, false);
+  });
+
+  test('script run: a switch that is not a boolean is not on, and the script exits 1', () => {
+    for (const value of ['"false"', '"true"', '1']) {
+      const dir = mkTmpDir('release-text-switch-');
+      initGitRepo(dir);
+      fs.mkdirSync(path.join(dir, '.sdlc-v2'), { recursive: true });
+      fs.writeFileSync(path.join(dir, '.sdlc-v2', 'config.toml'),
+        `[version.tag]\nenabled = ${value}\n\n[version.versionFile]\nenabled = false\n`, 'utf8');
+      const r = spawnSync('node', [path.resolve(__dirname, '..', 'release-on-main.cjs')], { cwd: dir, encoding: 'utf8' });
+      assert.equal(r.status, 1, `${value}: ${r.stdout}${r.stderr}`);
+      assert.match(r.stderr, /at least one of version\.tag\.enabled or version\.versionFile\.enabled must be true/);
+    }
+  });
+
+  test('script run: exits 0 with one line, makes no gh call', () => {
+    const dir = mkTmpDir('release-off-run-');
+    initGitRepo(dir);
+    writeConfig(dir, {
+      tag: { enabled: false },
+      versionFile: { enabled: false },
+    });
+    const logPath = path.join(dir, 'gh.log');
+    const binDir = path.join(dir, 'bin');
+    fs.mkdirSync(binDir);
+    fs.writeFileSync(path.join(binDir, 'gh'), `#!/bin/sh\necho "$@" >> "${logPath}"\nexit 0\n`, 'utf8');
+    fs.chmodSync(path.join(binDir, 'gh'), 0o755);
+
+    const r = spawnSync('node', [path.resolve(__dirname, '..', 'release-on-main.cjs')], {
+      cwd: dir,
+      encoding: 'utf8',
+      env: { ...process.env, PATH: `${binDir}${path.delimiter}${process.env.PATH}` },
+    });
+
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(r.stdout.trim().split('\n').length, 1);
+    assert.match(r.stdout, /^Releases are off in \.sdlc-v2\/config\.toml\. Skipping release\.$/m);
+    assert.equal(fs.existsSync(logPath), false);
   });
 });
 

@@ -303,7 +303,7 @@ The tool SHALL fail with a `DomainError` when the resolved template contains a r
 - **AND** the message names the template path and `release-level`
 
 ### Requirement: Version diagnostics gating
-The tool SHALL add version diagnostics only when `.sdlc-v2/config.toml` reads cleanly and has a `version` section, and SHALL turn every diagnostic failure into a warning.
+The tool SHALL add version diagnostics only when `.sdlc-v2/config.toml` reads cleanly and has a `version` section that does not turn releases off, and SHALL turn every diagnostic failure into a warning.
 
 | Output field | Meaning |
 |---|---|
@@ -319,8 +319,8 @@ The tool SHALL add version diagnostics only when `.sdlc-v2/config.toml` reads cl
 | `changelogExists` | Whether the changelog file exists |
 | `defaultBranch` / `onDefaultBranch` | Detected default branch; whether the current branch equals it |
 
-- No `version` section, no `.sdlc-v2/config.toml`, or a config read error: every field above is absent (`changelogExists` and `onDefaultBranch` are `false`).
-- A missing `config.toml` adds no warning. Any other config read error (for example a `version` section with both `tag.enabled` and `versionFile.enabled` false, or an unknown top-level key) adds the warning `version config unreadable, version diagnostics skipped: <error>`, and `ok` stays `true`.
+- No `version` section, releases off, no `.sdlc-v2/config.toml`, or a config read error: every field above is absent (`changelogExists` and `onDefaultBranch` are `false`).
+- A missing `config.toml` and releases off add no warning. Any other config read error (for example an unknown top-level key) adds the warning `version config unreadable, version diagnostics skipped: <error>`, and `ok` stays `true`.
 - Warning prefixes: `defaultBranch:`, `version detection failed:`, `fetchTags:`, `tags:`, `allTags:`, `tagsAtHead:`, `bump <level>:`, `commitsSinceTag:`.
 - A version-file read failure stops the diagnostics early: `bumpOptions`, `tags.all`, and `tags.atHead` are empty, and `ok` stays `true`.
 - Side effect: `git fetch --tags --force` runs in the active worktree whenever diagnostics run, unless the version-file read fails first.
@@ -331,7 +331,7 @@ The tool SHALL add version diagnostics only when `.sdlc-v2/config.toml` reads cl
 - **AND** `defaultBranch` is empty
 
 #### Scenario: Bad version config
-- **WHEN** `.sdlc-v2/config.toml` has a `version` section with `tag.enabled` and `versionFile.enabled` both `false`
+- **WHEN** `.sdlc-v2/config.toml` has a `version` section with only `tag.enabled = false`
 - **THEN** `ok` is `true` and `errors` is empty
 - **AND** `versionConfig` and `bumpOptions` are absent
 - **AND** `warnings` contains `version config unreadable, version diagnostics skipped:` followed by the config error
@@ -340,6 +340,12 @@ The tool SHALL add version diagnostics only when `.sdlc-v2/config.toml` reads cl
 - **WHEN** `version.versionFile.enabled` is `true` and the file cannot be read
 - **THEN** `ok` is `true` and `errors` is empty
 - **AND** `warnings` contains `version detection failed`
+
+#### Scenario: Releases off
+- **WHEN** `tag.enabled` and `versionFile.enabled` are both `false` in the `version` section
+- **THEN** `versionConfig` and `bumpOptions` are absent
+- **AND** `warnings` has no version entry
+- **AND** no `git fetch --tags` runs
 
 ### Requirement: Version source, tags, and idempotency
 The tool SHALL derive the current version, tag inventory, and already-bumped state from the version config and git tags.
@@ -479,7 +485,7 @@ The tool output on success SHALL include a top-level `style` object (capability 
 - **AND** `style.guide` contains `<sdlc_communication_style>`
 
 ### Requirement: Release intent mode
-The tool SHALL return the top-level field `releaseIntentMode` from `[pr] releaseIntent` of `.sdlc-v2/config.toml` in the main worktree root. The value is `"ask"` or `"off"`. No file, no `[pr]` section or no key gives `"ask"`. The field is set also when the repo has no `[version]` section. The tool description names this read, the field and its two values.
+The tool SHALL return the top-level field `releaseIntentMode` from `[pr] releaseIntent` of `.sdlc-v2/config.toml` in the main worktree root. The value is `"ask"` or `"off"`. With no file, no `[pr]` section or no key, the tool reads `[version]`: the value is `"off"` when releases are off (see the `releases-off` spec), else `"ask"`. The field is set also when the repo has no `[version]` section. The tool description names both reads, the field and its two values.
 
 #### Scenario: No pr section
 - **WHEN** `.sdlc-v2/config.toml` has no `[pr]` section
@@ -503,8 +509,16 @@ The tool SHALL return the top-level field `releaseIntentMode` from `[pr] release
 - **WHEN** `[pr]` holds `releaseIntent = "off"` and the config has no `[version]` section
 - **THEN** `releaseIntentMode` is `"off"`
 
+#### Scenario: Releases off and no key
+- **WHEN** `[pr]` has no `releaseIntent` and `[version]` turns releases off
+- **THEN** `releaseIntentMode` is `"off"`
+
+#### Scenario: Releases off and ask
+- **WHEN** `[pr]` holds `releaseIntent = "ask"` and `[version]` turns releases off
+- **THEN** `releaseIntentMode` is `"ask"`
+
 ### Requirement: Release intent read errors
-The tool SHALL add one `errors` entry, and so set `ok` to `false`, when the `[pr]` section cannot be read or `releaseIntent` is not exactly the string `"ask"` or `"off"`. Values are case-sensitive. A read error leaves `releaseIntentMode` empty. The tool description names both `errors` routes.
+The tool SHALL add one `errors` entry, and so set `ok` to `false`, when the `[pr]` section cannot be read, when the `[version]` section cannot be read and the key is absent, or when `releaseIntent` is not exactly the string `"ask"` or `"off"`. Values are case-sensitive. A read error leaves `releaseIntentMode` empty. An entry about `[version]` has the text of the `[pr]` entry with `[version]` in place of `[pr]`. The tool description names each `errors` route.
 
 #### Scenario: Bad value
 - **WHEN** `[pr]` holds `releaseIntent = "maybe"`
@@ -539,12 +553,18 @@ The tool SHALL add one `errors` entry, and so set `ok` to `false`, when the `[pr
 - **AND** the entry ends with `Check that .sdlc-v2/config.toml is a readable file, then call pr_prepare again.`
 - **AND** `releaseIntentMode` is `""`
 
+#### Scenario: Version section that cannot be read
+- **WHEN** `[pr]` has no `releaseIntent`
+- **AND** the read of `[version]` fails
+- **THEN** `errors` has one entry that starts with `read [version] of .sdlc-v2/config.toml:`
+- **AND** `releaseIntentMode` is `""`
+
 ### Requirement: Next line with release intent off
-When `errors` is empty and `releaseIntentMode` is `"off"`, the tool SHALL set `next` to `Call pr_apply with title and body. [pr] releaseIntent is "off": send no release fields (releaseLevel, releasePreRelease, releaseSource, releaseNotes, skipReleaseCheck, skipReleaseReason).` This row comes right after the `errors` row of "Next guidance", before the `alreadyBumped` row. It names the same fields, in the same order, as the `pr_apply` warning.
+When `errors` is empty and `releaseIntentMode` is `"off"`, the tool SHALL set `next` to `Call pr_apply with title and body. The release intent is "off": send no release fields (releaseLevel, releasePreRelease, releaseSource, releaseNotes, skipReleaseCheck, skipReleaseReason).` This row comes right after the `errors` row of "Next guidance", before the `alreadyBumped` row. It names the same fields, in the same order, as the `pr_apply` warning.
 
 #### Scenario: Release intent off
 - **WHEN** all checks pass and `releaseIntentMode` is `"off"`
-- **THEN** `next` is `Call pr_apply with title and body. [pr] releaseIntent is "off": send no release fields (releaseLevel, releasePreRelease, releaseSource, releaseNotes, skipReleaseCheck, skipReleaseReason).`
+- **THEN** `next` is `Call pr_apply with title and body. The release intent is "off": send no release fields (releaseLevel, releasePreRelease, releaseSource, releaseNotes, skipReleaseCheck, skipReleaseReason).`
 
 #### Scenario: Release intent off wins over already bumped
 - **WHEN** `releaseIntentMode` is `"off"`

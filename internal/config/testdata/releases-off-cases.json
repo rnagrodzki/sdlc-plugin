@@ -1,0 +1,240 @@
+[
+  {
+    "name": "both false, changelog absent",
+    "version": {
+      "tag": {
+        "enabled": false
+      },
+      "versionFile": {
+        "enabled": false
+      }
+    },
+    "off": true,
+    "valid": true
+  },
+  {
+    "name": "both false, changelog false",
+    "version": {
+      "tag": {
+        "enabled": false
+      },
+      "versionFile": {
+        "enabled": false
+      },
+      "changelog": {
+        "enabled": false
+      }
+    },
+    "off": true,
+    "valid": true
+  },
+  {
+    "name": "both false, changelog true",
+    "version": {
+      "tag": {
+        "enabled": false
+      },
+      "versionFile": {
+        "enabled": false
+      },
+      "changelog": {
+        "enabled": true
+      }
+    },
+    "off": false,
+    "valid": false
+  },
+  {
+    "name": "tag false, versionFile absent",
+    "version": {
+      "tag": {
+        "enabled": false
+      }
+    },
+    "off": false,
+    "valid": false
+  },
+  {
+    "name": "tag false, versionFile absent, changelog true",
+    "version": {
+      "tag": {
+        "enabled": false
+      },
+      "changelog": {
+        "enabled": true
+      }
+    },
+    "off": false,
+    "valid": false
+  },
+  {
+    "name": "tag absent, versionFile false",
+    "version": {
+      "versionFile": {
+        "enabled": false
+      }
+    },
+    "off": false,
+    "valid": false
+  },
+  {
+    "name": "tag true, versionFile false",
+    "version": {
+      "tag": {
+        "enabled": true
+      },
+      "versionFile": {
+        "enabled": false
+      }
+    },
+    "off": false,
+    "valid": true
+  },
+  {
+    "name": "tag false, versionFile true",
+    "version": {
+      "tag": {
+        "enabled": false
+      },
+      "versionFile": {
+        "enabled": true
+      }
+    },
+    "off": false,
+    "valid": true
+  },
+  {
+    "name": "tag text false, versionFile false",
+    "version": {
+      "tag": {
+        "enabled": "false"
+      },
+      "versionFile": {
+        "enabled": false
+      }
+    },
+    "off": false,
+    "valid": false
+  },
+  {
+    "name": "tag false, versionFile text false",
+    "version": {
+      "tag": {
+        "enabled": false
+      },
+      "versionFile": {
+        "enabled": "false"
+      }
+    },
+    "off": false,
+    "valid": false
+  },
+  {
+    "name": "tag and versionFile absent",
+    "version": {
+      "preRelease": "rc"
+    },
+    "off": false,
+    "valid": false
+  },
+  {
+    "name": "both false, changelog text true",
+    "version": {
+      "tag": {
+        "enabled": false
+      },
+      "versionFile": {
+        "enabled": false
+      },
+      "changelog": {
+        "enabled": "true"
+      }
+    },
+    "off": true,
+    "valid": true
+  },
+  {
+    "name": "empty table",
+    "version": {},
+    "off": false,
+    "valid": false
+  },
+  {
+    "name": "tag is a boolean, not a table",
+    "version": {
+      "tag": false,
+      "versionFile": {
+        "enabled": false
+      }
+    },
+    "off": false,
+    "valid": false
+  },
+  {
+    "name": "versionFile is a number, not a table",
+    "version": {
+      "tag": {
+        "enabled": false
+      },
+      "versionFile": 0
+    },
+    "off": false,
+    "valid": false
+  },
+  {
+    "name": "both false, changelog is a number, not a table",
+    "version": {
+      "tag": {
+        "enabled": false
+      },
+      "versionFile": {
+        "enabled": false
+      },
+      "changelog": 1
+    },
+    "off": true,
+    "valid": true
+  },
+  {
+    "name": "tag integer 0, versionFile false",
+    "version": {
+      "tag": {
+        "enabled": 0
+      },
+      "versionFile": {
+        "enabled": false
+      }
+    },
+    "off": false,
+    "valid": false
+  },
+  {
+    "name": "tag false, versionFile integer 0",
+    "version": {
+      "tag": {
+        "enabled": false
+      },
+      "versionFile": {
+        "enabled": 0
+      }
+    },
+    "off": false,
+    "valid": false
+  },
+  {
+    "name": "both false, changelog integer 1",
+    "version": {
+      "tag": {
+        "enabled": false
+      },
+      "versionFile": {
+        "enabled": false
+      },
+      "changelog": {
+        "enabled": 1
+      }
+    },
+    "off": true,
+    "valid": true
+  }
+]

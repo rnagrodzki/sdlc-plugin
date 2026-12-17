@@ -971,3 +971,79 @@ func TestSetupSkillsFormIdsMatchSetupTab(t *testing.T) {
 		t.Errorf("internal/dashboard/web/static/setup.js: the Setup tab form does not use the formIds rule (a section with no delegatedTo); want %q", want)
 	}
 }
+
+// TestSetupSkillsVersionReleaseQuestion asserts step 3.G asks "Does this repo
+// make releases?" with the four options, holds each stored shape of the answer
+// table, the sentence about the stored keys and the rows of the pr-release
+// table. A removed text lets the skill write the old version shape or lose a
+// stored version key.
+func TestSetupSkillsVersionReleaseQuestion(t *testing.T) {
+	section := setupSkillsSection(t, "#### 3.G.", "**Explain flow**")
+	setupSkillsAssertInOrder(t, "skills/setup/SKILL.md 3.G", section, []string{
+		"> Does this repo make releases? Detected: <version file, file type, tag prefix>.",
+		"Options: `yes, detected settings`, `yes, customize`, `no releases`, `skip`.",
+		"| `yes, detected settings`, with a detected version file | `{...stored, tag:{...stored.tag, enabled:true, prefix:<tagPrefix>}, versionFile:{...stored.versionFile, enabled:true, path:<versionFile>, fileType:<fileType>}}` | next section |",
+		"| `yes, detected settings`, no detected version file | `{...stored, tag:{...stored.tag, enabled:true, prefix:<tagPrefix>}, versionFile:{...stored.versionFile, enabled:false}}` | next section |",
+		"| `yes, customize`, then `yes` for one switch or for both | the field answers | field loop, then the compatibility check |",
+		"| `yes, customize`, then `no` for both switches | the same value as `no releases` | stop the field loop, next section |",
+		"| `no releases` | `{...stored, tag:{...stored.tag, enabled:false}, versionFile:{...stored.versionFile, enabled:false}, changelog:{...stored.changelog, enabled:false}}` | next section |",
+		"| `skip` | nothing | next section |",
+		"The two switches are `tag.enabled` and `versionFile.enabled`.",
+		"Send each stored `version` key again. The write replaces the table. A key that you do not send is lost.",
+		"| chosen | no | any | ask, as now |",
+		"| chosen | yes | absent or `\"off\"` | print `Releases are off, so releaseIntent counts as \"off\".` Do not ask |",
+		"| chosen | yes | `\"ask\"` | ask, with `off` first and marked as recommended |",
+		"| not chosen | yes | `\"ask\"` | print `releaseIntent is \"ask\": /pr still asks for a level. Run /sdlc:setup --only pr-release to change it.` |",
+		"| not chosen | yes | absent or `\"off\"` | print nothing. The value stays |",
+		"| not chosen | no | any | print nothing. The value stays |",
+		"- **`Do not ask` row:** there is no answer, so `pr-release` counts as skipped. This run writes no",
+		"- **`not chosen` rows:** apply the row one time, after the last section of the Step 3 loop and",
+	})
+	if strings.Contains(section, "Use detected settings, customize each field, or skip this section?") {
+		t.Error("skills/setup/SKILL.md 3.G: holds the old three-option question")
+	}
+}
+
+// TestSetupSkillsVersionShape asserts the setup skill names no old version
+// key (mode, version.tagPrefix) and that each tagPrefix line holds only a
+// detected value, never a config key. It also asserts the new version and
+// pr-release summary rows and the Step 4 pointer to the instruction lists.
+func TestSetupSkillsVersionShape(t *testing.T) {
+	path := filepath.Join(setupSkillsRepoRoot(t), "skills/setup/SKILL.md")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	text := string(data)
+	oldShape := regexp.MustCompile("mode: ?'|mode: tag|mode=|mode ===|the .mode. (field|for)")
+	for i, line := range strings.Split(text, "\n") {
+		if oldShape.MatchString(line) && strings.Contains(strings.ToLower(line), "version") {
+			t.Errorf("skills/setup/SKILL.md:%d: old version key `mode` in a line about version: %s", i+1, line)
+		}
+		if strings.Contains(line, "version.tagPrefix") {
+			t.Errorf("skills/setup/SKILL.md:%d: a tagPrefix line names the old config key: %s", i+1, line)
+		}
+	}
+	for _, want := range []string{
+		"`no releases`. With config and releases on: join non-empty of `file: <versionFile.path>` (when `versionFile.enabled` is true), `tag: <tag.prefix>` (when `tag.enabled` is true)",
+		"`off (releases are off)`",
+		"| version.tag.prefix        | v             | release/      |",
+		"| `tag.enabled` is `false` (the answer `no`) | `tag.prefix` |",
+		"| `versionFile.enabled` is `false` (the answer `no`) | `versionFile.path`, `versionFile.fileType` |",
+		"| `changelog.enabled` is `false` (the answer `no`) | `changelog.file` |",
+		"If `versionFile.enabled` is no or `preRelease` is empty/omitted",
+		"- Assume that the repo makes releases — always ask.",
+		"**The `version` section needs `tag.enabled` and `versionFile.enabled`.**",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("skills/setup/SKILL.md: missing %q", want)
+		}
+	}
+	step4 := setupSkillsSection(t, "### Step 4", "## Idempotency")
+	setupSkillsAssertInOrder(t, "skills/setup/SKILL.md Step 4", step4, []string{
+		"Custom instructions:",
+		"Edit the custom instructions of the skills in the dashboard Setup tab, group CUSTOM INSTRUCTIONS, cards Skills and Ship steps.",
+		"Always show the `Custom instructions` block. This rule applies only to runs that reach Step 4.",
+		"Print the Setup tab pointer last.",
+	})
+}

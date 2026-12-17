@@ -371,7 +371,7 @@ func TestHandler_ServeWriteRepoLengthLimit(t *testing.T) {
 // TestHandler_SetupPostGuards pins that both POST routes refuse a wrong
 // Origin, an absent token, a wrong content type and a body over their limit,
 // like the other change routes, and call nothing. The limit of setup-save is
-// maxSetupSaveBody (64 KiB); the limit of setup-create is maxMutationBody
+// maxSetupSaveBody (1 MiB); the limit of setup-create is maxMutationBody
 // (8 KiB).
 func TestHandler_SetupPostGuards(t *testing.T) {
 	routes := []struct {
@@ -439,7 +439,7 @@ func TestHandler_SetupPostGuards(t *testing.T) {
 }
 
 // TestHandler_SetupBodyLimits pins the two body limits: setup-save accepts a
-// body between 8 KiB and 64 KiB and refuses one over 64 KiB; setup-create keeps
+// body between 8 KiB and 1 MiB and refuses one over 1 MiB; setup-create keeps
 // the 8 KiB limit and refuses a body of 8 KiB plus one byte.
 func TestHandler_SetupBodyLimits(t *testing.T) {
 	// padded builds a body of exactly size bytes from base, a JSON object.
@@ -461,8 +461,8 @@ func TestHandler_SetupBodyLimits(t *testing.T) {
 		limit  int // limit of the route, for the 413 text
 	}{
 		{"save accepts 8 KiB plus one byte", "/api/setup-save", padded(saveBase, maxMutationBody+1), 200, "", maxSetupSaveBody},
-		{"save accepts exactly 64 KiB", "/api/setup-save", padded(saveBase, maxSetupSaveBody), 200, "", maxSetupSaveBody},
-		{"save refuses 64 KiB plus one byte", "/api/setup-save", padded(saveBase, maxSetupSaveBody+1), 413, "BODY_TOO_LARGE", maxSetupSaveBody},
+		{"save accepts exactly 1 MiB", "/api/setup-save", padded(saveBase, maxSetupSaveBody), 200, "", maxSetupSaveBody},
+		{"save refuses 1 MiB plus one byte", "/api/setup-save", padded(saveBase, maxSetupSaveBody+1), 413, "BODY_TOO_LARGE", maxSetupSaveBody},
 		{"create accepts exactly 8 KiB", "/api/setup-create", padded(createBase, maxMutationBody), 200, "", maxMutationBody},
 		{"create refuses 8 KiB plus one byte", "/api/setup-create", padded(createBase, maxMutationBody+1), 413, "BODY_TOO_LARGE", maxMutationBody},
 	}
@@ -863,4 +863,130 @@ func TestE2E_SetupGuardrails(t *testing.T) {
 			t.Errorf("plan.guardrails has %d entries; want 14", got)
 		}
 	})
+}
+
+// TestDashboardSetupInstructions_Route pins the save of instruction lists through
+// the route with the real Setup functions: the rows of a save and of a refused
+// list, and a list larger than maxMutationBody.
+func TestDashboardSetupInstructions_Route(t *testing.T) {
+	t.Setenv(config.UserConfigPathEnv, filepath.Join(t.TempDir(), "local.toml"))
+	root := t.TempDir()
+	e2eWriteFile(t, filepath.Join(root, ".sdlc-v2", "config.toml"), setupE2EConfig)
+	h := e2eSetupHandler(t, root)
+	localPath := filepath.Join(root, ".sdlc-v2", "local.toml")
+	save := func(hash string, entries []map[string]any) *httptest.ResponseRecorder {
+		return postJSON(h, "/api/setup-save", e2eMarshal(t, map[string]any{
+			"repo": root,
+			"instructions": []map[string]any{
+				{"file": "project", "key": "pr", "op": "set", "hash": hash, "entries": entries},
+			},
+		}), mutationHeader())
+	}
+	entry := func(text string) map[string]any {
+		return map[string]any{"text": text, "normalQuestions": false, "criticalQuestions": false, "onQuestionNotAllowed": "skip"}
+	}
+
+	var big []map[string]any
+	for range 30 {
+		big = append(big, entry(strings.Repeat("x", config.MaxInstructionText)))
+	}
+	rec := save("", big)
+	if rec.Code != 200 {
+		t.Fatalf("save = %d (body %q); want 200", rec.Code, rec.Body.String())
+	}
+	var out tools.DashboardSetupSaveOut
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if want := []tools.DashboardSetupWrite{{Section: "instructions", ID: "project/pr", File: localPath}}; !out.OK || !reflect.DeepEqual(out.Written, want) {
+		t.Errorf("out = %+v; want ok with written %+v", out, want)
+	}
+	list := e2eSetupState(t, h, root).Instructions.Files["project"]["pr"]
+	if len(list.Entries) != len(big) {
+		t.Errorf("state has %d entries; want %d", len(list.Entries), len(big))
+	}
+
+	if rec := save(list.Hash, []map[string]any{entry("Open the PR.")}); rec.Code != 200 {
+		t.Fatalf("second save = %d (body %q); want 200", rec.Code, rec.Body.String())
+	}
+	before, err := os.ReadFile(localPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = save(list.Hash, []map[string]any{entry("Stale.")})
+	wantAPIError(t, rec, 400, codeSetupInvalid)
+	var body setupErrorBody
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	want := []tools.SetupFieldError{{Section: "instructions", Field: "project/pr", Path: "instructions.pr", Message: "The list changed on disk. Reload the page."}}
+	if !reflect.DeepEqual(body.Error.Fields, want) {
+		t.Errorf("fields = %+v; want %+v", body.Error.Fields, want)
+	}
+	if after, err := os.ReadFile(localPath); err != nil || string(after) != string(before) {
+		t.Errorf("local.toml changed after a refused save (%v)", err)
+	}
+
+	// saveOut sends changes and returns the 200 answer.
+	saveOut := func(changes ...map[string]any) tools.DashboardSetupSaveOut {
+		t.Helper()
+		rec := postJSON(h, "/api/setup-save", e2eMarshal(t, map[string]any{"repo": root, "instructions": changes}), mutationHeader())
+		if rec.Code != 200 {
+			t.Fatalf("save = %d (body %q); want 200", rec.Code, rec.Body.String())
+		}
+		var out tools.DashboardSetupSaveOut
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	lists := func() map[string]map[string]tools.DashboardSetupInstructionList {
+		return e2eSetupState(t, h, root).Instructions.Files
+	}
+	configPath := filepath.Join(root, ".sdlc-v2", "config.toml")
+
+	// A remove and a set of two files in one save. The rows are in write order.
+	out = saveOut(
+		map[string]any{"file": "project", "key": "pr", "op": "remove", "hash": lists()["project"]["pr"].Hash},
+		map[string]any{"file": "team", "key": "ship", "op": "set", "hash": "", "entries": []map[string]any{entry("Say done.")}},
+	)
+	wantRows := []tools.DashboardSetupWrite{
+		{Section: "instructions", ID: "team/ship", File: configPath},
+		{Section: "instructions", ID: "project/pr", File: localPath},
+	}
+	if !out.OK || !reflect.DeepEqual(out.Written, wantRows) {
+		t.Errorf("out = %+v; want ok with written %+v", out, wantRows)
+	}
+	files := lists()
+	if _, present := files["project"]["pr"]; present {
+		t.Error("the project list of pr is still set after the remove")
+	}
+	if got := files["team"]["ship"].Entries; len(got) != 1 || got[0].Text != "Say done." {
+		t.Errorf("team ship = %+v; want the sent entry", got)
+	}
+
+	// A write that would delete a comment fails. The other file is written, and
+	// the answer is 200 with ok false.
+	onDisk, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commented := strings.Replace(string(onDisk), "text = 'Say done.'", "text = 'Say done.' # why", 1)
+	if commented == string(onDisk) {
+		t.Fatalf("no text line to add a comment to:\n%s", onDisk)
+	}
+	e2eWriteFile(t, configPath, commented)
+	out = saveOut(
+		map[string]any{"file": "team", "key": "ship", "op": "set", "hash": files["team"]["ship"].Hash, "entries": []map[string]any{entry("New.")}},
+		map[string]any{"file": "project", "key": "pr", "op": "set", "hash": "", "entries": []map[string]any{entry("Project.")}},
+	)
+	if out.OK || len(out.Failed) != 1 || out.Failed[0].ID != "team/ship" || out.Failed[0].File != configPath || !strings.Contains(out.Failed[0].Message, "# why") {
+		t.Errorf("out = %+v; want team/ship in failed with the comment", out)
+	}
+	if len(out.Written) != 1 || out.Written[0].ID != "project/pr" {
+		t.Errorf("written = %+v; want project/pr", out.Written)
+	}
+	if after, err := os.ReadFile(configPath); err != nil || string(after) != commented {
+		t.Errorf("config.toml changed after a failed write (%v)", err)
+	}
 }

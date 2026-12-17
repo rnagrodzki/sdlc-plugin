@@ -14,6 +14,7 @@ import (
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
+	"github.com/rnagrodzki/sdlc-plugin/internal/fsx"
 	"github.com/rnagrodzki/sdlc-plugin/internal/shipmeta"
 )
 
@@ -221,11 +222,11 @@ func TestReadInstructions_Errors(t *testing.T) {
 		{"key not a list", "[instructions]\npr = \"a\"\n", "instructions.pr", "not an array of tables", "use [[instructions.pr]] headers."},
 		{"key list of strings", "[instructions]\npr = [\"a\"]\n", "instructions.pr", "not an array of tables", "use [[instructions.pr]] headers."},
 		{"text absent", "[[instructions.pr]]\nnormalQuestions = true\n", "instructions.pr[1].text", "missing", "set a non-blank string or a non-empty array of strings."},
-		{"text blank", "[[instructions.pr]]\ntext = \"  \"\n", "instructions.pr[1].text", "blank", "set a non-blank string"},
-		{"text empty array", "[[instructions.pr]]\ntext = []\n", "instructions.pr[1].text", "empty array", "set a non-blank string"},
-		{"text blank item", "[[instructions.pr]]\ntext = [\"a\", \" \"]\n", "instructions.pr[1].text", "item 2: the text is blank.", "set a non-blank string"},
-		{"text item not string", "[[instructions.pr]]\ntext = [\"a\", 1]\n", "instructions.pr[1].text", "item 2: the item is not a string.", "set a non-blank string"},
-		{"text other type", "[[instructions.pr]]\ntext = 1\n", "instructions.pr[1].text", "not a string or an array of strings", "set a non-blank string"},
+		{"text blank", "[[instructions.pr]]\ntext = \"  \"\n", "instructions.pr[1].text", "blank", "set a non-blank string or a non-empty array of strings."},
+		{"text empty array", "[[instructions.pr]]\ntext = []\n", "instructions.pr[1].text", "empty array", "set a non-blank string or a non-empty array of strings."},
+		{"text blank item", "[[instructions.pr]]\ntext = [\"a\", \" \"]\n", "instructions.pr[1].text", "item 2: the text is blank.", "set a non-blank string or a non-empty array of strings."},
+		{"text item not string", "[[instructions.pr]]\ntext = [\"a\", 1]\n", "instructions.pr[1].text", "item 2: the item is not a string.", "set a non-blank string or a non-empty array of strings."},
+		{"text other type", "[[instructions.pr]]\ntext = 1\n", "instructions.pr[1].text", "not a string or an array of strings", "set a non-blank string or a non-empty array of strings."},
 		{"text too long", "[[instructions.pr]]\ntext = \"" + strings.Repeat("a", MaxInstructionText+1) + "\"\n", "instructions.pr[1].text",
 			"the text has 4001 characters. The limit is 4000.", "shorten the text or split it into 2 instructions."},
 		{"normalQuestions not bool", "[[instructions.pr]]\ntext = \"a\"\nnormalQuestions = \"yes\"\n", "instructions.pr[1].normalQuestions", "not a boolean", "use true or false."},
@@ -254,10 +255,23 @@ func TestReadInstructions_Errors(t *testing.T) {
 			if ie.Problem == "" || !strings.Contains(ie.Problem, tc.problem) {
 				t.Errorf("Problem = %q, want it to contain %q", ie.Problem, tc.problem)
 			}
-			if !strings.Contains(ie.Fix, tc.fix) {
-				t.Errorf("Fix = %q, want it to contain %q", ie.Fix, tc.fix)
+			if ie.Fix != tc.fix {
+				t.Errorf("Fix = %q, want %q", ie.Fix, tc.fix)
 			}
 		})
+	}
+}
+
+// The first error is the one of the first key in sorted order, not in file
+// order. Within a key the entries go in file order.
+func TestReadInstructions_FirstErrorInKeyOrder(t *testing.T) {
+	const toml = "[[instructions.ship]]\ntext = 1\n\n[[instructions.pr]]\ntext = \"a\"\n\n" +
+		"[[instructions.pr]]\ntext = \" \"\n\n[[instructions.pr]]\ncolor = \"red\"\n"
+	for range 20 { // a map range has a random order
+		_, err := ReadInstructions(instructionsRoot(t, toml, ""))
+		if ie := mustInstructionsError(t, err); ie.Field != "instructions.pr[2].text" {
+			t.Fatalf("Field = %q, want instructions.pr[2].text", ie.Field)
+		}
 	}
 }
 
@@ -566,4 +580,151 @@ func TestInstructionsSchema(t *testing.T) {
 			})
 		}
 	}
+}
+
+// decodeInstructionsSection decodes TOML text and returns the value of its
+// "instructions" key, as ParseInstructionLists receives it.
+func decodeInstructionsSection(t *testing.T, content string) any {
+	t.Helper()
+	var raw map[string]any
+	if err := fsx.DecodeTOML([]byte(content), &raw); err != nil {
+		t.Fatalf("DecodeTOML: %v", err)
+	}
+	return raw["instructions"]
+}
+
+func TestParseInstructionLists_ListsAndEmptyKeys(t *testing.T) {
+	section := decodeInstructionsSection(t, `
+[[instructions.pr]]
+text = ["a", "  b  "]
+normalQuestions = true
+
+[[instructions.review]]
+text = "c"
+onQuestionNotAllowed = "decide"
+`)
+	// TOML cannot write an empty array of tables: add the empty list directly.
+	section.(map[string]any)["commit"] = []map[string]any{}
+
+	got, err := ParseInstructionLists("user.toml", InstructionSourceUser, section)
+	if err != nil {
+		t.Fatalf("ParseInstructionLists: %v", err)
+	}
+
+	if gotKeys := sortedInstructionKeys(got); !reflect.DeepEqual(gotKeys, []string{"commit", "pr", "review"}) {
+		t.Fatalf("keys = %v", gotKeys)
+	}
+	if !reflect.DeepEqual(instructionLines(got["pr"]), []string{"pr #0 (user) a", "pr #0 (user) b"}) {
+		t.Errorf("pr = %v", instructionLines(got["pr"]))
+	}
+	if !got["pr"][0].NormalQuestions || got["pr"][0].OnQuestionNotAllowed != OnQuestionNotAllowedSkip {
+		t.Errorf("pr flags = %+v", got["pr"][0])
+	}
+	if got["review"][0].OnQuestionNotAllowed != OnQuestionNotAllowedDecide {
+		t.Errorf("review flags = %+v", got["review"][0])
+	}
+	if list, ok := got["commit"]; !ok || list == nil || len(list) != 0 {
+		t.Errorf("commit = %#v, want a non-nil empty list", list)
+	}
+}
+
+func TestParseInstructionLists_Errors(t *testing.T) {
+	tests := []struct {
+		name    string
+		section any
+		field   string
+		problem string
+	}{
+		{"not a table", "x", "instructions", "the value is not a table."},
+		{
+			"unknown key",
+			decodeInstructionsSection(t, "[[instructions.bogus]]\ntext = \"a\"\n"),
+			"instructions.bogus",
+			`"bogus" is not a ship step name and not "ship".`,
+		},
+		{
+			"blank text",
+			decodeInstructionsSection(t, "[[instructions.pr]]\ntext = \"a\"\n[[instructions.pr]]\ntext = \" \"\n"),
+			"instructions.pr[2].text",
+			"the text is blank.",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ParseInstructionLists("team.toml", InstructionSourceTeam, tc.section)
+			if got != nil {
+				t.Errorf("lists = %v, want nil on error", got)
+			}
+			ie := mustInstructionsError(t, err)
+			if ie.Kind != InstructionsErrorData || ie.File != "team.toml" || ie.Field != tc.field || ie.Problem != tc.problem {
+				t.Errorf("error = %+v", ie)
+			}
+		})
+	}
+}
+
+func sortedInstructionKeys(m map[string][]Instruction) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	return keys
+}
+
+func TestParseInstructionLists_NilSection(t *testing.T) {
+	got, err := ParseInstructionLists("team.toml", InstructionSourceTeam, nil)
+	if err != nil {
+		t.Fatalf("ParseInstructionLists(nil): %v", err)
+	}
+	if got == nil || len(got) != 0 {
+		t.Errorf("lists = %#v, want an empty, non-nil map", got)
+	}
+}
+
+func TestParseInstructionLists_Limits(t *testing.T) {
+	entries := func(n int) []map[string]any {
+		out := make([]map[string]any, n)
+		for i := range out {
+			out[i] = map[string]any{"text": "a"}
+		}
+		return out
+	}
+	section := func(key string, list any) map[string]any {
+		return map[string]any{key: list}
+	}
+
+	t.Run("entries at the limit", func(t *testing.T) {
+		got, err := ParseInstructionLists("team.toml", InstructionSourceTeam, section("pr", entries(MaxInstructionsPerKey)))
+		if err != nil {
+			t.Fatalf("ParseInstructionLists: %v", err)
+		}
+		if len(got["pr"]) != MaxInstructionsPerKey {
+			t.Errorf("entries = %d, want %d", len(got["pr"]), MaxInstructionsPerKey)
+		}
+	})
+	t.Run("entries over the limit", func(t *testing.T) {
+		got, err := ParseInstructionLists("team.toml", InstructionSourceTeam, section("pr", entries(MaxInstructionsPerKey+1)))
+		if got != nil {
+			t.Errorf("lists = %v, want nil on error", got)
+		}
+		ie := mustInstructionsError(t, err)
+		if ie.Kind != InstructionsErrorData || ie.Field != "instructions.pr" {
+			t.Errorf("error = %+v", ie)
+		}
+	})
+	t.Run("text at the limit", func(t *testing.T) {
+		list := []map[string]any{{"text": strings.Repeat("a", MaxInstructionText)}}
+		if _, err := ParseInstructionLists("team.toml", InstructionSourceTeam, section("pr", list)); err != nil {
+			t.Fatalf("ParseInstructionLists: %v", err)
+		}
+	})
+	t.Run("text over the limit", func(t *testing.T) {
+		list := []map[string]any{{"text": strings.Repeat("a", MaxInstructionText+1)}}
+		_, err := ParseInstructionLists("team.toml", InstructionSourceTeam, section("pr", list))
+		ie := mustInstructionsError(t, err)
+		if ie.Kind != InstructionsErrorData || ie.Field != "instructions.pr[1].text" {
+			t.Errorf("error = %+v", ie)
+		}
+	})
 }

@@ -75,8 +75,8 @@
 
 'use strict';
 
-/** @version 11 — promote-release script version. Bump when behavior changes. */
-const PROMOTE_RELEASE_SCRIPT_VERSION = 11;
+/** @version 12 — promote-release script version. Bump when behavior changes. */
+const PROMOTE_RELEASE_SCRIPT_VERSION = 12;
 
 /**
  * Allowlist for a branch name taken from the environment (RELEASE_BRANCH).
@@ -301,6 +301,13 @@ function parseSimpleToml(content) {
     current[kvMatch[1]] = parseTomlValue(kvMatch[2]);
   }
   return root;
+}
+
+// Same rule as config.VersionReleasesOff (internal/config/config.go).
+function releasesOff(version) {
+  return version?.tag?.enabled === false &&
+    version?.versionFile?.enabled === false &&
+    version?.changelog?.enabled !== true;
 }
 
 /**
@@ -698,6 +705,9 @@ function main() {
   if (!config) {
     fail('No version config found (.sdlc-v2/config.toml). Cannot promote release without versionFile/tagPrefix.');
   }
+  if (releasesOff(config)) {
+    fail('Releases are off in .sdlc-v2/config.toml. Set version.tag.enabled to true to promote a release: a promotion needs the RC tags that release-on-main.cjs creates.');
+  }
 
   const tagPrefix = config.tag?.prefix || '';
 
@@ -757,7 +767,7 @@ function main() {
   // Gate matches release-on-main.cjs: skip in tag-only mode (no version file
   // to bump).
   const filesToAdd = [];
-  if (config.versionFile?.enabled) {
+  if (config.versionFile?.enabled === true) {
     writeVersionToFile(config, repoRoot, targetBase);
     filesToAdd.push(config.versionFile.path);
     console.log(`Version file updated: ${config.versionFile.path} -> ${targetBase}`);
@@ -766,7 +776,7 @@ function main() {
   // Step 9: Strip per-RC CHANGELOG entries for this target, then prepend the
   // single collapsed final entry with the aggregated notes.
   // Gate matches release-on-main.cjs: only when config.changelog.enabled is true.
-  if (config.changelog?.enabled) {
+  if (config.changelog?.enabled === true) {
     const changelogFile = config.changelog.file || 'CHANGELOG.md';
     stripRCEntries(repoRoot, changelogFile, tagPrefix, series.baseVersion);
     if (prependChangelogIfMissing(repoRoot, changelogFile, targetBase, notes)) {
@@ -889,6 +899,7 @@ if (require.main === module) {
 
 module.exports = {
   PROMOTE_RELEASE_SCRIPT_VERSION,
+  releasesOff,
   readAllRCNotes,
   stripRCEntries,
   prependChangelogIfMissing,

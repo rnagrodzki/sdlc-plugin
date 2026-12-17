@@ -495,7 +495,7 @@ func TestDashboardSetupSave_RequestRules(t *testing.T) {
 	// (the section of the first change) refuses the request.
 	atLimit := slices.Repeat([]DashboardSetupChange{bad}, maxSetupChanges)
 	unknownSection := fmt.Sprintf(`section "nope" is not a form section. Form sections: %s`, saveFormSectionIDs())
-	emptySuggestion := "Change a field or a guardrail, then save."
+	emptySuggestion := "Change a field, a guardrail or an instruction list, then save."
 	sectionSuggestion := "Use a form section id from the list."
 	badTargetSuggestion := "Name in targets only a local form section that has a change in changes."
 	cases := []struct {
@@ -504,9 +504,9 @@ func TestDashboardSetupSave_RequestRules(t *testing.T) {
 		rule       string
 		suggestion string // the recovery step of the rule
 	}{
-		{"absent changes", DashboardSetupSaveIn{}, "changes and guardrails are empty", emptySuggestion},
-		{"empty changes", DashboardSetupSaveIn{Changes: []DashboardSetupChange{}}, "changes and guardrails are empty", emptySuggestion},
-		{"empty changes and empty guardrails", DashboardSetupSaveIn{Changes: []DashboardSetupChange{}, Guardrails: map[string][]DashboardSetupGuardrailChange{}}, "changes and guardrails are empty", emptySuggestion},
+		{"absent changes", DashboardSetupSaveIn{}, "changes, guardrails and instructions are empty", emptySuggestion},
+		{"empty changes", DashboardSetupSaveIn{Changes: []DashboardSetupChange{}}, "changes, guardrails and instructions are empty", emptySuggestion},
+		{"empty changes and empty guardrails", DashboardSetupSaveIn{Changes: []DashboardSetupChange{}, Guardrails: map[string][]DashboardSetupGuardrailChange{}}, "changes, guardrails and instructions are empty", emptySuggestion},
 		{"too many changes", DashboardSetupSaveIn{Changes: tooMany}, fmt.Sprintf("changes has %d entries, over the limit of %d", maxSetupChanges+1, maxSetupChanges),
 			fmt.Sprintf("Save at most %d field changes at one time.", maxSetupChanges)},
 		{"changes at the limit", DashboardSetupSaveIn{Changes: atLimit}, unknownSection, sectionSuggestion},
@@ -968,7 +968,7 @@ func TestDashboardSetupSave_ResetLastKey(t *testing.T) {
 		t.Errorf("config.toml version = %v, want an empty table", v)
 	}
 	_, err := config.Read(vroot)
-	if want := "config: version section requires at least one of tag.enabled or versionFile.enabled to be true"; err == nil || err.Error() != want {
+	if want := "config: version section requires at least one of tag.enabled or versionFile.enabled to be true. To make no releases, write both as false and do not set changelog.enabled to true"; err == nil || err.Error() != want {
 		t.Errorf("config.Read on an empty [version] = %v, want %q", err, want)
 	}
 	// The CI script generator: no secret name, no error and no warning.
@@ -1000,6 +1000,73 @@ func TestDashboardSetupSave_CIFiles(t *testing.T) {
 	if out.CIFiles == nil || len(out.CIFiles) != 0 {
 		t.Errorf("ciFiles = %v after a jira save, want []", out.CIFiles)
 	}
+}
+
+// TestDashboardSetupSave_ReleasesOff saves both release switches as "no" and
+// checks the stored values, that the file is valid for config.Read, and that no
+// CI file is created.
+func TestDashboardSetupSave_ReleasesOff(t *testing.T) {
+	root, _ := saveRepo(t, "# top\n[version.tag]\nenabled = true\nprefix = \"v\"\n", "", "")
+	out := saveOK(t, root, DashboardSetupSaveIn{Changes: []DashboardSetupChange{
+		saveSet("version", "tag.enabled", false),
+		saveSet("version", "versionFile.enabled", false),
+	}})
+	if out.CIFiles == nil || len(out.CIFiles) != 0 {
+		t.Errorf("ciFiles = %v, want []", out.CIFiles)
+	}
+	if _, err := config.Read(root); err != nil {
+		t.Errorf("config.Read after the save: %v", err)
+	}
+	if scaffoldFileExists(filepath.Join(root, ".github")) {
+		t.Error(".github was created")
+	}
+	for path, want := range map[string]any{"version.tag.enabled": false, "version.tag.prefix": "v", "version.versionFile.enabled": false} {
+		if v, ok := saveValue(t, saveConfigPath(root), path); !ok || v != want {
+			t.Errorf("%s = %v (set: %v), want %v", path, v, ok, want)
+		}
+	}
+	if b, err := os.ReadFile(saveConfigPath(root)); err != nil || !strings.HasPrefix(string(b), "# top\n") {
+		t.Errorf("config.toml lost its comment (%v):\n%s", err, b)
+	}
+
+	// An old CI file that is installed stays as it is: the save runs the
+	// scaffold in its default mode.
+	t.Run("installed old CI file", func(t *testing.T) {
+		root, _ := saveRepo(t, "[version.tag]\nenabled = true\n", "", "")
+		path := filepath.Join(root, ".github", "workflows", "release-on-main.yml")
+		dashSetupWrite(t, path, "# release-on-main-version: 1\n")
+		out := saveOK(t, root, DashboardSetupSaveIn{Changes: []DashboardSetupChange{
+			saveSet("version", "tag.enabled", false),
+			saveSet("version", "versionFile.enabled", false),
+		}})
+		if out.CIFiles == nil || len(out.CIFiles) != 0 {
+			t.Errorf("ciFiles = %v, want []", out.CIFiles)
+		}
+		if b, err := os.ReadFile(path); err != nil || string(b) != "# release-on-main-version: 1\n" {
+			t.Errorf("the installed file changed: %q (%v)", b, err)
+		}
+		entries, err := os.ReadDir(filepath.Join(root, ".github", "workflows"))
+		if err != nil || len(entries) != 1 || scaffoldFileExists(filepath.Join(root, ".github", "scripts")) {
+			t.Errorf("a new CI file was created: %v (%v)", entries, err)
+		}
+	})
+
+	// changelog.enabled = true is not "releases off": the save writes the two
+	// switches, the config check reports the section, and the CI files are
+	// created as with releases on.
+	t.Run("changelog on", func(t *testing.T) {
+		root, _ := saveRepo(t, "[version.tag]\nenabled = true\n\n[version.changelog]\nenabled = true\n", "", "")
+		out := saveOK(t, root, DashboardSetupSaveIn{Changes: []DashboardSetupChange{
+			saveSet("version", "tag.enabled", false),
+			saveSet("version", "versionFile.enabled", false),
+		}})
+		if len(out.CIFiles) != len(scaffoldManifest) {
+			t.Errorf("ciFiles = %v, want each CI file", out.CIFiles)
+		}
+		if _, err := config.Read(root); err == nil || !strings.Contains(err.Error(), "do not set changelog.enabled to true") {
+			t.Errorf("config.Read = %v, want the error that names changelog.enabled", err)
+		}
+	})
 }
 
 // TestSetupParity_ToolAndSave runs one state of the target file through

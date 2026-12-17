@@ -8,12 +8,15 @@
 
 const { test, describe } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 
 const sv = require('../static/setup-view.js');
 
 describe('exports', () => {
-  test('setup-view.js exports the 13 names', () => {
+  test('setup-view.js exports the 16 names', () => {
     const names = ['FIELDS_URL', 'stateURL', 'draftSections', 'draftState', 'overrideText', 'guardrailChanges',
+      'releaseState', 'instructionChanges', 'instructionOrder',
       'helpTable', 'saveBody', 'saveRequest', 'createRequest', 'answerText', 'saveNote', 'plural'];
     assert.deepEqual(Object.keys(sv).sort(), names.slice().sort());
   });
@@ -366,6 +369,25 @@ describe('saveBody', () => {
   });
 });
 
+describe('saveBody instructions', () => {
+  const entry = (text) => ({ text, normalQuestions: false, criticalQuestions: false, onQuestionNotAllowed: 'skip' });
+  const base = { project: { pr: { hash: '9f2c41d07be1a530', entries: [entry('Open the PR.')] } } };
+
+  test('no instruction change gives no instructions key', () => {
+    const body = sv.saveBody('/r', [], { base: {}, draft: {}, target: {}, insBase: base, ins: JSON.parse(JSON.stringify(base)) });
+    assert.equal('instructions' in body, false);
+  });
+
+  test('a changed list adds the instructions key', () => {
+    const ins = { project: { pr: { hash: '9f2c41d07be1a530', entries: [entry('Open the PR.'), entry('Tell the team.')] } } };
+    const body = sv.saveBody('/r', [], { base: {}, draft: {}, target: {}, insBase: base, ins });
+    assert.deepEqual(body.instructions, [{
+      file: 'project', key: 'pr', op: 'set', hash: '9f2c41d07be1a530',
+      entries: [entry('Open the PR.'), entry('Tell the team.')],
+    }]);
+  });
+});
+
 describe('saveRequest / createRequest', () => {
   const sections = [{ id: 'ship', configFile: '.sdlc-v2/local.toml', fields: [{ name: 'bump' }] }];
   const st = { base: { ship: { bump: 'patch' } }, draft: { ship: { bump: 'minor' } }, target: { ship: 'user' } };
@@ -429,6 +451,163 @@ describe('answerText', () => {
   });
 });
 
+describe('releaseState', () => {
+  // The case file uses the nested TOML shape. The page uses dotted keys.
+  const flatten = (version) => {
+    const out = {};
+    Object.keys(version).forEach((k) => {
+      const v = version[k];
+      if (v && typeof v === 'object') {
+        Object.keys(v).forEach((sub) => { out[k + '.' + sub] = v[sub]; });
+      } else {
+        out[k] = v;
+      }
+    });
+    return out;
+  };
+  const cases = JSON.parse(fs.readFileSync(
+    path.join(__dirname, '..', '..', '..', 'config', 'testdata', 'releases-off-cases.json'), 'utf8'));
+
+  test('the case file has cases', () => {
+    assert.ok(cases.length > 0);
+  });
+
+  cases.forEach((c) => {
+    test('case file: ' + c.name, () => {
+      const state = sv.releaseState(flatten(c.version));
+      assert.equal(state === 'off', c.off);
+      if (c.valid) assert.ok(state === 'on' || state === 'off');
+      else assert.ok(state === 'invalid' || state === 'notset');
+    });
+  });
+
+  test('on, off, notset and invalid', () => {
+    assert.equal(sv.releaseState({ 'tag.enabled': true, 'versionFile.enabled': false }), 'on');
+    assert.equal(sv.releaseState({ 'tag.enabled': false, 'versionFile.enabled': true }), 'on');
+    assert.equal(sv.releaseState({ 'tag.enabled': false, 'versionFile.enabled': false }), 'off');
+    assert.equal(sv.releaseState({ 'tag.enabled': false, 'versionFile.enabled': false, 'changelog.enabled': true }), 'invalid');
+    assert.equal(sv.releaseState({ 'tag.enabled': false }), 'invalid');
+    assert.equal(sv.releaseState({}), 'notset');
+    assert.equal(sv.releaseState(undefined), 'notset');
+    assert.equal(sv.releaseState({ 'tag.enabled': undefined }), 'notset');
+  });
+});
+
+describe('instructionChanges', () => {
+  const entry = (text, extra) => Object.assign({ text, normalQuestions: false, criticalQuestions: false, onQuestionNotAllowed: 'skip' }, extra);
+  const clone = (x) => JSON.parse(JSON.stringify(x));
+  const base = () => ({
+    team: { commit: { hash: 'aa', entries: [entry('Team.')] } },
+    project: { pr: { hash: 'bb', entries: [entry('One.')] } },
+    user: {},
+  });
+
+  test('no change gives []', () => {
+    assert.deepEqual(sv.instructionChanges(base(), clone(base())), []);
+    assert.deepEqual(sv.instructionChanges({}, {}), []);
+    assert.deepEqual(sv.instructionChanges(undefined, undefined), []);
+  });
+
+  test('a changed list gives set with the hash of the base', () => {
+    const draft = clone(base());
+    draft.project.pr.entries.push(entry('Two.', { normalQuestions: true }));
+    assert.deepEqual(sv.instructionChanges(base(), draft), [
+      { file: 'project', key: 'pr', op: 'set', hash: 'bb', entries: [entry('One.'), entry('Two.', { normalQuestions: true })] },
+    ]);
+  });
+
+  test('a changed flag gives set', () => {
+    const draft = clone(base());
+    draft.project.pr.entries[0].onQuestionNotAllowed = 'fail';
+    assert.equal(sv.instructionChanges(base(), draft)[0].entries[0].onQuestionNotAllowed, 'fail');
+  });
+
+  test('a list that has its first value again gives no change', () => {
+    const draft = clone(base());
+    draft.project.pr.entries.push(entry('Two.'));
+    draft.project.pr.entries.pop();
+    assert.deepEqual(sv.instructionChanges(base(), draft), []);
+  });
+
+  test('a new key gives set with the hash empty', () => {
+    const draft = clone(base());
+    draft.user.ship = { entries: [entry('Go.')] };
+    assert.deepEqual(sv.instructionChanges(base(), draft), [
+      { file: 'user', key: 'ship', op: 'set', hash: '', entries: [entry('Go.')] },
+    ]);
+  });
+
+  test('a new empty list gives set with []', () => {
+    const draft = clone(base());
+    draft.user.pr = { entries: [] };
+    assert.deepEqual(sv.instructionChanges(base(), draft), [
+      { file: 'user', key: 'pr', op: 'set', hash: '', entries: [] },
+    ]);
+  });
+
+  test('a list that the draft does not have gives remove with the hash', () => {
+    const draft = clone(base());
+    delete draft.project.pr;
+    assert.deepEqual(sv.instructionChanges(base(), draft), [
+      { file: 'project', key: 'pr', op: 'remove', hash: 'bb' },
+    ]);
+  });
+
+  test('keys of other fields of an entry are not sent', () => {
+    const draft = clone(base());
+    draft.project.pr.entries[0] = entry('Three.', { id: 7 });
+    assert.deepEqual(Object.keys(sv.instructionChanges(base(), draft)[0].entries[0]).sort(),
+      ['criticalQuestions', 'normalQuestions', 'onQuestionNotAllowed', 'text']);
+  });
+
+  test('one change for each changed list, in the order of files', () => {
+    const draft = clone(base());
+    draft.user.pr = { entries: [entry('U.')] };
+    draft.team.commit.entries = [];
+    const out = sv.instructionChanges(base(), draft);
+    assert.deepEqual(out.map((c) => c.file + '/' + c.key), ['team/commit', 'user/pr']);
+  });
+});
+
+describe('instructionOrder', () => {
+  const A = { text: 'A' };
+  const P = { text: 'P' };
+  const U = { text: 'U' };
+  const list = (e) => ({ hash: 'h', entries: e });
+
+  test('team, key absent in project, user', () => {
+    assert.deepEqual(sv.instructionOrder({ team: { pr: list([A]) }, project: {}, user: { pr: list([U]) } }, 'pr'), [
+      { file: 'team', entry: A, hidden: false },
+      { file: 'user', entry: U, hidden: false },
+    ]);
+  });
+
+  test('a project list hides the user list, which comes last', () => {
+    assert.deepEqual(sv.instructionOrder({ team: { pr: list([A]) }, project: { pr: list([P]) }, user: { pr: list([U]) } }, 'pr'), [
+      { file: 'team', entry: A, hidden: false },
+      { file: 'project', entry: P, hidden: false },
+      { file: 'user', entry: U, hidden: true },
+    ]);
+  });
+
+  test('an empty project list hides the user list', () => {
+    assert.deepEqual(sv.instructionOrder({ team: { pr: list([A]) }, project: { pr: list([]) }, user: { pr: list([U]) } }, 'pr'), [
+      { file: 'team', entry: A, hidden: false },
+      { file: 'user', entry: U, hidden: true },
+    ]);
+  });
+
+  test('no list gives []', () => {
+    assert.deepEqual(sv.instructionOrder({ team: {}, project: {}, user: {} }, 'pr'), []);
+    assert.deepEqual(sv.instructionOrder({}, 'pr'), []);
+    assert.deepEqual(sv.instructionOrder(undefined, 'pr'), []);
+  });
+
+  test('a list can be an array of entries', () => {
+    assert.deepEqual(sv.instructionOrder({ team: { pr: [A] }, user: { pr: [U] } }, 'pr').map((r) => r.entry), [A, U]);
+  });
+});
+
 describe('saveNote', () => {
   test('200 with ok true', () => {
     assert.deepEqual(sv.saveNote(200, { ok: true, written: [], failed: [] }, 1),
@@ -478,6 +657,25 @@ describe('saveNote', () => {
     }, 2);
     assert.equal(out.note, 'Saved 0 of 2 sections. Not saved: plan-guardrails dry (/r/.sdlc-v2/config.toml). disk full'
       + ' Not saved: version (/r/.sdlc-v2/config.toml). locked');
+  });
+
+  test('200 with ok true adds each warning after the saved text', () => {
+    const out = sv.saveNote(200, { ok: true, warnings: ['Releases are off.', 'No CI file was created.'] }, 2);
+    assert.equal(out.note, 'Saved 2 changes. Releases are off. No CI file was created.');
+    assert.equal(out.noteState, 'set');
+    assert.equal(sv.saveNote(200, { ok: true, warnings: [] }, 1).note, 'Saved 1 change.');
+  });
+
+  test('200 with ok false adds each warning at the end', () => {
+    const out = sv.saveNote(200, {
+      ok: false,
+      written: [],
+      failed: [{ section: 'ship', file: '/r/f', message: 'disk full' }],
+      next: 'Edit by hand.',
+      warnings: ['W1.', 'W2.'],
+    }, 1);
+    assert.equal(out.note, 'Saved 0 of 1 sections. Not saved: ship (/r/f). disk full Edit by hand. W1. W2.');
+    assert.equal(out.noteState, 'error');
   });
 
   test('400 SETUP_INVALID gives the field errors', () => {

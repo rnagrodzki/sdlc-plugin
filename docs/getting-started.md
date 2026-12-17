@@ -79,11 +79,11 @@ whole config shape before running `/sdlc:setup`.
 
 To add fixed actions that run after a ship step, after a ship run, or after
 a skill, see [Follow-up instructions](./instructions.md). `/sdlc:setup` does not
-write that section: edit the files by hand.
+write that section: use the Setup tab of the dashboard, or edit the files.
 
 ### Who changes each section
 
-The Setup tab shows the 11 form sections (49 fields) in its form. The other 9 sections have no form fields. Of these sections, the Setup tab changes only the guardrails of `plan-guardrails` and `execution-guardrails`. Only `/sdlc:setup` changes the rest of them, and only `/sdlc:setup` scans the code for guardrails.
+The Setup tab shows the 11 form sections (49 fields) in its form. The other 9 sections have no form fields. Of these 9 sections, the Setup tab changes only the guardrails of `plan-guardrails` and `execution-guardrails`. It also edits the `[instructions]` lists, which are not a setup section. Only `/sdlc:setup` changes the rest of them, and only `/sdlc:setup` scans the code for guardrails.
 
 <!-- setup-owner-table:start -->
 

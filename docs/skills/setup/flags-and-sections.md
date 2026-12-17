@@ -52,14 +52,14 @@ Setup configures the selected sections in the order of this table.
 
 | ID | What it configures | Saved in |
 |----|-------------------|----------|
-| `version` | Where the version string lives | `config.toml` |
+| `version` | If the repo makes releases, and where the version string lives | `config.toml` |
 | `ship` | Ship pipeline preferences | `local.toml` |
 | `jira` | Default Jira project key and allowed project list | `config.toml` |
 | `review` | Review scope and settings | `local.toml` |
 | `received-review` | How review feedback is processed | `local.toml` |
 | `commit` | Commit message style | `config.toml` |
 | `pr` | PR description settings | `config.toml` |
-| `pr-release` | Release intent of `/sdlc:pr` and `/sdlc:ship`: "ask" or "off". Shares `[pr]` with `pr`: see the note below the table | `config.toml` |
+| `pr-release` | Release intent of `/sdlc:pr` and `/sdlc:ship`: "ask" or "off". Asks no question when releases are off and no "ask" is stored: see [Release questions](#release-questions). Shares `[pr]` with `pr`: see the note below the table | `config.toml` |
 | `github` | Your GitHub login for the `/sdlc:pr` account check | `local.toml` |
 | `pr-labels` | Auto-labeling rules | `config.toml` |
 | `review-dimensions` | Review dimensions | `.sdlc-v2/review-dimensions/` |
@@ -81,6 +81,31 @@ Setup configures the selected sections in the order of this table.
 - Setup stops and writes nothing when that read fails, the file is not valid TOML, or `[pr]` is not a table. Fix the file, then run `/sdlc:setup` again.
 
 A section that is saved in `local.toml` is a personal setting. See [Where personal settings are saved](./config-files.md#where-personal-settings-are-saved).
+
+## Release questions
+
+The `version` section starts with the question `Does this repo make releases?`.
+The default answer is `no releases` when the stored `[version]` turns releases
+off, else `yes, detected settings`.
+
+| Answer | What setup stores |
+|---|---|
+| `yes, detected settings` | The tag prefix and the version file that setup found. Each other stored key stays |
+| `yes, customize` | The answer of each `version` field. `no` for both `tag.enabled` and `versionFile.enabled` ends the questions and stores the same value as `no releases` |
+| `no releases` | `tag.enabled`, `versionFile.enabled` and `changelog.enabled` as `false`. Each other stored key stays |
+| `skip` | Nothing. The stored `[version]` still applies |
+
+When releases are off, `pr-release` depends on the stored `[pr] releaseIntent`:
+
+| `pr-release` selected | Stored value | Result |
+|---|---|---|
+| yes | none or `"off"` | No question, and no write. Prints `Releases are off, so releaseIntent counts as "off".` |
+| yes | `"ask"` | One question, with `off` first and recommended |
+| no | `"ask"` | Prints `releaseIntent is "ask": /pr still asks for a level. Run /sdlc:setup --only pr-release to change it.` |
+| no | none or `"off"` | Nothing |
+
+When releases are on, a selected `pr-release` section asks its question. See
+[Repos with no release pipeline](../../versioning.md#repos-with-no-release-pipeline).
 
 ## Guardrail flags
 

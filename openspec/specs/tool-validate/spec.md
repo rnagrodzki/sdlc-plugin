@@ -435,7 +435,7 @@ The `dimensions` action SHALL validate every review-dimension file in `.sdlc-v2/
 - **THEN** the tool returns `InfraError` starting with `load review dimensions:`
 
 ### Requirement: ci_script_drift action
-The `ci_script_drift` action SHALL compare each CI file installed by `scaffold_ci` with the version `scaffold_ci` would install and report non-current files as `warning` findings. It SHALL NOT write files.
+The `ci_script_drift` action SHALL compare each CI file of `scaffold_ci` with its current version and report non-current files as `warning` findings, except absent files when releases are off. It SHALL NOT write files.
 
 | State | ID | Message |
 |---|---|---|
@@ -443,7 +443,7 @@ The `ci_script_drift` action SHALL compare each CI file installed by `scaffold_c
 | Installed version lower, or only the legacy `.js` file exists | `CI_SCRIPT_OUTDATED` | `<path> is outdated (installed v<I>, current v<C>) — run scaffold_ci({updateOutdated:true}) to update.` |
 | Not installed | `CI_SCRIPT_MISSING` | `<path> is not installed (current v<C>) — run scaffold_ci({updateOutdated:true}) to install.` |
 
-- `path` is the file path relative to the project root, e.g. `.github/workflows/release-on-main.yml`.
+- `path` is relative to the project root, e.g. `.github/workflows/release-on-main.yml`.
 
 | Condition | Class | Message / Suggestion (short) |
 |---|---|---|
@@ -463,6 +463,14 @@ The `ci_script_drift` action SHALL compare each CI file installed by `scaffold_c
 #### Scenario: Installed file above the limit
 - **WHEN** one installed CI file is 1048577 bytes
 - **THEN** the result is a `DataError`
+
+#### Scenario: Version section not readable
+- **WHEN** a CI file is not installed and `.sdlc-v2/config.toml` is not valid TOML
+- **THEN** the result is a `DataError` with a message that starts with `[version] of .sdlc-v2/config.toml is not valid TOML: `
+
+#### Scenario: Releases off
+- **WHEN** `[version]` turns releases off and no CI file is installed
+- **THEN** `findings` is an empty list
 
 ### Requirement: worktree_anchoring action
 The `worktree_anchoring` action SHALL return `worktreeAnchoring` and report how the `.sdlc-v2/` state directory is anchored.

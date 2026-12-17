@@ -40,7 +40,7 @@ The tool SHALL accept two input fields and return the output fields below.
 - **AND** `warnings` is an empty list
 
 ### Requirement: File manifest
-The tool SHALL install exactly the 8 files below, under the active worktree root, in this order.
+The tool SHALL manage exactly the 8 files below, under the active worktree root, in this order.
 
 | `path` | `group` | Legacy path | Version marker in the file |
 |---|---|---|---|
@@ -59,7 +59,7 @@ The tool SHALL install exactly the 8 files below, under the active worktree root
 - The tool never creates, reports, or deletes `.github/scripts/retag-release.cjs` or `.github/workflows/retag-release.yml`.
 
 #### Scenario: Files land on disk
-- **WHEN** the tool runs in a fresh project
+- **WHEN** the tool runs in a fresh project with releases on
 - **THEN** each of the 8 paths exists under the project root
 
 #### Scenario: Old retag-release install left alone
@@ -68,14 +68,14 @@ The tool SHALL install exactly the 8 files below, under the active worktree root
 - **AND** no `files` entry names it
 
 ### Requirement: Per-file action
-The tool SHALL choose one `action` per manifest file from the table below, and SHALL write the file only for `created`, `overwritten`, and `migrated`.
+The tool SHALL choose one `action` per manifest file from this table, and SHALL write the file only for `created`, `overwritten`, and `migrated`.
 
 | New path exists | Legacy path exists | `force` | `updateOutdated` | Installed < current | `action` | Effect |
 |---|---|---|---|---|---|---|
 | no | yes | true | false | any | `migrated` | Write new file, then delete legacy file |
 | no | yes | false | true | any | `migrated` | Write new file, then delete legacy file |
 | no | yes | false | false | any | `outdated` | Warning `Legacy file found: <legacy> → run scaffold_ci with updateOutdated true to migrate to <path>` |
-| no | no | any | any | n/a | `created` | Write new file (parent folders created) |
+| no | no | any | any | n/a | `created` | Write file and folders if releases are on |
 | yes | any | true | false | any | `overwritten` | Write new file |
 | yes | any | false | true | yes | `overwritten` | Write new file. When the old file has no version marker, warning `<path> had no version marker, so it counted as v1 and was overwritten with v<C>. Git keeps the old content of a committed file.` |
 | yes | any | false | true | no | `skipped` | None |
@@ -114,6 +114,20 @@ The tool SHALL choose one `action` per manifest file from the table below, and S
 #### Scenario: Second run with updateOutdated skips
 - **WHEN** the tool runs twice with `updateOutdated: true`
 - **THEN** every entry of the second run has `action: skipped`
+
+#### Scenario: Releases off in a fresh project
+- **WHEN** `[version]` turns releases off and no CI file is installed
+- **THEN** every entry has `action: skipped`
+- **AND** `.github/` has no new file
+- **AND** `warnings` has one entry `Releases are off in .sdlc-v2/config.toml: no new CI file was created.`
+
+#### Scenario: Releases off with an old file
+- **WHEN** `[version]` turns releases off and an installed file is older than the current version
+- **THEN** its entry has `action: outdated` with no force input
+
+#### Scenario: Version section that cannot be read
+- **WHEN** the `[version]` section cannot be read
+- **THEN** the actions are the same as with releases on
 
 ### Requirement: Push-auth secret rewrite
 The tool SHALL read `version.pushAuth.secretName` from `.sdlc-v2/config.toml`. When it is set and differs from `RELEASE_TOKEN`, the tool SHALL replace every `secrets.RELEASE_TOKEN` with `secrets.<secretName>` in `release-on-main.yml` and `promote-release.yml` before writing them.
@@ -298,3 +312,14 @@ The tool SHALL read at most 1048576 bytes (1 MiB) of each installed CI file. A l
 - **AND** the tool runs with `force: true`
 - **THEN** the result is a `DataError`
 - **AND** the file is unchanged
+
+### Requirement: No new CI file with releases off
+When `[version]` turns releases off (see the `releases-off` spec), the tool SHALL create no file that is not installed, in every mode. Such a file SHALL get `action: skipped`, and the call SHALL add one warning. When `[version]` cannot be read, the tool SHALL count releases as on and add a warning with the read error. All other actions SHALL stay the same.
+
+#### Scenario: Next step
+- **WHEN** releases are off and at least one file was not created for that reason
+- **THEN** `next` is `Releases are off. To make releases again, set version.tag.enabled or version.versionFile.enabled to true, then run scaffold_ci. That run gives the branch protection and push auth steps.` in place of the text of "Next-step guidance"
+
+#### Scenario: Force
+- **WHEN** releases are off, no CI file is installed and `force` is `true`
+- **THEN** every entry has `action: skipped`

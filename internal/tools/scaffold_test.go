@@ -356,10 +356,11 @@ func TestRulesetCheck_NoRemote(t *testing.T) {
 	}
 }
 
-// TestRulesetCheck_DetectsRulesetsAndClassicProtection verifies parsing of
-// mocked `gh api` responses for rulesets and classic branch protection.
-func TestRulesetCheck_DetectsRulesetsAndClassicProtection(t *testing.T) {
-	fake := func(name string, args []string, opts execx.Options) (string, error) {
+// protectedGhExec is a scaffoldExecFunc for a repo whose default branch main
+// has two rulesets and classic protection.
+func protectedGhExec(t *testing.T) scaffoldExecFunc {
+	t.Helper()
+	return func(name string, args []string, opts execx.Options) (string, error) {
 		switch name {
 		case "git":
 			return "https://github.com/acme/widgets.git", nil
@@ -382,8 +383,12 @@ func TestRulesetCheck_DetectsRulesetsAndClassicProtection(t *testing.T) {
 			return "", nil
 		}
 	}
+}
 
-	out := checkBranchProtection("/repo", fake)
+// TestRulesetCheck_DetectsRulesetsAndClassicProtection verifies parsing of
+// mocked `gh api` responses for rulesets and classic branch protection.
+func TestRulesetCheck_DetectsRulesetsAndClassicProtection(t *testing.T) {
+	out := checkBranchProtection("/repo", protectedGhExec(t))
 
 	if out.DefaultBranch != "main" {
 		t.Errorf("expected default branch 'main', got %q", out.DefaultBranch)
@@ -1782,4 +1787,337 @@ func scaffoldPayloadVersion(t *testing.T, key string) int {
 	}
 	t.Fatalf("no manifest entry for payload %q", key)
 	return 0
+}
+
+// --- releases off ---
+
+const releasesOffTOML = "[version.tag]\nenabled = false\n\n[version.versionFile]\nenabled = false\n"
+
+// writeReleasesConfig writes TOML to the config file of root.
+func writeReleasesConfig(t *testing.T, root, toml string) {
+	t.Helper()
+	writeFile(t, filepath.Join(root, paths.DataDir, "config.toml"), toml)
+}
+
+// TestScaffoldCI_ReleasesOff_CreatesNothing verifies that with both switches
+// off and no CI file installed, each mode writes no file and gives one warning.
+func TestScaffoldCI_ReleasesOff_CreatesNothing(t *testing.T) {
+	modes := map[string]scaffoldOptions{
+		scaffoldModeDefault:        {},
+		scaffoldModeForce:          {Force: true},
+		scaffoldModeUpdateOutdated: {UpdateOutdated: true},
+	}
+	for name, opts := range modes {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			writeReleasesConfig(t, root, releasesOffTOML)
+
+			out, err := scaffoldCIWith(root, opts, noGhExec)
+			if err != nil {
+				t.Fatalf("scaffoldCIWith: %v", err)
+			}
+			if len(out.Files) != len(scaffoldManifest) {
+				t.Fatalf("expected %d file reports, got %d", len(scaffoldManifest), len(out.Files))
+			}
+			for _, f := range out.Files {
+				if f.Action != "skipped" {
+					t.Errorf("%s: expected 'skipped', got %q", f.Path, f.Action)
+				}
+				// nil tells this skip apart from the skip of a current file.
+				if f.InstalledVersion != nil {
+					t.Errorf("%s: installedVersion = %d, want null", f.Path, *f.InstalledVersion)
+				}
+				if scaffoldFileExists(filepath.Join(root, f.Path)) {
+					t.Errorf("%s: a file was written", f.Path)
+				}
+			}
+			if !reflect.DeepEqual(out.Warnings, []string{releasesOffWarning}) {
+				t.Errorf("warnings = %v, want only %q", out.Warnings, releasesOffWarning)
+			}
+			if want := "Releases are off in .sdlc-v2/config.toml: no new CI file was created."; releasesOffWarning != want {
+				t.Errorf("warning text = %q, want %q", releasesOffWarning, want)
+			}
+			if want := "Releases are off. To make releases again, set version.tag.enabled or version.versionFile.enabled to true, then run scaffold_ci. That run gives the branch protection and push auth steps."; out.Next != want {
+				t.Errorf("next = %q, want %q", out.Next, want)
+			}
+			if _, err := os.Stat(filepath.Join(root, ".github")); err == nil {
+				t.Error(".github folder was created")
+			}
+		})
+	}
+}
+
+// TestScaffoldCI_ReleasesOff_KeepsInstalledFiles verifies that with both
+// switches off, an installed old file still gets its outdated, overwritten or
+// migrated action.
+func TestScaffoldCI_ReleasesOff_KeepsInstalledFiles(t *testing.T) {
+	outdatedRel := filepath.Join(".github", "workflows", "release-on-main.yml")
+	legacyRel := filepath.Join(".github", "scripts", "check-changelog.js")
+	newChangelogRel := filepath.Join(".github", "scripts", "check-changelog.cjs")
+
+	setup := func(t *testing.T) string {
+		root := t.TempDir()
+		writeReleasesConfig(t, root, releasesOffTOML)
+		writeFile(t, filepath.Join(root, outdatedRel), "# release-on-main-version: 1\n")
+		writeFile(t, filepath.Join(root, legacyRel), "// legacy\n")
+		return root
+	}
+
+	t.Run("default", func(t *testing.T) {
+		root := setup(t)
+		out, err := scaffoldCIWith(root, scaffoldOptions{}, noGhExec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		actions := scaffoldActions(out)
+		if actions[outdatedRel] != "outdated" || actions[newChangelogRel] != "outdated" {
+			t.Errorf("actions = %v, want outdated for the old files", actions)
+		}
+		joined := strings.Join(out.Warnings, "\n")
+		if !strings.Contains(joined, outdatedRel+" is outdated") || !strings.Contains(joined, "Legacy file found") {
+			t.Errorf("outdated warnings missing: %v", out.Warnings)
+		}
+		if !strings.Contains(joined, releasesOffWarning) {
+			t.Errorf("releases off warning missing: %v", out.Warnings)
+		}
+	})
+
+	t.Run("updateOutdated", func(t *testing.T) {
+		root := setup(t)
+		out, err := scaffoldCIWith(root, scaffoldOptions{UpdateOutdated: true}, noGhExec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		actions := scaffoldActions(out)
+		if actions[outdatedRel] != "overwritten" || actions[newChangelogRel] != "migrated" {
+			t.Errorf("actions = %v, want overwritten and migrated", actions)
+		}
+		if scaffoldFileExists(filepath.Join(root, legacyRel)) {
+			t.Error("legacy file stays after the migration")
+		}
+	})
+
+	t.Run("force", func(t *testing.T) {
+		root := setup(t)
+		out, err := scaffoldCIWith(root, scaffoldOptions{Force: true}, noGhExec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		actions := scaffoldActions(out)
+		if actions[outdatedRel] != "overwritten" || actions[newChangelogRel] != "migrated" {
+			t.Errorf("actions = %v, want overwritten and migrated", actions)
+		}
+	})
+}
+
+// TestScaffoldCI_ReleasesOnOrUnreadable_CreatesFiles verifies that with
+// releases on, with changelog on, or with a [version] table that cannot be
+// read, scaffold_ci creates every file as before.
+func TestScaffoldCI_ReleasesOnOrUnreadable_CreatesFiles(t *testing.T) {
+	cases := map[string]string{
+		"tag on":       "[version.tag]\nenabled = true\n\n[version.versionFile]\nenabled = false\n",
+		"changelog on": releasesOffTOML + "\n[version.changelog]\nenabled = true\n",
+		"no version":   "[jira]\ndefaultProject = \"A\"\n",
+		"unreadable":   "[version\n",
+	}
+	for name, toml := range cases {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			writeReleasesConfig(t, root, toml)
+			out, err := scaffoldCIWith(root, scaffoldOptions{}, noGhExec)
+			if err != nil {
+				t.Fatalf("scaffoldCIWith: %v", err)
+			}
+			for _, f := range out.Files {
+				if f.Action != "created" {
+					t.Errorf("%s: expected 'created', got %q", f.Path, f.Action)
+				}
+			}
+			for _, w := range out.Warnings {
+				if w == releasesOffWarning {
+					t.Errorf("unexpected releases off warning")
+				}
+			}
+			readWarnings := 0
+			for _, w := range out.Warnings {
+				if strings.HasPrefix(w, "reading version config: ") {
+					readWarnings++
+				}
+			}
+			if want := map[bool]int{true: 1, false: 0}[name == "unreadable"]; readWarnings != want {
+				t.Errorf("%d read warnings, want %d: %v", readWarnings, want, out.Warnings)
+			}
+			if strings.HasPrefix(out.Next, "Releases are off") {
+				t.Errorf("unexpected releases off next text: %s", out.Next)
+			}
+		})
+	}
+}
+
+// TestCIScriptDrift_ReleasesOff verifies that with both switches off a file
+// that is not installed has no drift entry, and an installed file keeps its
+// entry.
+func TestCIScriptDrift_ReleasesOff(t *testing.T) {
+	root := t.TempDir()
+	writeReleasesConfig(t, root, releasesOffTOML)
+
+	entries, err := ciScriptDrift(root)
+	if err != nil {
+		t.Fatalf("ciScriptDrift: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("expected no entry, got %v", entries)
+	}
+
+	outdatedRel := filepath.Join(".github", "workflows", "release-on-main.yml")
+	writeFile(t, filepath.Join(root, outdatedRel), "# release-on-main-version: 1\n")
+	legacyRel := filepath.Join(".github", "scripts", "check-changelog.js")
+	writeFile(t, filepath.Join(root, legacyRel), "// legacy\n")
+
+	entries, err = ciScriptDrift(root)
+	if err != nil {
+		t.Fatalf("ciScriptDrift: %v", err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("expected 2 entries, got %v", entries)
+	}
+	for _, e := range entries {
+		if e.Action != "outdated" {
+			t.Errorf("%s: expected 'outdated', got %q", e.Script, e.Action)
+		}
+	}
+
+	// With releases on, the same project has a missing entry again.
+	writeReleasesConfig(t, root, "[version.tag]\nenabled = true\n")
+	entries, err = ciScriptDrift(root)
+	if err != nil {
+		t.Fatalf("ciScriptDrift: %v", err)
+	}
+	if len(entries) != len(scaffoldManifest) {
+		t.Errorf("releases on: expected %d entries, got %d", len(scaffoldManifest), len(entries))
+	}
+}
+
+// TestCIScriptDrift_VersionUnreadable verifies that a [version] section that
+// cannot be read is an error while a CI file is not installed: the tool cannot
+// tell if the file is missing. With each file installed the section is not
+// necessary. setup_prepare and validate report the same error.
+func TestCIScriptDrift_VersionUnreadable(t *testing.T) {
+	const bad = "[version\n"
+	const wantMsg = "[version] of .sdlc-v2/config.toml is not valid TOML: "
+	const wantSuggestion = "Fix .sdlc-v2/config.toml so that it parses, then re-run the same setup_prepare or validate call."
+	root := t.TempDir()
+	writeReleasesConfig(t, root, bad)
+
+	check := func(err error) {
+		t.Helper()
+		var de *mcpserver.DataError
+		if !errors.As(err, &de) || !strings.HasPrefix(de.Msg, wantMsg) || de.Suggestion != wantSuggestion {
+			t.Errorf("err = %#v, want a DataError %q with suggestion %q", err, wantMsg, wantSuggestion)
+		}
+	}
+	entries, err := ciScriptDrift(root)
+	check(err)
+	if entries != nil {
+		t.Errorf("entries = %v, want nil", entries)
+	}
+	_, err = validateCIScriptDrift(root)
+	check(err)
+
+	if _, err := scaffoldCIWith(root, scaffoldOptions{}, noGhExec); err != nil {
+		t.Fatalf("scaffoldCIWith: %v", err)
+	}
+	entries, err = ciScriptDrift(root)
+	if err != nil || len(entries) != len(scaffoldManifest) {
+		t.Errorf("installed files: %d entries, err %v; want %d and no error", len(entries), err, len(scaffoldManifest))
+	}
+}
+
+// TestScaffoldCI_ReleasesOff_ProtectionAndPushAuth verifies that with releases
+// off the answer still holds the branch protection result, and that next has
+// the releases-off text and not the protection or secret steps.
+func TestScaffoldCI_ReleasesOff_ProtectionAndPushAuth(t *testing.T) {
+	for name, extra := range map[string]string{
+		"default secret": "",
+		"own secret":     "\n[version.pushAuth]\nsecretName = \"MY_TOKEN\"\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			run := func(toml string) ScaffoldCIOut {
+				t.Helper()
+				root := t.TempDir()
+				writeReleasesConfig(t, root, toml)
+				out, err := scaffoldCIWith(root, scaffoldOptions{}, protectedGhExec(t))
+				if err != nil {
+					t.Fatalf("scaffoldCIWith: %v", err)
+				}
+				return out
+			}
+			on := run("[version.tag]\nenabled = true\n" + extra)
+			off := run(releasesOffTOML + extra)
+			if !on.Protection.HasRulesets && !on.Protection.HasClassicProt {
+				t.Fatalf("protection = %+v, want a protected branch: the case tests nothing", on.Protection)
+			}
+			if !reflect.DeepEqual(off.Protection, on.Protection) {
+				t.Errorf("protection = %+v, want %+v", off.Protection, on.Protection)
+			}
+			if on.Next == releasesOffNext || off.Next != releasesOffNext {
+				t.Errorf("next: releases on %q, releases off %q", on.Next, off.Next)
+			}
+		})
+	}
+}
+
+// TestRegisteredScaffoldCI_ReleasesOff calls the registered scaffold_ci tool
+// in a repo whose [version] section turns releases off, then on.
+func TestRegisteredScaffoldCI_ReleasesOff(t *testing.T) {
+	dir := t.TempDir()
+	initGitFixture(t, dir)
+	gitCommit(t, dir, "initial")
+	writeReleasesConfig(t, dir, releasesOffTOML)
+	t.Chdir(dir)
+
+	res, text := callRegisteredTool(t, RegisterScaffoldTools, "scaffold_ci", map[string]any{"force": true})
+	if res.IsError {
+		t.Fatalf("scaffold_ci returned a tool error:\n%s", text)
+	}
+	for _, want := range []string{releasesOffWarning, releasesOffNext, "skipped"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("no %q in:\n%s", want, text)
+		}
+	}
+	if scaffoldFileExists(filepath.Join(dir, ".github")) {
+		t.Error(".github was created")
+	}
+
+	writeReleasesConfig(t, dir, "[version.tag]\nenabled = true\n")
+	res, text = callRegisteredTool(t, RegisterScaffoldTools, "scaffold_ci", map[string]any{})
+	if res.IsError || strings.Contains(text, "Releases are off") || !scaffoldFileExists(filepath.Join(dir, ".github", "scripts", "release-on-main.cjs")) {
+		t.Errorf("releases on: error %v, want the CI files in:\n%s", res.IsError, text)
+	}
+}
+
+// TestSetupPrepareAndValidate_ReleasesOff_NoMissingCIFile verifies that
+// setup_prepare and validate report no missing CI file with both switches off.
+func TestSetupPrepareAndValidate_ReleasesOff_NoMissingCIFile(t *testing.T) {
+	root := t.TempDir()
+	writeReleasesConfig(t, root, releasesOffTOML)
+
+	out, err := setupPrepare(root, SetupPrepareIn{})
+	if err != nil {
+		t.Fatalf("setupPrepare: %v", err)
+	}
+	if out.CIScriptDriftError != "" {
+		t.Fatalf("ciScriptDriftError = %q", out.CIScriptDriftError)
+	}
+	if out.CIScriptDrift == nil || len(out.CIScriptDrift) != 0 {
+		t.Errorf("ciScriptDrift = %v, want an empty list", out.CIScriptDrift)
+	}
+
+	findings, err := validateCIScriptDrift(root)
+	if err != nil {
+		t.Fatalf("validateCIScriptDrift: %v", err)
+	}
+	if len(findings) != 0 {
+		t.Errorf("findings = %v, want none", findings)
+	}
 }

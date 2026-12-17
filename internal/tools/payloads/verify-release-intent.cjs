@@ -28,16 +28,20 @@
  * release:* label with no markers at all) that would otherwise silently
  * break the post-merge release-on-main.cjs script.
  *
- * Exit codes: 0 = success / no-op (no release:* label), 1 = validation
- * failure (diagnostics written to stderr).
+ * Releases off: when version.tag.enabled and version.versionFile.enabled are
+ * both false and version.changelog.enabled is not true, the script prints one
+ * line and exits 0, because release-on-main.cjs makes no release then.
+ *
+ * Exit codes: 0 = success / no-op (no release:* label, or releases off), 1 =
+ * validation failure (diagnostics written to stderr).
  *
  * Uses only Node.js built-in modules + gh CLI. No npm install required.
  */
 
 'use strict';
 
-/** @version 5 — verify-release-intent script version. Bump when behavior changes. */
-const VERIFY_RELEASE_INTENT_SCRIPT_VERSION = 5;
+/** @version 6 — verify-release-intent script version. Bump when behavior changes. */
+const VERIFY_RELEASE_INTENT_SCRIPT_VERSION = 6;
 
 const fs   = require('node:fs');
 const path = require('node:path');
@@ -140,6 +144,14 @@ function parseSimpleToml(content) {
     current[kvMatch[1]] = parseTomlValue(kvMatch[2]);
   }
   return root;
+}
+
+// Same rule as config.VersionReleasesOff (internal/config/config.go).
+// Reads the raw version table: an absent key or a text value never counts as false.
+function releasesOff(version) {
+  return version?.tag?.enabled === false &&
+    version?.versionFile?.enabled === false &&
+    version?.changelog?.enabled !== true;
 }
 
 function readVersionConfig(repoRoot) {
@@ -432,6 +444,13 @@ function main() {
 
   console.log(`PR #${prNumber} carries label: ${releaseLabel.label}`);
 
+  // Releases off: the label starts no release, so there is nothing to check.
+  const config = readVersionConfig(repoRoot);
+  if (releasesOff(config)) {
+    console.log('Releases are off in .sdlc-v2/config.toml. Skipping release-intent check.');
+    process.exit(0);
+  }
+
   // Step 3: Read PR body.
   const bodyRaw = exec('gh', ['pr', 'view', String(prNumber), '--json', 'body'], { cwd: repoRoot });
   if (bodyRaw === null) {
@@ -483,7 +502,6 @@ function main() {
   }
 
   // Step 8: version config + version file.
-  const config = readVersionConfig(repoRoot);
   if (!config) {
     fail(
       'No version config found (.sdlc-v2/config.toml ".version" section). ' +
@@ -506,7 +524,7 @@ function main() {
 
   const tagPrefix = config.tag?.prefix || '';
   let currentVersion;
-  if (!config.versionFile?.enabled) {
+  if (config.versionFile?.enabled !== true) {
     currentVersion = highestSemverTag(repoRoot, tagPrefix) || '0.0.0';
   } else {
     const resolved = readVersionFromFile(config, repoRoot);
@@ -553,7 +571,7 @@ function main() {
   reportAndExit();
 }
 
-module.exports = { VERIFY_RELEASE_INTENT_SCRIPT_VERSION, findNextRCNumber, tagExists };
+module.exports = { VERIFY_RELEASE_INTENT_SCRIPT_VERSION, findNextRCNumber, tagExists, releasesOff };
 
 if (require.main === module) {
   try {

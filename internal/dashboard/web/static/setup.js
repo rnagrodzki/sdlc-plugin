@@ -52,6 +52,37 @@
   var GR_KEBAB = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
   var GR_MAX_BYTES = 1024;
 
+  // The instruction lists: the files that hold them, and the two cards. chip is
+  // the file chip of the bar.
+  var INS_SECTION = 'instructions'; // the section name of their rows in an answer
+  var INS_PLAN_FIELD = 'plan-style/instructions';
+  var INS_FILES = [
+    { id: 'team', name: 'Team', label: 'Team (config.toml, committed)', chip: 'config' },
+    { id: 'project', name: 'Project', label: 'This project only (local.toml)', chip: 'project' },
+    { id: 'user', name: 'User', label: 'All my projects (user file)', chip: 'user' },
+  ];
+  var INS_CARDS = [
+    {
+      id: 'ins-skills',
+      label: 'Skills',
+      group: 'skill',
+      purpose: 'Extra work for Claude at the end of a skill. The team list runs first. Then the project list runs, or your user list when the project has no list.',
+    },
+    {
+      id: 'ins-steps',
+      label: 'Ship steps',
+      group: 'ship-step',
+      purpose: 'Extra work for Claude after a step that only /ship runs. The lists run in the same order as the lists of the skills.',
+    },
+  ];
+  // The limits of internal/config/instructions.go.
+  var INS_MAX_TEXT = 4000;
+  var INS_MAX_ENTRIES = 50;
+  var INS_NOT_ALLOWED = {
+    skip: 'skip: Claude does not do the part that needs the answer.',
+    decide: 'decide: Claude selects an answer and continues.',
+  };
+
   var ui = {
     panel: null,
     repos: [],
@@ -71,6 +102,7 @@
     grOpen: {}, // the open guardrail rows, by '<section id>#<uid>'
     grSev: {}, // the severity filter of each guardrail section: 'all' | 'error' | 'warning'
     grExpanded: {}, // true for a guardrail section with an open list. Lists start closed.
+    insOpen: {}, // the open instruction rows, by key
   };
   // The form state of each repo, by root. A repo switch keeps unsaved changes.
   var byRoot = Object.create(null);
@@ -198,6 +230,10 @@
       st.grBase[sec.id] = withValues ? grLoad(sec) : [];
       st.gr[sec.id] = grFresh(st.grBase[sec.id]);
     });
+    // Instruction lists: {team: {pr: {hash, entries}}, project: {}, user: {}}.
+    // insBase holds the lists on disk, ins holds the edited lists.
+    st.insBase = insLoad(withValues && data.instructions ? data.instructions.files : null);
+    st.ins = clone(st.insBase);
     return st;
   }
 
@@ -296,6 +332,10 @@
         var to = state === 'removed' ? 'removed' : state === 'new' ? 'new · ' + g.severity : grEditText(base, g);
         out.push({ sec: sec, guardrail: g, file: sec.configFile, key: key, from: base ? base.severity : 'not set', to: to });
       });
+    });
+    insChanges().forEach(function (c) {
+      var text = insChangeText(c);
+      out.push({ instruction: c, file: SOURCE_FILE[insFileOf(c.file).chip], key: INS_SECTION + '.' + c.key, from: text.from, to: text.to });
     });
     return out;
   }
@@ -701,6 +741,439 @@
     });
     grRefreshHead(sec);
     return card;
+  }
+
+  // --- Instruction lists ----------------------------------------------------------
+  // One row for each key of the [instructions] section. An open row has one list
+  // for each file. Other people can write a text of the team file, so a text goes
+  // into the page only as the value of a text box.
+
+  // A copy of instructions.files with a map for each file, also for a missing one.
+  function insLoad(files) {
+    var out = {};
+    INS_FILES.forEach(function (f) {
+      out[f.id] = clone((files || {})[f.id]) || {};
+    });
+    return out;
+  }
+
+  function insKeys(card) {
+    return ((data.instructions || {}).keys || []).filter(function (k) {
+      return k.group === card.group;
+    });
+  }
+
+  // The entries of a list in the form, or null when the file does not set the key.
+  function insEntries(file, key) {
+    var list = cur().ins[file][key];
+    return list ? list.entries : null;
+  }
+
+  function insChanges() {
+    return sv.instructionChanges(cur().insBase, cur().ins);
+  }
+
+  function insFileOf(id) {
+    return INS_FILES.filter(function (f) {
+      return f.id === id;
+    })[0];
+  }
+
+  // The error of a whole file. The page then has no lists of that file.
+  function insFileError(file) {
+    return ((data.instructions || {}).errors || {})[file] || '';
+  }
+
+  // The file chips of a key. An empty project list is a setting, because it hides
+  // the user list. An empty team or user list has no effect, so it does not count.
+  function insChips(key) {
+    var chips = INS_FILES.filter(function (f) {
+      var entries = insEntries(f.id, key);
+      return !!entries && (entries.length > 0 || f.id === 'project');
+    }).map(function (f) {
+      return f.chip;
+    });
+    return chips.length ? chips : ['default'];
+  }
+
+  // The old and the new value of one change, for the review dialog.
+  function insChangeText(change) {
+    var base = cur().insBase[change.file][change.key];
+    function count(entries) {
+      return entries.length ? plural(entries.length, 'instruction') : 'empty list';
+    }
+    var from = base ? count(base.entries) : 'not set';
+    if (change.op === 'remove') return { from: from, to: 'removed' };
+    var to = count(change.entries);
+    if (base && change.entries.length && base.entries.length === change.entries.length) {
+      var was = base.entries.map(function (e) { return e.text; });
+      var now = change.entries.map(function (e) { return e.text; });
+      if (same(was, now)) to += ' · settings changed';
+      else if (same(was.slice().sort(), now.slice().sort())) to += ' · order changed';
+      else to += ' · text changed';
+    }
+    return { from: from, to: to };
+  }
+
+  // The local error of one entry, or ''. The server check stays the authority. It
+  // counts characters, not UTF-16 units.
+  function insEntryError(entry) {
+    if (!entry.text.trim()) return 'Add a text that states what to do.';
+    var n = Array.from(entry.text).length;
+    if (n > INS_MAX_TEXT) {
+      return 'The text has ' + n + ' characters. The maximum is ' + INS_MAX_TEXT + '. Shorten it, or split it into two instructions.';
+    }
+    return '';
+  }
+
+  // The local error of one list, or ''.
+  function insListError(file, key) {
+    var n = (insEntries(file, key) || []).length;
+    return n > INS_MAX_ENTRIES ? 'The list has ' + n + ' instructions. The maximum is ' + INS_MAX_ENTRIES + '. Remove some.' : '';
+  }
+
+  // The text at a list: the local check first, then the server error.
+  function insError(file, key) {
+    return insListError(file, key) || cur().errors[INS_SECTION + '/' + file + '/' + key] || '';
+  }
+
+  function insErrorCount() {
+    var n = 0;
+    INS_FILES.forEach(function (f) {
+      if (insFileError(f.id)) return;
+      Object.keys(cur().ins[f.id]).forEach(function (key) {
+        if (insListError(f.id, key)) n++;
+        insEntries(f.id, key).forEach(function (entry) {
+          if (insEntryError(entry)) n++;
+        });
+      });
+    });
+    return n;
+  }
+
+  // Each edit of a list drops the server error of that list and the save note.
+  function insTouch(file, key) {
+    delete cur().errors[INS_SECTION + '/' + file + '/' + key];
+    ui.note = '';
+  }
+
+  // Sets the entries of a list in the form. null removes the key from the file.
+  function insSet(file, key, entries) {
+    if (entries) cur().ins[file][key] = { entries: entries };
+    else delete cur().ins[file][key];
+    insTouch(file, key);
+  }
+
+  function insCountText(key) {
+    return INS_FILES.map(function (f) {
+      if (insFileError(f.id)) return f.name + ' error';
+      var n = (insEntries(f.id, key) || []).length;
+      var hidden = f.id === 'user' && n > 0 && !!insEntries('project', key);
+      return f.name + ' ' + n + (hidden ? ' (hidden)' : '');
+    }).join(' · ');
+  }
+
+  // One row. Closed: the name, the time of the run, and the count of each file.
+  function insRow(k) {
+    var open = !!ui.insOpen[k.key];
+    var row = h('li', 'setup-ins-row');
+    var head = button('setup-ins-head');
+    var ref = { row: row, k: k, tag: h('span', 'setup-gr-tag', 'CHANGED'), lists: {} };
+    row.setAttribute('data-ins-key', k.key);
+    row.setAttribute('data-open', String(open));
+    head.setAttribute('aria-expanded', String(open));
+    head.addEventListener('click', function () {
+      ui.insOpen[k.key] = !open;
+      insRedrawRow(k.key, '.setup-ins-head');
+    });
+    add(
+      head,
+      h('code', 'setup-ins-name', k.label),
+      h('span', 'setup-ins-when', k.when),
+      ref.tag,
+      h('span', 'setup-ins-counts', insCountText(k.key))
+    );
+    row.appendChild(head);
+    ui.refs.ins[k.key] = ref;
+    if (open) row.appendChild(insEditor(k, ref));
+    insRefreshRow(k.key);
+    return row;
+  }
+
+  // The three lists of an open row and their order of work.
+  function insEditor(k, ref) {
+    var box = h('div', 'setup-ins-edit');
+    INS_FILES.forEach(function (f) {
+      box.appendChild(insList(k, f, ref));
+    });
+    box.appendChild(insOrder(k));
+    return box;
+  }
+
+  function insOrder(k) {
+    var line = h('p', 'setup-ins-order', 'Order of work: ');
+    var rows = sv.instructionOrder(cur().ins, k.key);
+    var n = 0;
+    if (!rows.length) line.appendChild(h('span', '', 'no instruction'));
+    rows.forEach(function (r, index) {
+      var name = insFileOf(r.file).name;
+      if (index) line.appendChild(doc.createTextNode(' · '));
+      line.appendChild(r.hidden ? h('span', 'is-hidden', name + ' (hidden)') : h('span', '', ++n + ' ' + name));
+    });
+    return line;
+  }
+
+  // The list of one file. A file with an error shows the error and no control.
+  function insList(k, f, ref) {
+    var key = k.key;
+    var box = h('div', 'setup-ins-list');
+    var head = h('div', 'setup-ins-list-head');
+    var fileError = insFileError(f.id);
+    box.setAttribute('data-file', f.id);
+    add(head, h('h4', 'setup-ins-file', f.label));
+    box.appendChild(head);
+    if (fileError) {
+      box.appendChild(h('p', 'setup-f-error', fileError));
+      return box;
+    }
+
+    var entries = insEntries(f.id, key);
+    var here = '[data-file="' + f.id + '"] ';
+    var undo = button('setup-link setup-gr-undo setup-ins-undo', 'Undo changes');
+    var addBtn = button('setup-btn setup-ins-add', 'Add');
+    var error = h('p', 'setup-f-error setup-ins-error');
+    var list = h('ol', 'setup-ins-entries');
+    var lref = { undo: undo, error: error, entries: [] };
+    ref.lists[f.id] = lref;
+
+    undo.setAttribute('aria-label', 'Undo changes of the ' + f.name + ' list of ' + k.label);
+    undo.addEventListener('click', function () {
+      var base = cur().insBase[f.id][key];
+      insSet(f.id, key, base ? clone(base.entries) : null);
+      insRedrawRow(key, here + '.setup-ins-add');
+    });
+    addBtn.setAttribute('aria-label', 'Add an instruction to the ' + f.name + ' list of ' + k.label);
+    addBtn.addEventListener('click', function () {
+      var next = (entries || []).concat({ text: '', normalQuestions: false, criticalQuestions: false, onQuestionNotAllowed: 'skip' });
+      insSet(f.id, key, next);
+      insRedrawRow(key, here + '[data-n="' + next.length + '"] .setup-ins-text');
+    });
+    add(head, h('span', 'spacer'), undo, addBtn);
+    if (f.id === 'project' && !(entries && entries.length)) {
+      var hide = button('setup-btn setup-ins-hide', entries ? 'Show my user list here' : 'Hide my user list here');
+      hide.title = entries
+        ? 'Removes the empty list from local.toml. The user list runs again in this repo.'
+        : 'Writes an empty list to local.toml. The user list does not run in this repo.';
+      hide.addEventListener('click', function () {
+        insSet(f.id, key, entries ? null : []);
+        insRedrawRow(key, here + '.setup-ins-hide');
+      });
+      head.appendChild(hide);
+    }
+
+    if (entries && entries.length) {
+      entries.forEach(function (entry, index) {
+        list.appendChild(insEntry(k, f, lref, entries, index));
+      });
+      box.appendChild(list);
+    } else {
+      box.appendChild(h('p', 'setup-ins-note', entries && f.id === 'project' ? 'An empty list. It hides your user list in this repo.' : 'No instruction.'));
+    }
+    if (f.id === 'user' && insEntries('project', key)) {
+      box.setAttribute('data-hidden', 'true');
+      if (entries && entries.length) head.after(h('p', 'setup-ins-note', 'Hidden in this repo. The project list takes its place.'));
+    }
+    error.setAttribute('role', 'alert');
+    box.appendChild(error);
+    return box;
+  }
+
+  function insEntry(k, f, lref, entries, index) {
+    var key = k.key;
+    var entry = entries[index];
+    var n = index + 1;
+    var name = 'instruction ' + n + ' of the ' + f.name + ' list of ' + k.label;
+    var here = '[data-file="' + f.id + '"] ';
+    var item = h('li', 'setup-ins-entry');
+    var line = h('div', 'setup-ins-line');
+    var area = h('textarea', 'setup-input setup-ins-text');
+    var error = h('p', 'setup-f-error');
+    var remove = grIconBtn('trash', 'Remove ' + name);
+
+    item.setAttribute('data-n', String(n));
+    area.value = entry.text;
+    area.rows = 1;
+    area.setAttribute('aria-label', 'Text of ' + name);
+    error.id = 'setup-ins-' + f.id + '-' + key + '-' + n + '-error';
+    error.setAttribute('role', 'alert');
+    area.setAttribute('aria-describedby', error.id);
+    area.addEventListener('input', function () {
+      entry.text = area.value;
+      insEdited(f.id, key);
+    });
+
+    function mover(step, dir) {
+      var b = grIconBtn(dir, 'Move ' + name + ' ' + dir);
+      b.disabled = !entries[index + step];
+      b.addEventListener('click', function () {
+        var next = entries.slice();
+        next.splice(index + step, 0, next.splice(index, 1)[0]);
+        insSet(f.id, key, next);
+        var at = here + '[data-n="' + (n + step) + '"] ';
+        // At the end of the list the same button is disabled. The text box then gets the focus.
+        insRedrawRow(key, at + '.setup-gr-icon-' + dir + ':not(:disabled)', at + '.setup-ins-text');
+      });
+      return b;
+    }
+    remove.addEventListener('click', function () {
+      var next = entries.filter(function (e) {
+        return e !== entry;
+      });
+      insSet(f.id, key, next.length ? next : null);
+      insRedrawRow(key, here + '[data-n="' + Math.min(n, next.length) + '"] .setup-ins-text', here + '.setup-ins-add');
+    });
+    add(line, h('span', 'setup-ins-n', String(n)), area, mover(-1, 'up'), mover(1, 'down'), remove);
+
+    function check(field, text) {
+      var label = h('label', 'setup-ins-check');
+      var input = h('input');
+      input.type = 'checkbox';
+      input.checked = entry[field] === true;
+      input.setAttribute('data-field', field);
+      input.addEventListener('change', function () {
+        entry[field] = input.checked;
+        insEdited(f.id, key);
+      });
+      return add(label, input, h('span', '', text));
+    }
+    var ask = h('div', 'setup-ins-ask');
+    ask.setAttribute('role', 'group');
+    ask.setAttribute('aria-label', 'Questions of ' + name);
+    var seg = h('div', 'setup-seg');
+    seg.setAttribute('role', 'radiogroup');
+    seg.setAttribute('aria-label', 'If ' + name + ' cannot ask');
+    var buttons = ['skip', 'decide'].map(function (value) {
+      var b = button('', value);
+      b.setAttribute('role', 'radio');
+      b.setAttribute('data-value', value);
+      b.setAttribute('aria-checked', String(entry.onQuestionNotAllowed === value));
+      b.title = INS_NOT_ALLOWED[value];
+      b.addEventListener('click', function () {
+        entry.onQuestionNotAllowed = value;
+        buttons.forEach(function (o) {
+          o.setAttribute('aria-checked', String(o === b));
+        });
+        rove(buttons);
+        insEdited(f.id, key);
+      });
+      seg.appendChild(b);
+      return b;
+    });
+    radioKeys(seg, buttons, function (b) { b.click(); });
+    rove(buttons);
+    add(
+      ask,
+      h('span', 'setup-ins-ask-label', 'Can ask:'),
+      check('normalQuestions', 'normal questions'),
+      check('criticalQuestions', 'critical questions'),
+      h('span', 'setup-ins-ask-label', 'If it cannot ask:'),
+      seg
+    );
+    lref.entries.push({ entry: entry, area: area, error: error });
+    return add(item, line, ask, error);
+  }
+
+  // An edit that keeps the rows of the list: no rebuild, so the control keeps the focus.
+  function insEdited(file, key) {
+    insTouch(file, key);
+    insRefreshRow(key);
+    refreshChrome();
+  }
+
+  // Updates the change marks and the errors of a row in place.
+  function insRefreshRow(key) {
+    var ref = ui.refs.ins[key];
+    if (!ref) return;
+    var changed = insChanges().filter(function (c) {
+      return c.key === key;
+    }).map(function (c) {
+      return c.file;
+    });
+    function showError(node, text) {
+      node.textContent = text;
+      node.hidden = !text;
+    }
+    ref.tag.hidden = !changed.length;
+    ref.row.setAttribute('data-state', changed.length ? 'changed' : 'set');
+    Object.keys(ref.lists).forEach(function (file) {
+      var lref = ref.lists[file];
+      lref.undo.hidden = changed.indexOf(file) === -1;
+      showError(lref.error, insError(file, key));
+      lref.entries.forEach(function (e) {
+        var text = insEntryError(e.entry);
+        showError(e.error, text);
+        e.area.setAttribute('aria-invalid', String(!!text));
+      });
+    });
+    // A closed row has the mark too, so the user finds the list that blocks the save.
+    ref.row.classList.toggle('has-error', INS_FILES.some(function (f) {
+      return !insFileError(f.id) && (!!insError(f.id, key) || (insEntries(f.id, key) || []).some(insEntryError));
+    }));
+  }
+
+  // Draws one row again after a change of its lists. The focus goes to the first
+  // selector that matches. A row in view stays in view, whatever the filter says,
+  // so an edit never hides its own editor.
+  function insRedrawRow(key) {
+    var old = ui.refs.ins[key];
+    var next = insRow(old.k);
+    next.hidden = old.row.hidden;
+    old.row.replaceWith(next);
+    for (var i = 1; i < arguments.length; i++) {
+      var node = next.querySelector(arguments[i]);
+      if (node) {
+        node.focus();
+        break;
+      }
+    }
+    refreshChrome();
+  }
+
+  function insRedrawAll() {
+    Object.keys(ui.refs.ins).forEach(function (key) {
+      var old = ui.refs.ins[key];
+      old.row.replaceWith(insRow(old.k));
+    });
+  }
+
+  // The row of the plan instructions, which are a field of the plan-style card.
+  function insPlanRow() {
+    var field = ui.refs.fields[INS_PLAN_FIELD];
+    if (!field) return null;
+    var row = h('li', 'setup-ins-row setup-ins-link');
+    var line = h('div', 'setup-ins-head');
+    var go = button('setup-link', 'Open the field');
+    go.addEventListener('click', function () {
+      field.row.scrollIntoView({ block: 'center', behavior: 'auto' });
+      field.control.focus();
+    });
+    add(line, h('code', 'setup-ins-name', '/plan'), h('span', 'setup-ins-when', 'The plan instructions are a field of the ' + field.sec.label + ' card.'), go);
+    ui.refs.insPlan = { row: row, field: field };
+    return add(row, line);
+  }
+
+  function buildIns(card) {
+    var node = h('section', 'setup-sec setup-ins list-panel');
+    var head = h('header', 'setup-sec-head');
+    var list = h('ul', 'setup-ins-rows');
+    node.id = 'setup-sec-' + card.id;
+    add(head, h('h3', 'setup-sec-name', 'Custom instructions · ' + card.label), h('span', 'setup-file', 'team, project and user file'));
+    insKeys(card).forEach(function (k) {
+      list.appendChild(insRow(k));
+    });
+    if (card.group === 'skill') add(list, insPlanRow());
+    ui.refs.insSec[card.id] = node;
+    return add(node, head, h('p', 'setup-purpose', card.purpose), list);
   }
 
   // Arrow keys, Home, and End move the choice of a group with one choice.
@@ -1203,11 +1676,129 @@
     return { node: box, buttons: buttons, note: note };
   }
 
+  // --- Release guidance -----------------------------------------------------------
+  // The version card shows what its switches mean for releases. The state comes
+  // from the form values, so the user sees the result before the save.
+
+  var RELEASE_TEXT = {
+    off: 'The repo makes no releases. /pr and /ship ask no release question, and PRs get no release label.',
+    notset: 'No release setting is saved. /pr asks for a release level on each PR.',
+    invalid: 'This combination is not valid. Turn on the git tag or the version file, or turn releases off.',
+  };
+  var RELEASE_BUTTON = { on: 'Turn releases off', off: 'Turn releases on', notset: 'Turn releases off', invalid: 'Turn releases off' };
+  var RELEASE_NOTE = {
+    notset: 'Releases are off in the version card, so this counts as "off".',
+    ask: 'Releases are off in the version card. /pr still asks for a release level, but CI makes no release.',
+  };
+  var RELEASE_OFF_LINE = 'After this save, the repo makes no releases.';
+
+  function releaseSection() {
+    return formSections.filter(function (sec) {
+      return sec.id === 'version';
+    })[0];
+  }
+
+  // The release state of the draft values of the version card.
+  function releaseStateOfForm() {
+    var st = cur();
+    return sv.releaseState(st && st.draft ? st.draft.version : {});
+  }
+
+  function releaseStatusText(state) {
+    if (state !== 'on') return RELEASE_TEXT[state];
+    var draft = cur().draft.version || {};
+    var on = [];
+    if (draft['tag.enabled'] === true) on.push('git tag');
+    if (draft['versionFile.enabled'] === true) on.push('version file');
+    return 'Releases are on: ' + on.join(', ') + '.';
+  }
+
+  // The button writes the form values of its table. Each field keeps its Undo link.
+  function releaseSwitch(state) {
+    var sec = releaseSection();
+    if (!sec) return;
+    var names = state === 'off' ? ['tag.enabled'] : ['tag.enabled', 'versionFile.enabled', 'changelog.enabled'];
+    names.forEach(function (name) {
+      var field = sec.fields.filter(function (f) {
+        return f.name === name;
+      })[0];
+      if (field) setValue(sec, field, state === 'off');
+    });
+  }
+
+  function releaseStatusRow() {
+    var row = h('div', 'setup-release-status');
+    var text = h('span', 'setup-release-text');
+    var btn = button('setup-btn setup-release-btn');
+    row.setAttribute('role', 'status');
+    btn.addEventListener('click', function () {
+      releaseSwitch(releaseStateOfForm());
+    });
+    add(row, text, btn);
+    ui.refs.release = ui.refs.release || {};
+    ui.refs.release.row = row;
+    ui.refs.release.text = text;
+    ui.refs.release.button = btn;
+    return row;
+  }
+
+  // The note of the pr-release card. It shows while releases are off in the form.
+  function releaseNote() {
+    var note = h('p', 'setup-release-note');
+    var text = h('span', 'setup-release-note-text');
+    var link = button('setup-link', 'Go to the version card');
+    link.addEventListener('click', function () {
+      var node = doc.getElementById('setup-sec-version');
+      if (node) node.scrollIntoView({ block: 'start', behavior: 'auto' });
+      if (ui.refs.release && ui.refs.release.button) ui.refs.release.button.focus();
+    });
+    note.hidden = true;
+    add(note, text, doc.createTextNode(' '), link);
+    ui.refs.release = ui.refs.release || {};
+    ui.refs.release.note = note;
+    ui.refs.release.noteText = text;
+    return note;
+  }
+
+  // The note text for the intent card, or '' for no note.
+  function releaseNoteText(state) {
+    if (state !== 'off') return '';
+    var intent = cur().draft['pr-release'] ? cur().draft['pr-release'].releaseIntent : undefined;
+    if (intent === undefined) return RELEASE_NOTE.notset;
+    return intent === 'ask' ? RELEASE_NOTE.ask : '';
+  }
+
+  // The line above the rows of the review dialog, or '' for no line.
+  function releaseReviewLine() {
+    var state = releaseStateOfForm();
+    if (state === 'off') return RELEASE_OFF_LINE;
+    return state === 'invalid' ? RELEASE_TEXT.invalid : '';
+  }
+
+  // Draws the status row of the version card and the note of the intent card.
+  function refreshReleaseStatus() {
+    var r = ui.refs && ui.refs.release;
+    if (!r || !cur()) return;
+    var state = releaseStateOfForm();
+    if (r.row) {
+      r.row.setAttribute('data-state', state);
+      r.text.textContent = releaseStatusText(state);
+      r.button.textContent = RELEASE_BUTTON[state];
+    }
+    if (r.note) {
+      var note = releaseNoteText(state);
+      r.noteText.textContent = note;
+      r.note.hidden = !note;
+    }
+  }
+
   function buildSection(sec) {
     var card = h('section', 'setup-sec list-panel');
     var ref = { node: card, groups: [], target: null, note: h('p', 'setup-hidden-note') };
     card.id = 'setup-sec-' + sec.id;
     add(card, buildHead(sec, sec.configFile), h('p', 'setup-purpose', sec.purpose));
+    if (sec.id === 'version') card.appendChild(releaseStatusRow());
+    if (sec.id === 'pr-release') card.appendChild(releaseNote());
     if (isLocal(sec)) {
       ref.target = buildTarget(sec);
       card.appendChild(ref.target.node);
@@ -1469,6 +2060,7 @@
     var formList = h('div', 'setup-rail-list');
     var delegList = h('div', 'setup-rail-list');
     var grList = h('div', 'setup-rail-list');
+    var insRail = h('div', 'setup-rail-list');
     var grid = h('div', 'setup-deleg-grid');
     var delegHead = h('div', 'setup-deleg-head');
     var none = h('p', 'setup-none', 'No field matches the filter.');
@@ -1488,6 +2080,10 @@
       // A click in the index only scrolls. The list stays closed.
       grList.appendChild(railItem(sec, jump(sec)));
       main.appendChild(buildGr(sec));
+    });
+    INS_CARDS.forEach(function (card) {
+      insRail.appendChild(railItem(card, jump(card)));
+      main.appendChild(buildIns(card));
     });
     add(
       delegHead,
@@ -1510,7 +2106,8 @@
     ui.refs.delegTitle = h('p', 'setup-rail-title', 'NEED THE ASSISTANT');
     ui.refs.none = none;
     ui.refs.grTitle = h('p', 'setup-rail-title', 'GUARDRAILS');
-    add(rail, h('p', 'setup-rail-title', 'FORM SECTIONS'), formList, ui.refs.grTitle, grList, ui.refs.delegTitle, delegList);
+    ui.refs.insTitle = h('p', 'setup-rail-title', 'CUSTOM INSTRUCTIONS');
+    add(rail, h('p', 'setup-rail-title', 'FORM SECTIONS'), formList, ui.refs.grTitle, grList, ui.refs.insTitle, insRail, ui.refs.delegTitle, delegList);
     add(main, delegHead, grid, none);
     return add(body, rail, main);
   }
@@ -1533,6 +2130,8 @@
         st.gr[sec.id] = grFresh(st.grBase[sec.id]);
       });
       ui.grOpen = {};
+      st.ins = clone(st.insBase);
+      ui.insOpen = {};
       st.errors = {};
       ui.note = '';
       refreshAll();
@@ -1678,6 +2277,38 @@
     });
     ui.refs.grTitle.hidden = grShownSecs === 0;
 
+    var insShownCards = 0;
+    INS_CARDS.forEach(function (card) {
+      var node = ui.refs.insSec[card.id];
+      var shown = 0;
+      insKeys(card).forEach(function (k) {
+        var row = ui.refs.ins[k.key].row;
+        var texts = INS_FILES.map(function (f) {
+          return (insEntries(f.id, k.key) || []).map(function (entry) { return entry.text; }).join(' ');
+        });
+        var hay = [INS_SECTION + '.' + k.key, k.label, k.when].concat(texts).join(' ').toLowerCase();
+        var match =
+          (ui.file === 'any' || insChips(k.key).indexOf(ui.file) !== -1) &&
+          (ui.show === 'all' || (ui.show === 'changed' && row.getAttribute('data-state') === 'changed')) &&
+          (!query || hay.indexOf(query) !== -1);
+        row.hidden = !match;
+        if (match) shown++;
+      });
+      var plan = card.group === 'skill' && ui.refs.insPlan;
+      if (plan) {
+        // The link row shows only while its field shows, so the link always works.
+        plan.row.hidden =
+          ui.show !== 'all' || ui.file !== 'any' || plan.field.row.hidden ||
+          (!!query && plan.row.textContent.toLowerCase().indexOf(query) === -1);
+        if (!plan.row.hidden) shown++;
+      }
+      node.hidden = narrowed && shown === 0;
+      ui.refs.rail[card.id].node.hidden = node.hidden;
+      if (!node.hidden) insShownCards++;
+      total += shown;
+    });
+    ui.refs.insTitle.hidden = insShownCards === 0;
+
     var delegShown = 0;
     delegSections.forEach(function (sec) {
       var ref = ui.refs.deleg[sec.id];
@@ -1762,6 +2393,28 @@
     });
     errors += grErrorCount();
 
+    INS_CARDS.forEach(function (card) {
+      var keys = insKeys(card);
+      var live = 0;
+      keys.forEach(function (k) {
+        var chips = insChips(k.key);
+        if (chips[0] !== 'default') live++;
+        // Each list counts as one item of its file.
+        chips.forEach(function (chip) {
+          perSource.any++;
+          perSource[chip]++;
+        });
+      });
+      var changed = changes.filter(function (c) {
+        return c.instruction && keys.some(function (k) { return k.key === c.instruction.key; });
+      }).length;
+      var rail = ui.refs.rail[card.id];
+      rail.node.setAttribute('data-state', changed ? 'changed' : live ? 'set' : 'unset');
+      rail.meta.textContent = changed ? changed + ' changed' : live + '/' + keys.length;
+    });
+    errors += insErrorCount();
+    refreshReleaseStatus();
+
     ui.refs.views.all.count.textContent = String(total);
     ui.refs.views.changed.count.textContent = String(changes.length);
     ui.refs.views.unset.count.textContent = String(unset);
@@ -1809,6 +2462,7 @@
     grSections.forEach(function (sec) {
       if (ui.refs.grSec[sec.id]) grRedraw(sec);
     });
+    insRedrawAll();
     applyVisibility();
     refreshChrome();
   }
@@ -1835,6 +2489,8 @@
       add(stall, h('b', '', 'PIPELINE STALLED'), h('span', '', 'A pipeline is stalled in this repo. A save can change how its next steps run.'));
       nodes.push(stall);
     }
+    var releaseLine = releaseReviewLine();
+    if (releaseLine) nodes.push(h('p', 'setup-release-line', releaseLine));
     changes.forEach(function (c) {
       if (files.indexOf(c.file) === -1) files.push(c.file);
     });
@@ -1881,6 +2537,8 @@
       }
       out.errors.forEach(function (e) {
         st.errors[e.section + '/' + e.field] = e.message;
+        // The field of an instruction list is '<file>/<key>'. Its row opens, so the message shows.
+        if (e.section === INS_SECTION) ui.insOpen[e.field.split('/')[1]] = true;
       });
       refreshAll();
       var first = out.errors[0] && ui.refs.fields[out.errors[0].section + '/' + out.errors[0].field];
@@ -1894,7 +2552,7 @@
   function build() {
     var panel = ui.panel;
     if (!panel) return;
-    ui.refs = { fields: {}, sections: {}, deleg: {}, rail: {}, gr: {}, grSec: {} };
+    ui.refs = { fields: {}, sections: {}, deleg: {}, rail: {}, gr: {}, grSec: {}, ins: {}, insSec: {} };
     var kids = [];
     if (!ui.repos.length) {
       kids.push(h('p', 'setup-none', 'No repo is registered. Run an sdlc skill in a repo. Then the repo shows here.'));
@@ -1984,6 +2642,7 @@
           data.delegated = state.delegated;
           data.layers = state.layers;
           data.guardrails = state.guardrails;
+          data.instructions = res.body.instructions;
           ui.configError = res.body.configError || '';
           ui.load = res.body.state;
           if (fresh) delete byRoot[root];
@@ -2049,7 +2708,7 @@
     var line = stage.getBoundingClientRect().top + 110;
     var current = null;
     // Page order, not field-list order: the last section above the line wins.
-    formSections.concat(grSections, delegSections).forEach(function (sec) {
+    formSections.concat(grSections, INS_CARDS, delegSections).forEach(function (sec) {
       var node = doc.getElementById('setup-sec-' + sec.id);
       if (node && !node.hidden && node.getBoundingClientRect().top <= line) current = sec.id;
     });

@@ -289,6 +289,10 @@ type VersionSection struct {
 	VersionFile      VersionFileConfig      `json:"versionFile" toml:"versionFile"`
 	Changelog        VersionChangelogConfig `json:"changelog" toml:"changelog"`
 	PushAuth         PushAuth               `json:"pushAuth" toml:"pushAuth"`
+
+	// ReleasesOff is derived by parseVersionSection through VersionReleasesOff.
+	// It is never read from the file, so it has no TOML key.
+	ReleasesOff bool `json:"-" toml:"-"`
 }
 
 // VersionTagConfig is the tag release path: creating a git tag (and GitHub
@@ -365,13 +369,47 @@ func detectOldVersionShape(raw map[string]any) bool {
 	return false
 }
 
+// VersionReleasesOff reports whether the raw [version] section turns releases
+// off: tag.enabled and versionFile.enabled are both written as the boolean
+// false, and changelog.enabled is not the boolean true. An absent key, a text
+// value or a non-table sub-object never counts as false. A nil raw gives false.
+//
+// Copies of this rule live in release-on-main.cjs, promote-release.cjs and
+// the Setup page. All copies read internal/config/testdata/releases-off-cases.json.
+func VersionReleasesOff(raw map[string]any) bool {
+	if raw == nil {
+		return false
+	}
+	if !explicitFalse(raw, "tag") || !explicitFalse(raw, "versionFile") {
+		return false
+	}
+	if cl, ok := raw["changelog"].(map[string]any); ok {
+		if b, ok := cl["enabled"].(bool); ok && b {
+			return false
+		}
+	}
+	return true
+}
+
+// explicitFalse reports whether raw[table] is a table whose "enabled" key is
+// the boolean false.
+func explicitFalse(raw map[string]any, table string) bool {
+	sub, ok := raw[table].(map[string]any)
+	if !ok {
+		return false
+	}
+	b, ok := sub["enabled"].(bool)
+	return ok && !b
+}
+
 // parseVersionSection converts a raw JSON map into a VersionSection,
 // applying documented defaults. Returns (nil, nil) when raw is nil
 // (section absent from config.json), mirroring extractSection's
 // absent-section semantics so callers can distinguish "no version section
 // configured" from "version section configured with defaults". Returns an
 // error when raw still uses the old flat shape, or when neither the tag
-// nor versionFile path is enabled.
+// nor versionFile path is enabled and releases are not explicitly off (see
+// VersionReleasesOff).
 func parseVersionSection(raw map[string]any) (*VersionSection, error) {
 	if raw == nil {
 		return nil, nil
@@ -424,10 +462,12 @@ func parseVersionSection(raw map[string]any) (*VersionSection, error) {
 	}
 
 	applyVersionDefaults(v)
+	v.ReleasesOff = VersionReleasesOff(raw)
 
-	if !v.Tag.Enabled && !v.VersionFile.Enabled {
+	if !v.Tag.Enabled && !v.VersionFile.Enabled && !v.ReleasesOff {
 		return nil, fmt.Errorf(
-			"config: version section requires at least one of tag.enabled or versionFile.enabled to be true",
+			"config: version section requires at least one of tag.enabled or versionFile.enabled to be true. " +
+				"To make no releases, write both as false and do not set changelog.enabled to true",
 		)
 	}
 

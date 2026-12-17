@@ -31,9 +31,9 @@ this port's tool surface (`pr_prepare`, `pr_apply`) actually supports:
   the body and auto-applies a `release:<level>[-rc]` label via `gh pr edit --add-label`, removing
   any other `release:*` label on the PR in the same call. The PR records intent only: notes sit
   under a `## [Unreleased]` heading and no version number is written to the PR or returned; CI
-  computes the version at merge time from the tags present then. With `[pr] releaseIntent` =
-  `"off"`, `pr_apply` ignores the release fields: it adds no markers and no label, and it
-  removes no existing `release:*` label. There
+  computes the version at merge time from the tags present then. When the release intent is
+  `"off"`, `pr_apply` ignores the
+  release fields: it adds no markers and no label, and it removes no existing `release:*` label. There
   is no field for an arbitrary label, and no recovery helper runs after a failure.
 - `--draft` and `--base <branch>` act only when `pr_apply` creates a new PR (`gh pr create
   --draft` / `--base`). When the branch already has an open PR, `pr_apply` updates it and
@@ -227,7 +227,7 @@ in Step 1b"):
 | `existingRCs` | Map of level → existing RC tag list |
 | `versionConfig` | `{ preRelease?, preReleasePolicy, method, tag, versionFile, changelog }` — resolved version config section |
 | `defaultBranch` / `onDefaultBranch` | Branch info used to decide whether a release is even eligible |
-| `releaseIntentMode` | `"ask"` or `"off"`, from `[pr] releaseIntent` in `.sdlc-v2/config.toml`. `"off"` skips Step 1b and removes every release field in Step 6. |
+| `releaseIntentMode` | `"ask"` or `"off"`, from `.sdlc-v2/config.toml`. `"off"` is set in `[pr] releaseIntent`, or applies when `[pr]` has no `releaseIntent` and `[version]` turns releases off (`tag.enabled` and `versionFile.enabled` both `false`, and `changelog.enabled` not `true`). `"off"` skips Step 1b and removes every release field in Step 6. |
 
 **Release intent (invocation input, not part of `PR_CONTEXT`):** when this skill is dispatched
 with `releaseLevel` / `releaseNotes` / `releasePreRelease` / `releaseSource` (e.g. by `/ship`

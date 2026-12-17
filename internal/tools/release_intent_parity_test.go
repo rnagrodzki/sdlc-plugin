@@ -2,6 +2,7 @@ package tools
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/rnagrodzki/sdlc-plugin/internal/config"
+	"github.com/rnagrodzki/sdlc-plugin/internal/fsx"
 	"github.com/rnagrodzki/sdlc-plugin/internal/ghx"
 	"github.com/rnagrodzki/sdlc-plugin/internal/mcpserver"
 )
@@ -24,9 +26,13 @@ const (
 	riInfra     releaseIntentClass = "InfraError"   // pr_apply
 )
 
+// releaseIntentVersionOff is the [version] section that turns releases off.
+const releaseIntentVersionOff = "[version.tag]\nenabled = false\n[version.versionFile]\nenabled = false\n"
+
 // TestReleaseIntentReaders_Parity runs one set of .sdlc-v2/config.toml states
-// through the three readers of [pr] releaseIntent: pr_prepare, pr_apply and
-// ship_prepare. Each state must give the same class in all three tools.
+// through the three readers of the release intent: pr_prepare, pr_apply and
+// ship_prepare. Each reads [pr] releaseIntent, and [version] when that key is
+// absent. Each state must give the same class in all three tools.
 // pr_prepare and ship_prepare report a failure in their errors list. pr_apply
 // has no errors list, so it returns the error instead.
 func TestReleaseIntentReaders_Parity(t *testing.T) {
@@ -59,6 +65,47 @@ func TestReleaseIntentReaders_Parity(t *testing.T) {
 			state:   `releaseIntent = "off"`,
 			setup:   writeReleaseIntentConfig("[pr]\nreleaseIntent = \"off\"\n"),
 			prepare: riOff, apply: riOff, ship: riOff,
+		},
+		{
+			state:   "[version] both switches off, no releaseIntent",
+			setup:   writeReleaseIntentConfig(releaseIntentVersionOff),
+			prepare: riOff, apply: riOff, ship: riOff,
+		},
+		{
+			state:   `[version] both switches off, releaseIntent = "off"`,
+			setup:   writeReleaseIntentConfig("[pr]\nreleaseIntent = \"off\"\n" + releaseIntentVersionOff),
+			prepare: riOff, apply: riOff, ship: riOff,
+		},
+		{
+			state:   `[version] both switches off, releaseIntent = "ask"`,
+			setup:   writeReleaseIntentConfig("[pr]\nreleaseIntent = \"ask\"\n" + releaseIntentVersionOff),
+			prepare: riAsk, apply: riAsk, ship: riAsk,
+		},
+		{
+			state:   "[version] tag on, versionFile off, no releaseIntent",
+			setup:   writeReleaseIntentConfig("[version.tag]\nenabled = true\n[version.versionFile]\nenabled = false\n"),
+			prepare: riAsk, apply: riAsk, ship: riAsk,
+		},
+		{
+			state:   "[version] only tag set off, no releaseIntent",
+			setup:   writeReleaseIntentConfig("[version.tag]\nenabled = false\n"),
+			prepare: riAsk, apply: riAsk, ship: riAsk,
+		},
+		{
+			state:   "[version] empty table, no releaseIntent",
+			setup:   writeReleaseIntentConfig("[version]\n"),
+			prepare: riAsk, apply: riAsk, ship: riAsk,
+		},
+		{
+			state:   "[version] both switches off, changelog on, no releaseIntent",
+			setup:   writeReleaseIntentConfig(releaseIntentVersionOff + "[version.changelog]\nenabled = true\n"),
+			prepare: riAsk, apply: riAsk, ship: riAsk,
+		},
+		{
+			state:   "[version] both switches off, releaseIntent = 1",
+			setup:   writeReleaseIntentConfig("[pr]\nreleaseIntent = 1\n" + releaseIntentVersionOff),
+			prepare: riListError, apply: riDataError, ship: riListError,
+			errText: "releaseIntent in .sdlc-v2/config.toml is 1;",
 		},
 		{
 			state:   `releaseIntent = "OFF"`,
@@ -246,9 +293,9 @@ func releaseIntentModeClass(t *testing.T, tool, mode string) releaseIntentClass 
 }
 
 // TestRegisteredPRTools_ReleaseIntentOff calls the registered pr_prepare and
-// pr_apply tools with releaseIntent = "off" and asserts the rendered text:
-// the releaseIntentMode line of pr_prepare and the ignored-fields warning of
-// pr_apply. defaultPRRuntime is swapped for the stubbed runtime of the
+// pr_apply tools with the release intent "off", from each of its two causes,
+// and asserts the rendered text: the releaseIntentMode line of pr_prepare and
+// the ignored-fields warning of pr_apply. defaultPRRuntime is swapped for the stubbed runtime of the
 // parity test, so no gh or git push runs.
 func TestRegisteredPRTools_ReleaseIntentOff(t *testing.T) {
 	rt := releaseIntentPRRuntime()
@@ -264,11 +311,23 @@ func TestRegisteredPRTools_ReleaseIntentOff(t *testing.T) {
 	defaultPRRuntime = rt
 	t.Cleanup(func() { defaultPRRuntime = orig })
 
+	for name, cfg := range map[string]string{
+		"releaseIntent off":  "[pr]\nreleaseIntent = \"off\"\n",
+		"only [version] off": releaseIntentVersionOff,
+	} {
+		t.Run(name, func(t *testing.T) { checkRegisteredPRToolsOff(t, cfg) })
+	}
+}
+
+// checkRegisteredPRToolsOff runs both registered PR tools in a repo with the
+// config cfg.
+func checkRegisteredPRToolsOff(t *testing.T, cfg string) {
+	t.Helper()
 	dir := t.TempDir()
 	initGitFixture(t, dir)
 	gitCommit(t, dir, "initial")
 	checkoutBranch(t, dir, "feat/reg-release-intent-off")
-	writeReleaseIntentConfig("[pr]\nreleaseIntent = \"off\"\n")(t, dir)
+	writeReleaseIntentConfig(cfg)(t, dir)
 	t.Chdir(dir)
 
 	res, text := callRegisteredTool(t, RegisterPRTools, "pr_prepare", map[string]any{"skipConfigCheck": true})
@@ -284,8 +343,92 @@ func TestRegisteredPRTools_ReleaseIntentOff(t *testing.T) {
 	if res.IsError {
 		t.Fatalf("pr_apply returned a tool error:\n%s", text)
 	}
-	want := `[pr] releaseIntent is "off": ignored releaseLevel, releaseSource. Send no release fields while it is "off", or set [pr] releaseIntent to "ask" in .sdlc-v2/config.toml to use them.`
+	want := `The release intent is "off" (set in [pr] releaseIntent, or because [version] turns releases off): ignored releaseLevel, releaseSource. Send no release fields while it is "off", or set [pr] releaseIntent to "ask" in .sdlc-v2/config.toml to use them. If [version] turns releases off, also set version.tag.enabled or version.versionFile.enabled to true. Without it CI makes no release.`
 	if !strings.Contains(text, want) {
 		t.Errorf("pr_apply: no warning %q in:\n%s", want, text)
+	}
+}
+
+// TestReleaseIntent_VersionReadErrors replaces the section reader: a failed
+// read of [version] gives the class and the text of the table of the plan. The
+// [pr] read works, so the failure must come from the second read. A real
+// file that fails to read fails at [pr] first.
+func TestReleaseIntent_VersionReadErrors(t *testing.T) {
+	const again = ", then call pr_apply again."
+	cases := []struct {
+		name      string
+		err       error
+		wantData  bool
+		wantInfra bool
+		msgPrefix string
+		suggest   string
+	}{
+		{
+			name: "TOML that does not parse", err: fmt.Errorf("line 3: %w", fsx.ErrParse),
+			wantData: true, msgPrefix: "[version] of ",
+			suggest: "Fix " + config.ConfigFileLabel + " so that it parses" + again,
+		},
+		{
+			name: "legacy layout", err: fmt.Errorf("x: %w", config.ErrLegacyLayout),
+			wantData: true, msgPrefix: "read [version] of ",
+			suggest: "Run the sdlc migrate tool to bring the project config up to date, or /setup if no config exists yet" + again,
+		},
+		{
+			name: "other read error", err: errors.New("permission denied"),
+			wantInfra: true, msgPrefix: "read [version] of ",
+			suggest: "Check that " + config.ConfigFileLabel + " is a readable file" + again,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			read := func(root, section string) (map[string]any, error) {
+				if section == "version" {
+					return nil, tc.err
+				}
+				return nil, config.ErrNotFound
+			}
+			mode, err := readReleaseIntent(read, t.TempDir(), "pr_apply")
+			if mode != "" {
+				t.Errorf("mode = %q, want empty", mode)
+			}
+			var dataErr *mcpserver.DataError
+			var infraErr *mcpserver.InfraError
+			var msg, suggestion string
+			switch {
+			case errors.As(err, &dataErr):
+				if !tc.wantData {
+					t.Fatalf("got DataError, want InfraError: %v", err)
+				}
+				msg, suggestion = dataErr.Msg, dataErr.Suggestion
+			case errors.As(err, &infraErr):
+				if !tc.wantInfra {
+					t.Fatalf("got InfraError, want DataError: %v", err)
+				}
+				msg, suggestion = infraErr.Msg, infraErr.Suggestion
+			default:
+				t.Fatalf("err = %v, want a DataError or an InfraError", err)
+			}
+			if !strings.HasPrefix(msg, tc.msgPrefix) {
+				t.Errorf("Msg = %q, want prefix %q", msg, tc.msgPrefix)
+			}
+			if suggestion != tc.suggest {
+				t.Errorf("Suggestion = %q, want %q", suggestion, tc.suggest)
+			}
+		})
+	}
+}
+
+// TestReleaseIntent_VersionNotReadWhenKeySet: an explicit releaseIntent wins,
+// so the reader never reads [version].
+func TestReleaseIntent_VersionNotReadWhenKeySet(t *testing.T) {
+	read := func(root, section string) (map[string]any, error) {
+		if section == "version" {
+			t.Errorf("[version] was read although releaseIntent is set")
+		}
+		return map[string]any{"releaseIntent": "ask"}, nil
+	}
+	mode, err := readReleaseIntent(read, t.TempDir(), "pr_prepare")
+	if err != nil || mode != config.ReleaseIntentAsk {
+		t.Errorf("mode, err = %q, %v; want %q, nil", mode, err, config.ReleaseIntentAsk)
 	}
 }

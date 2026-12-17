@@ -30,11 +30,11 @@ var stepEffects = map[string]string{
 var fieldEffects = map[string]map[string]string{
 	"version/tag.enabled": {
 		"yes": "Each release creates a git tag. A final release also creates a GitHub Release. An RC release gets only the tag.",
-		"no":  "No tag and no GitHub Release. The version file and the changelog can still run.",
+		"no":  "No tag and no GitHub Release. If the version file is also off, the repo makes no releases.",
 	},
 	"version/versionFile.enabled": {
 		"yes": "Each final release writes the new version into the version file. An RC release does not write it.",
-		"no":  "The release writes no version file. The version is only in the git tags. The tag must be on.",
+		"no":  "The release writes no version file. If the tag is also off, the repo makes no releases.",
 	},
 	"version/versionFile.fileType": {
 		"package.json":   "A JSON file. The release reads and writes its top-level version key.",
@@ -129,7 +129,7 @@ var fieldEffects = map[string]map[string]string{
 	},
 	"pr-release/releaseIntent": {
 		"ask": "Before a PR opens, /pr asks for a release level, and adds release:<level> when you choose one. /ship confirms its bump.",
-		"off": "Before: /pr asks for a release level on every PR. After: no question, no release label, and /pr --auto does not stop. /ship skips its release question.",
+		"off": "Before: /pr asks for a release level on every PR. After: no question, no release label, and /pr --auto does not stop. /ship skips its release question. When the version section turns releases off, \"off\" is the default.",
 	},
 	"automation/mode": {
 		"supervised": "/ship reports confirm as the mode of the next step. No step acts on this value now.",
