@@ -238,7 +238,7 @@ nothing is pending writes no file at all.
 
 | Aspect | Detail |
 |--------|--------|
-| **Tools called** | `plan_explore_prepare` (or inline `explorePack` from `plan_prepare`), `plan_support({action: "evidence_record"})` per dimension writer (running, then done), `plan_support({action: "evidence_digest"})` (poll) |
+| **Tools called** | `plan_explore_prepare` (or inline `explorePack` from `plan_prepare`), `plan_support({action: "evidence_record"})` per dimension writer (running, then done), `plan_support({action: "evidence_record"})` once with the `topic-files` item when the requirements are preplan topic files (summary holds the count, body holds one `<path>\t<topic name>` line per file), `plan_support({action: "evidence_digest"})` (poll) |
 | **Subagents** | 3-7 dimension exploration subagents (parallel fan-out, one per dimension), then 1 intake-audit subagent (prompt: `intake-verify-prompt.md`, model from `intakeAuditDispatch`) |
 | **Plan sections written** | None (discovery data feeds Step 2) |
 | **Failure modes** | Intake audit returns CRITICAL findings: pipeline blocks, surfaces to user. Explore pack errors: degraded mode with partial context. Brief has zero `F-DIM-N` findings: falls back to inline exploration. Dimension writer stalled twice, or missing (dispatched but never recorded) twice, in `plan_support({action: "evidence_digest", expectedWriters: [...]})`'s `stalledWriters`/`missingWriters`: skipped with disclosure ("skipped — writer stalled twice" / "skipped — writer never recorded") in the brief's `## Zero-Finding Dimensions` section, and the pipeline force-progresses to CRITIQUE. |
@@ -380,10 +380,10 @@ The `final: true` flag enables PF9 (Verification Scorecard) and PF10
 
 | Aspect | Detail |
 |--------|--------|
-| **Tools called** | `plan_mark({marker: "done", runId})`, which returns the `timing` report that Step 7 prints (see [Step 7 timing report](#step-7-timing-report)); `learnings_log({action: "append"})` (writes one item file) |
+| **Tools called** | `plan_mark({marker: "done", runId})`, which returns the `timing` report that Step 7 prints (see [Step 7 timing report](#step-7-timing-report)); `learnings_log({action: "append"})` (writes one item file); `plan_support({action: "evidence_get", ids: ["topic-files"]})` and then `plan_support({action: "preplan_write", topicStatus: "planned", planFile})` once for each topic file, before `plan_mark` |
 | **Subagents** | None |
 | **Plan sections written** | None (Scorecard already written in Step 5) |
-| **Failure modes** | None |
+| **Failure modes** | A failed `preplan_write` mark prints `Warning: topic <topic> not marked planned — <error text>.` and the recovery text of the error, and the run continues. A missing `topic-files` record prints `Topic files not marked planned: no topic-files record.`. A failed `evidence_get` prints `Topic files not marked planned: the topic-files record was not read — <error text>.`. Both skip the marks and continue to `done`. Each value from a file or a tool result is printed as data: in a code span, at most 200 characters, with secrets replaced by `***`. |
 
 The orchestrator writes one failure log entry and hands off the finalized plan to the user
 or to the `/execute` skill. The next commit in the worktree includes the entry. The Verification Scorecard was already written
@@ -734,7 +734,7 @@ path.
 
 | `writerId` pattern | Writer | Recorded at |
 |---|---|---|
-| `main` | The orchestrator session itself | Brief (Step 1 CONSOLIDATE), R-items, `F-main-<n>` inline findings, `D<n>` decision records, `S3-guardrail-findings` (Step 3), `dispatch-status` (the writers that did not run as planned, read by Step 7), `<writerId>-inline-fallback` (the inline review of a lens, reviewer, or Gate A writer that was not returned) |
+| `main` | The orchestrator session itself | Brief (Step 1 CONSOLIDATE), R-items, `F-main-<n>` inline findings, `D<n>` decision records, `S3-guardrail-findings` (Step 3), `dispatch-status` (the writers that did not run as planned, read by Step 7), `topic-files` (the paths and topic names of the topic files, written by Step 1, read by Step 7), `<writerId>-inline-fallback` (the inline review of a lens, reviewer, or Gate A writer that was not returned) |
 | `explore-<dim>` | Step 1 dimension-exploration subagent | One dimension's findings; `<dim>` = `slugify(dimension.name)` |
 | `gate-a` | Step 1 intake-audit subagent | Gate A result |
 | `lane-<name>-r<n>` | Step 3 lane subagent | One lane's result; `<n>` = review iteration |
@@ -744,7 +744,7 @@ path.
 Every writer records `status: "running"` before starting and `status: "done"`
 with `items` when finished, via the run-context footer appended to its
 prompt. Every `main` write (brief, R-items, `F-main-<n>`, `D<n>`,
-`S3-guardrail-findings`, `dispatch-status`, `<writerId>-inline-fallback`) runs alone,
+`S3-guardrail-findings`, `dispatch-status`, `topic-files`, `<writerId>-inline-fallback`) runs alone,
 never in parallel with another `main` write, since two parallel upserts of
 `main.json` would lose one.
 

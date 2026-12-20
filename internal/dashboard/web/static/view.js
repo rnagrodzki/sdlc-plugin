@@ -91,7 +91,7 @@
   };
   // The status values of a preplan topic file, in chip order. Must equal
   // tools.PreplanStatuses (TestPreplanStatusParity in server_test.go).
-  var PREPLAN_STATUSES = ['in progress', 'ready for plan', 'paused'];
+  var PREPLAN_STATUSES = ['in progress', 'ready for plan', 'paused', 'planned'];
 
   // When true, a completed pipeline block starts collapsed.
   var COLLAPSE_FINISHED = true;

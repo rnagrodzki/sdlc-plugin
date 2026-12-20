@@ -752,23 +752,6 @@ A failed panel or card call MUST NOT stop the run. The skill SHALL print one war
 - **THEN** the skill prints no warning
 - **AND** the run continues
 
-### Requirement: Wave card after each wave
-In a standalone run on the wave route, the execute skill SHALL call `dashboard_card` with `runId` and `snapshot` true at stage 6 of each wave that another wave follows. After the last wave, the end card follows and no wave card is shown.
-
-#### Scenario: Wave 1 of 3 ends
-- **WHEN** wave 1 of 3 reaches stage 6
-- **THEN** the skill calls `dashboard_card` with `runId` and `snapshot` true
-
-#### Scenario: Last wave ends
-- **WHEN** wave 3 of 3 reaches stage 6
-- **THEN** the skill makes no wave card call
-- **AND** it calls `dashboard_card` with `final` true
-
-#### Scenario: Ensure for the dashboard link
-- **WHEN** a card `next` names `dashboard({action:"ensure"` and no ensure ran in this run
-- **THEN** the skill calls `dashboard` `ensure` with `runId` and no `open`
-- **AND** it prints `Dashboard: <url>#<runId>`
-
 ### Requirement: Plan file check at the start of a run
 When the plan path comes from an argument, the execute skill SHALL call `validate({action: "plan_source", file: "<path>"})` after the plan-argument gate and before it makes a branch or rebases. `--auto` and `--resume` with a plan path SHALL NOT skip the check. A path from the state file gets no check.
 

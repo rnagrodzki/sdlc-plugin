@@ -65,6 +65,7 @@ svg { display: block; flex: none; pointer-events: none; }
 #card.st-completed { --accent: var(--ok); }
 #card.st-failed { --accent: var(--bad); }
 #card.st-stopped { --accent: var(--warn); }
+#card.st-planned { --accent: var(--ok); }
 
 /* Header */
 .head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -100,6 +101,7 @@ svg { display: block; flex: none; pointer-events: none; }
 .status.completed { color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent); }
 .status.failed { color: var(--bad); background: color-mix(in srgb, var(--bad) 12%, transparent); }
 .status.stopped { color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, transparent); }
+.status.planned { color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent); }
 .status.running::before { animation: pulse 1.6s ease-out infinite; }
 @keyframes pulse {
   0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--run) 55%, transparent); }
@@ -171,6 +173,13 @@ h2 {
 .sec.row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .sec.row .sec-h { margin: 0; }
 .sec.row .chips { justify-content: flex-end; }
+
+/* Working notes: one row for each note, with its tag. */
+.notes { list-style: none; margin: 0; padding: 0; }
+.notes li { display: flex; align-items: baseline; gap: 8px; padding: 2px 8px; }
+.notes .tag { flex: 0 0 auto; min-width: 5.5em; color: var(--muted); font-size: 11px; font-weight: 650; text-transform: uppercase; letter-spacing: .05em; }
+.notes .txt { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.notes .more { color: var(--muted); }
 
 /* Progress strip: one segment for each step. */
 .track { display: flex; gap: 3px; height: 6px; margin-bottom: 8px; }
@@ -307,11 +316,12 @@ button:disabled, #card.busy button { cursor: progress; opacity: .6; }
       states: {
         'in progress': ['In progress', 'running'],
         'ready for plan': ['Ready for plan', 'completed'],
+        planned: ['Planned', 'planned'],
         paused: ['Paused', 'stopped'],
         unknown: ['Unknown', 'unknown']
       },
       ended: { 'in progress': ['In progress', 'stopped'] },
-      hints: { paused: 'Run preplan again to continue' }
+      hints: { paused: 'Run preplan again to continue', planned: 'A plan uses this topic' }
     }
   };
   var SECTION_CLASS = { filled: 'completed', next: 'in_progress', empty: 'pending', 'not read': 'pending' };
@@ -557,12 +567,24 @@ button:disabled, #card.busy button { cursor: progress; opacity: .6; }
       chipsHTML('Findings', f ? ['found ' + f.found, 'fixed ' + f.fixed] : null, 'No review round yet.');
   }
 
+  // notesHTML gives one row for each Working note, then a +N more row when
+  // notes are left out of the list.
+  function notesHTML(notes, left) {
+    return '<div class="sec"><div class="sec-h"><h2>Working notes</h2></div><ul class="notes">' + notes.map(function (n) {
+      return '<li><span class="tag">' + esc(n.tag) + '</span><span class="txt">' + esc(n.text) + '</span></li>';
+    }).join('') + (left > 0 ? '<li class="more">+' + esc(left) + ' more</li>' : '') + '</ul></div>';
+  }
+
   function topicBody(out) {
     var p = out.proposals, open = out.openQuestions;
     // 2026-12-12T09:02:00Z shows as 2026-12-12 09:02, with no time zone change.
     var started = out.startedAt ? String(out.startedAt).slice(0, 16).replace('T', ' ') : NOT_READ;
-    return metaHTML([['Started', started], ['File', out.topicFile || NOT_READ]]) +
+    var pairs = [['Started', started], ['File', out.topicFile || NOT_READ]];
+    // The plan path is plain text: this view refuses a link.
+    if (out.planFile) { pairs.push(['Plan', out.planFile]); }
+    return metaHTML(pairs) +
       '<div class="sec">' + sectionsHTML(out.sections) + '</div>' +
+      (out.workingNotes && out.workingNotes.length ? notesHTML(out.workingNotes, out.workingNotesLeft || 0) : '') +
       chipsHTML('Proposals', p ? ['pass ' + p.pass, 'kept with warning ' + p.kept, 'dropped ' + p.dropped] : null, NOT_READ) +
       chipsHTML('Open questions', open != null ? [open ? open + ' open' : 'none'] : null, NOT_READ);
   }

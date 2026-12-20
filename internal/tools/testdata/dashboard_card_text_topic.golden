@@ -2,6 +2,7 @@ PREPLAN  [in progress]
 login code
 Started:   2026-12-12T09:02:00Z
 File:      2026-12-12-login-code.md
+Plan:      /Users/me/.claude/plans/2026-12-20-login.md
 
 SECTIONS                                6 of 8 filled
 [#####>.#]
@@ -16,3 +17,6 @@ SECTIONS                                6 of 8 filled
 
 PROPOSALS        pass 2, kept with warning 1, dropped 0
 OPEN QUESTIONS   1
+WORKING NOTES    2
+  idea              login with a code
+  draft             #1 send the code by mail

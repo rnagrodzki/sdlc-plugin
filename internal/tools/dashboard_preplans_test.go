@@ -562,7 +562,7 @@ func TestDashboardPreplans_StatusParity(t *testing.T) {
 	md := string(b)
 	for name, drifted := range map[string]string{
 		"status renamed": strings.ReplaceAll(md, "`paused`", "`stopped`"),
-		"status added":   strings.Replace(md, "| `paused` or `ready for plan` | Step 2 on a new run | `in progress` |", "| `paused` or `ready for plan` | Step 2 on a new run | `in progress` |\n| `in progress` | archive | `archived` |", 1),
+		"status added":   strings.Replace(md, "| `paused`, `ready for plan` or `planned` | Step 2 on a new run | `in progress` |", "| `paused`, `ready for plan` or `planned` | Step 2 on a new run | `in progress` |\n| `in progress` | archive | `archived` |", 1),
 	} {
 		if drifted == md {
 			t.Fatalf("%s: the drift edit changed nothing; update the test to the SKILL.md table", name)

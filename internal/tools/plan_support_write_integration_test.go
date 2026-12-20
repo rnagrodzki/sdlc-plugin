@@ -130,6 +130,87 @@ func TestPlanSupportPreplanWriteIntegrationReady(t *testing.T) {
 		"- readyLeftOut: 0\n", preplanWriteNextReady)
 }
 
+// TestPlanSupportPreplanWriteIntegrationPlanned sends a planned write with
+// planFile through the MCP tool: the Status line and the Plan line change, and
+// the rendered output names both parts, the stored path and the next step.
+func TestPlanSupportPreplanWriteIntegrationPlanned(t *testing.T) {
+	root, file := preplanIntegrationRepo(t)
+	text, isError := preplanIntegrationCall(t, root, map[string]any{
+		"action": "preplan_write", "topic": "auth flow", "topicStatus": "planned", "planFile": preplanPlanFilePath,
+	})
+	if isError {
+		t.Fatalf("preplan_write returned an error:\n%s", text)
+	}
+	wantPreplanIntegrationFile(t, file, strings.Replace(preplanIntegrationSeed, "**Status:** in progress\n", "**Status:** planned\n**Plan:** "+preplanPlanFilePath+"\n", 1))
+	wantPreplanIntegrationText(t, text, "# plan_support — ok", "- preplanFile: "+file, "- written:\n  - Status\n  - Plan\n",
+		"Inserted the Plan line "+preplanPlanFilePath+" after the Status line.", preplanWriteNextPlanned)
+}
+
+// TestPlanSupportPreplanWriteIntegrationWorkingNotes writes a Working notes
+// body through the MCP tool: the section is added after Decisions, the file
+// keeps its mode and the seeded bullet, and the rendered output names the
+// section and the place of the insert.
+func TestPlanSupportPreplanWriteIntegrationWorkingNotes(t *testing.T) {
+	root, file := preplanIntegrationRepo(t)
+	text, isError := preplanIntegrationCall(t, root, map[string]any{
+		"action": "preplan_write", "topic": "auth flow", "section": "Working notes", "content": "- idea: login with a code\n- finding: the mail takes 4 s",
+	})
+	if isError {
+		t.Fatalf("preplan_write returned an error:\n%s", text)
+	}
+	got, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decisions := strings.Index(string(got), "## Decisions")
+	notes := strings.Index(string(got), "## Working notes\n\n- idea: login with a code\n- finding: the mail takes 4 s\n")
+	if decisions < 0 || notes < decisions {
+		t.Errorf("the Working notes section is not after ## Decisions:\n%s", got)
+	}
+	wantPreplanIntegrationFile(t, file, string(got))
+	if !strings.HasPrefix(string(got), strings.TrimSuffix(preplanIntegrationSeed, "\n")) {
+		t.Errorf("the write changed the text before the new section:\n%s", got)
+	}
+	wantPreplanIntegrationText(t, text, "# plan_support — ok", "- written:\n  - Working notes\n",
+		"Added the ## Working notes section after ## Decisions.", preplanWriteNextWritten)
+}
+
+// TestPlanSupportPreplanWriteIntegrationWorkingNotesRefused sends a Working
+// notes line with no tag through the MCP tool: the result is the P13
+// DomainError with the line, its cause and the Suggestion, and the file bytes
+// stay the same.
+func TestPlanSupportPreplanWriteIntegrationWorkingNotesRefused(t *testing.T) {
+	root, file := preplanIntegrationRepo(t)
+	text, isError := preplanIntegrationCall(t, root, map[string]any{
+		"action": "preplan_write", "topic": "auth flow", "section": "Working notes", "content": "- idea: a\n- Idea: b",
+	})
+	if !isError {
+		t.Fatalf("preplan_write returned no error for a bad tag:\n%s", text)
+	}
+	wantPreplanIntegrationFile(t, file, preplanIntegrationSeed)
+	wantPreplanIntegrationText(t, text, "# plan_support — error (domain)",
+		`breaks rule P13: line 2 "- Idea: b" starts with no tag of idea:, finding:, draft:, check in progress:`,
+		"## Do this\n"+preplanRuleSuggestion("P13"))
+}
+
+// TestPlanSupportPreplanWriteIntegrationPlanFileOtherAction sends planFile
+// with the action preplan_check through the MCP tool: the result is the
+// DomainError of preplanWriteFieldError, and the file bytes stay the same.
+func TestPlanSupportPreplanWriteIntegrationPlanFileOtherAction(t *testing.T) {
+	root, file := preplanIntegrationRepo(t)
+	text, isError := preplanIntegrationCall(t, root, map[string]any{
+		"action": "preplan_check", "topic": "auth flow", "passCount": 1, "keptCount": 0, "droppedCount": 0, "planFile": preplanPlanFilePath,
+	})
+	if !isError {
+		t.Fatalf("preplan_check returned no error for planFile:\n%s", text)
+	}
+	wantPreplanIntegrationFile(t, file, preplanIntegrationSeed)
+	wantPreplanIntegrationText(t, text, "# plan_support — error (domain)", "preplan_check: planFile is a preplan_write field", "Remove planFile, or use action preplan_write.")
+	if strings.Contains(text, preplanPlanFilePath) {
+		t.Errorf("rendered text holds the refused planFile:\n%s", text)
+	}
+}
+
 // TestPlanSupportPreplanWriteIntegrationNoop sends empty content for an
 // absent Open questions section through the MCP tool: nothing is written.
 func TestPlanSupportPreplanWriteIntegrationNoop(t *testing.T) {

@@ -96,7 +96,7 @@
     "version": "0.6.3",
     "captured": "2026-11-17",
     "alt": "A snapshot of the run card of a ship run. The footer says that the card does not update, and the Refresh button reads the run again.",
-    "caption": "Snapshot card at a step change"
+    "caption": "Milestone card after a ship step"
   },
   {
     "id": "run-card-end",

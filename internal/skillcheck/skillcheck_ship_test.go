@@ -934,27 +934,30 @@ func TestShipSkillsWaitsReportAndPRDraft(t *testing.T) {
 		"/sdlc:pr [--draft] [--base <branch>] --skip-approval [--auto] --no-instructions\n")
 }
 
-// TestShipSkillRunCardRule pins the run card rule of the ship skill: the step
-// card with the snapshot flag, the text field fallback with the one dashboard
+// TestShipSkillRunCardRule pins the run card rule of the ship skill: the
+// milestone card with the snapshot flag, the text field fallback with the one dashboard
 // ensure, and the skip lines of the resume and dry-run handlers.
 func TestShipSkillRunCardRule(t *testing.T) {
 	root := shipSkillsRepoRoot(t)
 	content := shipSkillsReadFile(t, root, "skills/ship/SKILL.md")
 	for _, pin := range []string{
 		`dashboard_card({ runId: "<same>", snapshot: true })`,
-		"Step card: after the item 7b begin-step of each step except the first step of this invocation",
-		"execute is always the first step of the main loop, so it never gets a step card.",
+		`Milestone card: after the item 7d complete-step with outcome success of the step execute, review or pr, call dashboard_card({ runId: "<same>", snapshot: true }).`,
+		"No other step gets a card: commit, verify-openspec, archive-openspec, harden, learnings-commit, verify-pipeline, await-remote-review, commit-fixes and rebase make no card call.",
+		"A step that fails or is skipped gets no milestone card. The end card follows the failure route.",
+		"A re-run of review (the re-run answer of row 1 of the route table in item 8) makes no begin-step or complete-step call, so it never passes item 7d. When the re-run review returns its result with no error, call the milestone card again, right after that result and before the next pass through item 8.",
+		"For review, the milestone card comes before item 8 (received-review).",
+		"For the step `execute`, `review` or `pr`, apply the run card rule (milestone card).",
 		"Then print the text field unchanged in a code block. The communication style does not apply to it.",
 		"Make the code fence longer than the longest run of backticks in the text",
 		"If the result has dashboardUrl, the text already ends with the link: make no ensure call",
 		`If next orders a dashboard ensure call, make it at most once in this run: dashboard({ action: "ensure", runId: "<runId>" }).`,
 		"A dashboard ensure of the run panel rule counts as the one ensure of this run.",
 		"with a token, key or password in it replaced by ***.\nPrint <error text> in a code span",
-		"Then apply the run card rule (step card).",
 	} {
 		hardenSkillsAssertOnce(t, "skills/ship/SKILL.md", content, pin)
 	}
-	for _, gone := range []string{"leave out snapshot", "the last-step and retry rules", "Ensure on a running server returns its link and starts nothing"} {
+	for _, gone := range []string{"leave out snapshot", "the last-step and retry rules", "Ensure on a running server returns its link and starts nothing", "Step card:", "(step card)"} {
 		if strings.Contains(content, gone) {
 			t.Errorf("skills/ship/SKILL.md still holds %q", gone)
 		}

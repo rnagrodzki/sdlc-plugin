@@ -27,10 +27,8 @@ A run of `/sdlc:preplan auth flow` on a new topic goes like this:
   fields, config keys and message fields.
 - Before each question, the skill restates the facts that you need to answer.
 - Each question has a "done" option and a "cancel" option.
-- The skill shows a card of the topic when the dialogue starts and once in each
-  guardrail check that ends. When the check needs a repair, the card shows
-  after the second check. When you cancel during the check, no check card
-  shows. The first card error of a run prints one warning line, a later one
+- The skill shows a card of the topic when the dialogue starts and when it
+  ends. The first card error of a run prints one warning line, a later one
   prints nothing, and the dialogue continues.
 - After each answer, the skill sends each changed section to the tool, then
   asks the next question.
@@ -104,15 +102,29 @@ The guardrail check also prunes `Contracts` (see
 ## When a write fails
 
 - When the tool refuses a write, the skill fixes the section and sends it
-  again. The count is per answer, or per guardrail check: on the third
-  refusal for one answer or one guardrail check, the skill stops trying. The
-  count starts at 0 again after a write that succeeds. The rules that the
+  again. Each write call has its own count: one answer, one write of the
+  working notes, or one end-of-pass write of the guardrail check. On the third
+  refusal for one call, the skill stops trying. The count starts at 0 again
+  after a write that succeeds. The rules that the
   tool checks are the [Format rules](./topic-file.md#format-rules).
 - After the topic file exists, the skill sets the status `paused` and ends
-  when you cancel, when the tool refuses the write of one answer, or of
-  one guardrail check, three times, or when a tool call fails after the
-  first question. It then shows the end card with the status `paused`. Run
-  `/sdlc:preplan <topic>` to continue.
+  when you cancel, when the tool refuses one write call three times, or when
+  a tool call fails in the dialogue (Step 3 or Step 4) or in the
+  `ready for plan` write. It then shows the end card with the status
+  `paused`. Run `/sdlc:preplan <topic>` to continue.
+- Some failures stop the skill without `paused`. The skill prints the error
+  and stops when:
+  - a tool call fails in Step 1, before the dialogue starts;
+  - any tool call fails in Step 2, the status write and the write of the
+    `idea:` note included;
+  - the delete of the working notes fails in Step 5.
+
+  After a Step 1 or Step 2 failure, the skill shows no card, and the status
+  stays as the file holds it. When the `idea:` note write fails, the skill
+  also says that the idea is not stored: give it again in your first answer
+  of the next run. After the Step 5 delete failure, the skill shows the end
+  card, and the status stays `in progress`. Run `/sdlc:preplan <topic>` again
+  to continue.
 - If the `paused` write itself fails, the skill prints the error and still
   shows the end card. The status stays as it was, and the card shows that
   status.
@@ -152,8 +164,11 @@ section asks again.
 - **Any other answer**, for example free text: the skill lists the empty
   sections again and asks again.
 
-When the file is complete, or you chose to go to the handoff, the status
-becomes `ready for plan`. If the `ready for plan` write fails, the skill
+When the file is complete, or you chose to go to the handoff, the skill first
+deletes the working notes. If this delete fails, the skill prints the error and
+stops. The status stays `in progress`. The skill shows the end card with that
+status and asks no handoff question. Run `/sdlc:preplan <topic>` again to reach this step.
+When the delete succeeds, the status becomes `ready for plan`. If the `ready for plan` write fails, the skill
 prints the error and tries to set `paused`. Then it ends and asks no handoff
 question. Run `/sdlc:preplan <topic>` again after the fix. When the write
 succeeds, the skill shows the end card and asks you to choose:
@@ -167,7 +182,8 @@ succeeds, the skill shows the end card and asks you to choose:
   number of other ready files that do not fit in the list. If you pick no
   file, the plan starts with this topic file only. If the tool cannot list
   the ready files, the skill says so, and the plan starts with this topic
-  file only.
+  file only. When the plan is done, its Step 7 sets each topic file that it
+  read to `planned` and writes the plan file path on the Plan line.
 - **Start a new idea:** the skill asks the name of the next topic, then runs
   `/sdlc:preplan <topic>` in the same session. This file stays `ready for plan`,
   unless the topic name matches this file; the new run then sets it to
@@ -192,7 +208,9 @@ give the same topic name, or stop and run `/sdlc:preplan <topic>`. The new
 run sets the status to `in progress` and asks its questions again.
 
 If the plan skill stops with an error, the skill prints the error. The
-topic file stays `ready for plan`. Run `/sdlc:plan` with the same topic-file
+topic file stays `ready for plan` when the error comes before the plan skill
+marks the file in its Step 7. An error at the plan skill's `done` call or
+after it leaves the file `planned`. Run `/sdlc:plan` with the same topic-file
 paths to try again.
 
 ### Next-step message

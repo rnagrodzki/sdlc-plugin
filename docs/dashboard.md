@@ -138,7 +138,7 @@ For each registered repo, the page shows:
 - **Preplans tab** — the newest 100 preplan topic files of each repo, newest
   first, with status, topic, path, repo, change time, and duration. Status
   chips with counts filter the rows: all, `in progress`, `ready for plan`,
-  `paused`, and `unknown` (any other status). The status of a row is a menu
+  `paused`, `planned`, and `unknown` (any other status). The status of a row is a menu
   that sets the status of the topic file (see
   [Change a preplan status](#change-a-preplan-status)). Each row has a bin
   icon (see [Delete an item](#delete-an-item)). The repo, updated and
@@ -633,8 +633,8 @@ them.
 ### Change a preplan status
 
 The status of a Preplans row is a menu with the tooltip "Change the status
-of this preplan". The menu lists `in progress`, `ready for plan`, and
-`paused`. A topic file with any other status shows a disabled `unknown`
+of this preplan". The menu lists `in progress`, `ready for plan`, `paused`
+and `planned`. A topic file with any other status shows a disabled `unknown`
 entry, so the menu still shows the real value. A choice sends one request
 and asks no question. The row shows the new status with the next snapshot.
 
@@ -1461,7 +1461,7 @@ has no body, so it skips these two checks.
 | `POST /api/preplan-delete` | Deletes one preplan topic file. See [Delete an item](#delete-an-item). | Origin, token, JSON content type, body of 8 KiB or less. The body is `{"repo", "slug"}`. Both are required. |
 | `POST /api/item-save` | Saves the text, and for a deferred item the priority, of one item. See [Activity tab: items](#activity-tab-items). | Origin, token, JSON content type, body of 256 KiB or less. The body is `{"repo", "id", "version", "body", "priority"}`. `repo`, `id`, `version` and `body` are required, and `body` is not empty and has at most 32 KiB. `priority` is `high`, `medium` or `low`, and an absent value keeps the stored one. The body of the request holds no other field. A `version` that differs from the file gets `409` and changes nothing. |
 | `POST /api/item-delete` | Deletes the files of 1 to 500 items. See [Activity tab: items](#activity-tab-items). | Origin, token, JSON content type, body of 64 KiB or less. The body is `{"repo", "ids"}`. Both are required. An absent or empty list, a bad id, or more than 500 ids gets `400` with `ITEM_INVALID` and deletes nothing. A repeated id counts one time. An id with no file counts in `alreadyGone`. |
-| `POST /api/preplan-status` | Sets the `**Status:**` line of one preplan topic file. See [Change a preplan status](#change-a-preplan-status). | Origin, token, JSON content type, body of 8 KiB or less. The body is `{"repo", "slug", "status"}`. All are required. `status` is `in progress`, `ready for plan` or `paused`. |
+| `POST /api/preplan-status` | Sets the `**Status:**` line of one preplan topic file. See [Change a preplan status](#change-a-preplan-status). | Origin, token, JSON content type, body of 8 KiB or less. The body is `{"repo", "slug", "status"}`. All are required. `status` is `in progress`, `ready for plan`, `paused` or `planned`. |
 | `POST /api/history-delete` | Deletes the `runs.jsonl` lines that match the keys. See [Delete History rows](#delete-history-rows). | Same. The body is `{"repo", "rows"}`. `rows` holds 1 to 50 keys `{"kind", "branch", "endedAt"}`. `repo`, `rows`, and `kind` and `endedAt` of each key are required. |
 | `POST /api/wait-dismiss` | Deletes one wait record. See [Dismiss a wait](#dismiss-a-wait). | Same. The body is `{"repo", "kind", "sessionId", "toolUseId"}`. `repo`, `kind` and `sessionId` are required. `kind` is `question` or `permission`. A question needs `toolUseId`. A permission has none. |
 | `POST /api/setup-save` | Saves the changed fields, the guardrail changes and the instruction lists of the Setup form. See [Setup tab](#setup-tab). | Origin, token, JSON content type, body of 1 MiB or less. The body is `{"repo", "changes", "targets", "guardrails", "instructions"}`. `repo` is required. A save needs at least one entry in `changes`, `guardrails` or `instructions`. |
@@ -1624,8 +1624,8 @@ flowchart LR
     A2 --> P1[dashboard ensure open true runId]:::new
     P1 --> P2[preview_open url#runId?thread=ID: block of the run in the T3 preview tab]:::new
     P2 --> A3[dashboard_card runId: start card]:::new
-    A3 --> A4[Step or wave runs]
-    A4 --> C5[dashboard_card runId snapshot true: step card or wave card]:::new
+    A3 --> A4[Step runs]
+    A4 --> C5[ship only, after execute, review or pr: dashboard_card runId snapshot true: milestone card]:::new
     C5 --> A4
     A4 --> A5[Run ends or fails]
     A3 -.-> C8[client with no card: text block and dashboard link]:::new
@@ -1644,9 +1644,7 @@ flowchart LR
   end
   subgraph After
     A1[Plan or preplan starts] --> A2[Start card]:::new
-    A2 --> A3[Draft, review round or guardrail check] --> A4[Snapshot card]:::new
-    A4 --> A3
-    A4 --> A5[End card]:::new
+    A2 --> A3[Draft, review rounds and guardrail checks: no card] --> A5[End card]:::new
   end
   classDef new fill:#1f7a3a,stroke:#0b3d1c,color:#ffffff,stroke-width:2px
   classDef changed fill:#8a6d00,stroke:#4a3a00,color:#ffffff,stroke-width:2px
@@ -1696,7 +1694,7 @@ In a T3 Code thread only, the dashboard also opens in a T3 preview tab (the run 
 | Change actions | work (token guard) | no, read-only |
 | Live updates | event stream | the card shows the run state at the time of each `dashboard_card` call; the Refresh button was clicked by hand and works (check 2); the refresh between turns is not tested (see Limits) |
 
-The `dashboard` tool returns `previewUrl` for ensure with `open` true in a T3 Code thread. The skill passes `previewUrl` to the T3 `preview_open` tool. No system browser opens. `dashboard_card` takes `runId` or `topic`, `final` and `snapshot`: `final` set to true makes the end card, and `snapshot` set to true makes a middle card: a step card, a wave card, a plan snapshot card or a topic check card.
+The `dashboard` tool returns `previewUrl` for ensure with `open` true in a T3 Code thread. The skill passes `previewUrl` to the T3 `preview_open` tool. No system browser opens. `dashboard_card` takes `runId` or `topic`, `final` and `snapshot`: `final` set to true makes the end card, and `snapshot` set to true makes a middle card: the milestone card of a ship run.
 
 ### The dashboard_card tool
 
@@ -1707,7 +1705,7 @@ Send exactly one of `runId` and `topic`. A blank value counts as not sent.
 | `runId` | The state file name of a ship, execute or plan run, without `.json`: `ship-`, `execute-` or `plan-`, then 1 to 200 characters of `A-Z a-z 0-9 . _ -` |
 | `topic` | The name of a preplan topic: one line, 1 to 50 characters, with at least one ASCII letter or digit. The tool never creates a topic file |
 | `final` | `true` for the end card. A ship or execute run whose state still says `running` then shows as stopped, resumable. A plan run in that state shows as not finished |
-| `snapshot` | `true` for a step card, a wave card, a plan snapshot card or a topic check card, a card of one moment. The card draws the run once and does not refresh. `final` wins when both are `true` |
+| `snapshot` | `true` for a card of one moment, for any run or topic. The ship skill sends it for its milestone cards. The card draws the run or the topic once and does not refresh. `final` wins when both are `true` |
 
 | Error | When |
 |---|---|
@@ -1721,7 +1719,7 @@ The output of a run has these fields:
 |---|---|
 | `summary`, `runId`, `kind`, `branch`, `status` | one line about the run, plus a warning when an ended plan run stores no valid end time; the run id; `ship`, `execute` or `plan`; the branch; the run status. A plan run that the user stopped has the status `stopped` |
 | `final` | a copy of the `final` input |
-| `snapshot` | `true` for a middle card. Absent when `snapshot` was not sent, and absent when `final` is also `true`: `final` wins, and `next` then ends with `snapshot was ignored because final is true.` |
+| `snapshot` | `true` for a milestone card. Absent when `snapshot` was not sent, and absent when `final` is also `true`: `final` wins, and `next` then ends with `snapshot was ignored because final is true.` |
 | `t3ThreadId` | the thread id of the run, when it has one |
 | `startedAt`, `completedAt` | the start time; the end time, `null` while the run has no end time and when an ended plan run stores no valid one |
 | `steps[]` | `name` and `status` of each step of a ship run, of each wave of an execute run, or of the steps `setup`, `explore`, `draft`, `review` and `finalize` of a plan run. A wave step of an execute run also has `tasksDone` and `tasksTotal` |
@@ -1739,12 +1737,14 @@ The output of a topic has these fields:
 |---|---|
 | `summary` | one line with the topic and its status. When a code fence is open at the end of the file, the last sentence is the warning about it |
 | `kind`, `topic`, `topicFile` | `preplan`; the topic of the input; the file name without its folder |
-| `status` | `in progress`, `ready for plan` or `paused`. `unknown` when the first 4096 bytes of the file hold no such status |
+| `status` | `in progress`, `ready for plan`, `paused` or `planned`. `unknown` when the first 4096 bytes of the file hold no such status |
 | `final`, `snapshot`, `next`, `text` | the same as for a run. The text block has no dashboard link |
 | `startedAt` | the start time. Absent when the file has no valid `**Started:**` line |
 | `sections[]` | `name` and `status` of each skeleton section. The status is `filled`, `next` (the first empty section of a topic in progress), `empty`, or `not read` (an open code fence can hide the section) |
 | `proposals` | the counts `pass`, `kept` and `dropped`. Absent when the `Decisions` section cannot be read |
 | `openQuestions` | the count of open questions, `0` when there is none. Absent when the section cannot be read |
+| `planFile` | the absolute plan file path from the `**Plan:**` line, masked, then cut at 4096 bytes with the cut marker `…`. A run card gives only the file name in its `planFile`. Absent when the file has no Plan line |
+| `workingNotes`, `workingNotesLeft` | up to 20 notes (`tag`, `text`) in file order, and the count of the notes after them. `tag` is `idea`, `finding`, `draft` or `check in progress`, or `note` for a line with no known tag. `text` is masked, then cut at 500 bytes; a cut text ends with the cut marker `…`, which counts toward the 500. Absent when the file has no Working notes |
 
 For a run, the tool reads the run files and the dashboard server record, and probes the server over loopback HTTP. For a plan run, it also reads the evidence folder. For a topic, it reads only the topic file. It writes nothing. The tool masks each bearer token, JWT, cookie, cloud id and email address in the branch, the plan file name, the summary, the text block and the errors. On the first error, the ship, execute and plan skills print `Warning: run card not shown — ` and the first line of the error, then continue. The preplan skill prints `Warning: topic card not shown — ` and the same text.
 
@@ -1753,10 +1753,8 @@ Card kinds:
 | Card | When it shows | Refresh | Client with no card |
 |---|---|---|---|
 | Start card | after the run starts, or after preplan opens the topic file | every 15 s while the run runs | text block and dashboard link |
-| Step card (ship) or wave card (execute) | at each ship step after the first, and after each execute wave except the last | none: a snapshot of that moment | text block and dashboard link |
+| Milestone card (ship) | after the execute, review and pr steps of a ship run | none: a snapshot of that moment | text block and dashboard link |
 | End card | at every exit after the start card. A plan run whose state is gone gets none | none | text block and dashboard link |
-| Plan snapshot card | after the plan draft, and after each review round | none: a snapshot of that moment | text block |
-| Topic check card | once in each guardrail check pass, after the repair when one is due | none: a snapshot of that moment | text block |
 
 A client with no card gets the same card as a text block. The skill prints the `text` field in the chat unchanged, in a code block. This is the text block of a ship run in progress:
 
@@ -1812,6 +1810,7 @@ PREPLAN  [in progress]
 login code
 Started:   2026-12-12T09:02:00Z
 File:      2026-12-12-login-code.md
+Plan:      /Users/me/.claude/plans/2026-12-20-login.md
 
 SECTIONS                                6 of 8 filled
 [#####>.#]
@@ -1826,6 +1825,9 @@ SECTIONS                                6 of 8 filled
 
 PROPOSALS        pass 2, kept with warning 1, dropped 0
 OPEN QUESTIONS   1
+WORKING NOTES    2
+  idea              login with a code
+  draft             #1 send the code by mail
 ```
 
 The last line of a ship, execute or plan block is the dashboard link rule:
@@ -1860,7 +1862,7 @@ A person checked the card and the run panel by hand in T3 Code. The [check recor
 
 Open risks:
 
-- A client with no card sees the waves of the ship execute step only at the next step card. Execute runs as a separate agent, and ship makes no card call while that agent runs.
+- A client with no card sees the waves of the ship execute step only at the execute milestone card. Execute runs as a separate agent, and ship makes no card call while that agent runs.
 - The card in the remote T3 web client is not tested (check 5).
 - The card in an MCP Apps client other than T3 Code is not tested.
 - It is not verified that T3 Code announces `io.modelcontextprotocol/ui` in `initialize`. The tool treats a process in a T3 Code thread as a client that shows the card, so the card does not depend on that announcement.

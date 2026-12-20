@@ -1311,11 +1311,15 @@ The Activity tab SHALL show priority chips (all, high, medium, low) with counts 
 - **THEN** only deferred items with priority `high` show
 
 ### Requirement: Preplans tab
-The Preplans tab SHALL list `preplans` of the repos in scope, newest first, with status chips (all, in progress, ready for plan, paused, unknown) with counts. A status that is not in that list SHALL show as `unknown`. Each row SHALL have a status menu with `in progress`, `ready for plan` and `paused`. A change in the menu SHALL send `POST /api/preplan-status` with no confirm question. A failed write SHALL show the message and the suggestion in a dialog, and the menu SHALL show the status of the last snapshot. The columns SHALL be status, topic, repo, updated, duration and the bin column. The repo, updated and duration headers SHALL be sort buttons: repo starts A to Z, updated and duration start with the largest value, and a second click flips the order. A row with duration `0` SHALL show `—` and SHALL be last in both duration orders.
+The Preplans tab SHALL list `preplans` of the repos in scope, newest first, with status chips (all, in progress, ready for plan, paused, planned, unknown) with counts. A status that is not in that list SHALL show as `unknown`. Each row SHALL have a status menu with `in progress`, `ready for plan`, `paused` and `planned`. A change in the menu SHALL send `POST /api/preplan-status` with no confirm question. The columns and the sort headers SHALL follow the scenarios below.
 
 #### Scenario: Status chip
 - **WHEN** the user clicks the `paused` chip
 - **THEN** only topic files with status `paused` show
+
+#### Scenario: Planned chip
+- **WHEN** the user clicks the `planned` chip
+- **THEN** only topic files with status `planned` show
 
 #### Scenario: Chip with no rows
 - **WHEN** the chosen status has no rows after a refresh
@@ -1329,6 +1333,16 @@ The Preplans tab SHALL list `preplans` of the repos in scope, newest first, with
 - **WHEN** the status write answers 500
 - **THEN** a dialog shows the message and the suggestion
 - **AND** the menu shows the old status
+
+#### Scenario: Columns
+- **WHEN** the tab shows rows
+- **THEN** the columns are status, topic, repo, updated, duration and the bin column
+- **AND** the repo, updated and duration headers are sort buttons
+
+#### Scenario: Updated sort
+- **WHEN** the user clicks the `updated` header one time
+- **THEN** the newest row is first
+- **AND** a second click flips the order
 
 #### Scenario: Repo sort
 - **WHEN** the user clicks the `repo` header one time
@@ -1348,6 +1362,7 @@ The Preplans tab SHALL list `preplans` of the repos in scope, newest first, with
 #### Scenario: Unknown duration cell
 - **WHEN** a row has `durationMs` `0`
 - **THEN** its duration cell shows `—`
+- **AND** the row is last in both duration orders
 
 ### Requirement: Delete routes
 The server SHALL serve `POST /api/preplan-delete` `{repo, slug}` and `POST /api/item-delete` `{repo, ids}`. Each route SHALL pass the `Origin` and `X-Sdlc-Token` checks before it reads the body. The item route SHALL delete every file of the group of each id and SHALL go on after an item that it cannot delete.
@@ -1543,7 +1558,7 @@ The server SHALL serve `POST /api/wait-dismiss` `{repo, kind, sessionId, toolUse
 - **AND** no file is removed
 
 ### Requirement: Preplan status route
-The server SHALL serve `POST /api/preplan-status` `{repo, slug, status}`. It SHALL replace only the first `**Status:**` line of the topic file through a temp file and a rename, and SHALL answer 200 `{changed, status, message}`. The status SHALL be one of `in progress`, `ready for plan` and `paused`. The newest write SHALL win, with no version check.
+The server SHALL serve `POST /api/preplan-status` `{repo, slug, status}`. It SHALL replace only the first `**Status:**` line of the topic file through a temp file and a rename, and SHALL answer 200 `{changed, status, message}`. The status SHALL be one of `in progress`, `ready for plan`, `paused` and `planned`. The newest write SHALL win, with no version check. A `**Plan:**` line SHALL stay.
 
 #### Scenario: Status changed
 - **WHEN** a valid request sets `paused` on a topic file with status `ready for plan`
@@ -1555,7 +1570,7 @@ The server SHALL serve `POST /api/preplan-status` `{repo, slug, status}`. It SHA
 
 #### Scenario: Unknown status
 - **WHEN** the request status is `done`
-- **THEN** the response is 400 with the suggestion `Pick one of: in progress, ready for plan, paused.`
+- **THEN** the response is 400 with the suggestion `Pick one of: in progress, ready for plan, paused, planned.`
 
 #### Scenario: Symlinked topic file
 - **WHEN** the topic file is a symlink

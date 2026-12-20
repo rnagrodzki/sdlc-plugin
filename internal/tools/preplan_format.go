@@ -7,10 +7,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/rnagrodzki/sdlc-plugin/internal/telemetry"
 )
 
 // This file holds the format checker of a preplan topic file: the rules P1 to
-// P12 for the new body of one section, and the parsers that read the summary
+// P13 for the new body of one section, and the parsers that read the summary
 // fields of a section. Every function here works on text it is given and
 // reads no file.
 
@@ -30,10 +32,15 @@ const (
 	preplanNoFlowChange = "No flow change."
 )
 
-// preplanWriteSections lists preplanSections plus "Open questions" and
-// "Guardrail check". It is the one list of section names for the write.
+// preplanWorkingNotesTags are the tags that a Working notes line may start
+// with, after "- ". Rule P13 checks them.
+var preplanWorkingNotesTags = []string{"idea:", "finding:", "draft:", "check in progress:"}
+
+// preplanWriteSections lists preplanSections plus "Working notes", "Open
+// questions" and "Guardrail check". It is the one list of section names for
+// the write.
 var preplanWriteSections = append(slices.Clone(preplanSections),
-	preplanOpenQuestionsSection, preplanGuardrailCheckSection)
+	preplanWorkingNotesSection, preplanOpenQuestionsSection, preplanGuardrailCheckSection)
 
 // preplanAllowedClassDefs are the two classDef lines of
 // plugins/sdlc/skills/preplan/SKILL.md ("Mermaid rule"). P10 compares each
@@ -71,8 +78,13 @@ var preplanLastCheckRe = regexp.MustCompile(regexp.QuoteMeta(preplanLastCheckLab
 
 // preplanFormatError names the broken rule. Its Error() text is
 // `Section "<section>" breaks rule <rule>: <detail>`. The rule helpers return
-// it with an empty Section, and preplanCheckSection sets the Section.
-type preplanFormatError struct{ Section, Rule, Detail string }
+// it with an empty Section, and preplanCheckSection sets the Section. NoNote
+// is true only for a P13 body that holds no note: preplanFormatSuggestion
+// reads it to pick its own Suggestion.
+type preplanFormatError struct {
+	Section, Rule, Detail string
+	NoNote                bool
+}
 
 // Error returns the text `Section "<section>" breaks rule <rule>: <detail>`.
 func (e *preplanFormatError) Error() string {
@@ -121,6 +133,8 @@ func preplanRuleSuggestion(rule string) string {
 	case "P11":
 		return "Call preplan_write again with section " + preplanGuardrailCheckSection +
 			" and content as an empty string: it deletes the section. No other body is valid."
+	case "P13":
+		return preplanWorkingNotesForm + preplanWriteAgain
 	case "P12":
 		return "Send one labelled block for each contract: a label line " + preplanContractLabelForm +
 			", for example **#2 Endpoint: POST /api/topics**, where Kind is one of " + preplanContractKindList +
@@ -130,8 +144,32 @@ func preplanRuleSuggestion(rule string) string {
 	return "Fix the content" + preplanWriteAgain
 }
 
+// preplanWorkingNotesExample is a valid Working notes line. The P13
+// Suggestion shows it.
+const preplanWorkingNotesExample = "- finding: the mail takes 4 s"
+
+// preplanWorkingNotesForm states the form of a Working notes line. The tag
+// list comes from preplanWorkingNotesTags, so the text cannot go stale.
+var preplanWorkingNotesForm = "Write each Working notes line as \"- <tag> <text>\": one note on each line, no indent, a tag of " +
+	strings.Join(preplanWorkingNotesTags, ", ") + " in lower case, a space, then the text, for example " + preplanWorkingNotesExample
+
+// preplanP13NoNote is the P13 detail of a body that holds no note, for
+// example a body of only spaces. preplanFormatSuggestion gives it its own
+// Suggestion.
+const preplanP13NoNote = "the body holds no note"
+
+// preplanFormatSuggestion returns the Suggestion of a broken rule. It is
+// preplanRuleSuggestion, except for a P13 body with no note (NoNote): that
+// Suggestion says to write one note or to send an empty content.
+func preplanFormatSuggestion(err *preplanFormatError) string {
+	if err.NoNote {
+		return "Write at least one note, or send empty content to delete the section."
+	}
+	return preplanRuleSuggestion(err.Rule)
+}
+
 // preplanCheckSection checks the new body of one section against the rules
-// P1 to P12. It returns nil when the body passes, else the first broken rule:
+// P1 to P13. It returns nil when the body passes, else the first broken rule:
 // P1 (size), P2 and P3 (headings and fences, all sections), then the rules of
 // the section. A section with no rule of its own (for example Goal) has P1 to
 // P3 only. CRLF and LF line ends give the same result.
@@ -158,6 +196,8 @@ func preplanCheckBody(section, body string) *preplanFormatError {
 		return preplanCheckDecisions(lines)
 	case preplanNonGoalsSection:
 		return preplanCheckNonGoals(lines)
+	case preplanWorkingNotesSection:
+		return preplanCheckWorkingNotes(body, lines)
 	case preplanOpenQuestionsSection:
 		return preplanCheckBullets("P9", lines)
 	case preplanFlowsSection:
@@ -442,6 +482,78 @@ func preplanCheckBullets(rule string, lines []string) *preplanFormatError {
 		}
 	}
 	return nil
+}
+
+// preplanCheckWorkingNotes runs P13: each line that is not blank is
+// "- <tag> <text>", where tag is one of preplanWorkingNotesTags and text is
+// not empty. An empty body passes: preplan_write deletes the section then. A
+// body of only spaces and line ends holds no note and is refused. The detail
+// of a bad line names its cause (preplanWorkingNoteProblem) and shows the
+// line, masked and cut (preplanQuotedLine).
+func preplanCheckWorkingNotes(body string, lines []string) *preplanFormatError {
+	if body == "" {
+		return nil
+	}
+	notes := 0
+	for i, line := range lines {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if problem := preplanWorkingNoteProblem(line); problem != "" {
+			return preplanRuleError("P13", "line %d %s %s", i+1, preplanQuotedLine(line), problem)
+		}
+		notes++
+	}
+	if notes == 0 {
+		err := preplanRuleError("P13", "%s", preplanP13NoNote)
+		err.NoNote = true
+		return err
+	}
+	return nil
+}
+
+// preplanWorkingNoteProblem returns the cause that makes line break P13, or
+// "" for a valid "- <tag> <text>" line. The causes, in check order: no "- "
+// bullet at the start, no tag of preplanWorkingNotesTags (tags are case
+// sensitive), no space after the tag, no text after the tag.
+func preplanWorkingNoteProblem(line string) string {
+	rest, ok := strings.CutPrefix(line, "- ")
+	if !ok {
+		return "does not start with \"- \""
+	}
+	_, text, ok := preplanWorkingNoteSplit(rest)
+	switch {
+	case !ok:
+		return "starts with no tag of " + strings.Join(preplanWorkingNotesTags, ", ")
+	case strings.TrimSpace(text) == "":
+		return "has no text after the tag"
+	case !strings.HasPrefix(text, " "):
+		return "has no space after the tag"
+	}
+	return ""
+}
+
+// preplanQuotedLineMax is the most bytes of a line that a P13 detail shows.
+const preplanQuotedLineMax = 80
+
+// preplanQuotedLine returns line for an error detail: masked for secrets, cut
+// at preplanQuotedLineMax bytes with dashboardCardCutMarker, then quoted with
+// %q, so a control character or a quote in it cannot break the message.
+func preplanQuotedLine(line string) string {
+	return strconv.Quote(dashboardCardCut(telemetry.Redact(line), preplanQuotedLineMax))
+}
+
+// preplanWorkingNoteSplit splits rest, a Working notes line after its "- ",
+// into the tag of preplanWorkingNotesTags that it starts with (the colon
+// included) and the text after the tag. The text keeps its spaces. ok is false
+// when rest starts with no such tag.
+func preplanWorkingNoteSplit(rest string) (tag, text string, ok bool) {
+	for _, tag = range preplanWorkingNotesTags {
+		if text, ok = strings.CutPrefix(rest, tag); ok {
+			return tag, text, true
+		}
+	}
+	return "", "", false
 }
 
 // preplanCheckFlows runs P10: the body is "No flow change.", or it holds a

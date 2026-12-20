@@ -47,7 +47,6 @@ The skill reads the plan, rates each task by complexity and risk, and builds the
 | Step 8 (CRITIQUE): Final output critique | skill | Checks that every task has a deliverable, that nothing drifted from the spec and that no TODO marker is left. | A list of fixes and drift entries | no | always |
 | Step 9 (REPORT): Summary | skill | Prints the summary. With no execute list, it marks the run completed. With a list, Step 9a marks the run completed. | The execution report | no | always |
 | Step 9a: Run instructions | skill | Runs the open instructions of the execute list, then the run is marked completed. | The summary line | yes | a standalone run with a list |
-| Wave card | tool | After each wave except the last, calls `dashboard_card` with `snapshot` set to true. | A card or a text block | yes | same as the start card |
 | End card | tool | Calls `dashboard_card` with `final` set to true at each exit after the start card: completion, cancel, failure, interrupt, a plan hash mismatch, a failed base-sync abort, a drift halt and the verify-completeness halt. | The final card | yes | same as the start card |
 
 ### Run facts
@@ -58,7 +57,7 @@ The skill reads the plan, rates each task by complexity and risk, and builds the
 | Ends | After Step 9a, or after Step 9 when there is no list. The run state is marked completed. After a failure or an interruption the state is kept. |
 | Asks the user | For the branch name and the quality tier, and before a high-risk wave. Also when an error-severity guardrail fails, a task is ambiguous, the same task fails twice or verification shows a systemic issue. `--auto` skips the branch, tier, resume and high-risk prompts. An instruction asks only when its question flags allow it. |
 | Resume | `--resume` continues from the saved run state. A small plan that runs directly saves no state. `--resume` also runs the open instructions of a run whose tasks are all done but whose instruction list is still open. A run already marked completed is not resumed. |
-| Run card | A standalone run, in every client: a card or a text block. A start card, a card after each wave that another wave follows, and an end card (the last wave gets the end card only). A run that ship starts, the small-plan direct route, and `--resume` show no card. A standalone run prints `Run card: not shown on the direct route.` on the direct route and `Run card: not shown on a resumed run.` on `--resume`. When the file that you give is not a plan, a standalone run prints only `Run card: not shown, the run did not start.`, also with `--resume`. The run panel opens in a T3 Code thread only. |
+| Run card | A standalone run, in every client: a card or a text block. A start card and an end card. The start card shows each wave and refreshes while the run runs, so no card follows a wave. A run that ship starts, the small-plan direct route, and `--resume` show no card. A standalone run prints `Run card: not shown on the direct route.` on the direct route and `Run card: not shown on a resumed run.` on `--resume`. When the file that you give is not a plan, a standalone run prints only `Run card: not shown, the run did not start.`, also with `--resume`. The run panel opens in a T3 Code thread only. |
 
 ## More examples
 

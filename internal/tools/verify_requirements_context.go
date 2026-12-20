@@ -75,7 +75,7 @@ const verifyAnalysisChecks = "the guardrail, meaning and OpenSpec checks."
 func verifyRequirementsContextDescription() string {
 	return "- verify_requirements_context: Return the fixed facts for one requirements check, and write nothing. " +
 		"Requires verifyKind (topic, file, jira or issue) and verifyValue (at most " + strconv.Itoa(verifyValueMaxBytes) + " bytes). " +
-		"topic, section, content and topicStatus return DomainError; other fields are ignored. " +
+		"topic, section, content, topicStatus and planFile return DomainError; other fields are ignored. " +
 		"topic: finds the topic file as preplan_check does (a topic file that is a link is refused), never creates one (a missing file is a DomainError that points to no create step), " +
 		"and returns structureFindings (rules " + strings.Join([]string{preplanRuleOpenFence, preplanRuleEmptySection, preplanRuleDecisionsTable, preplanRuleCutNotLive, preplanRuleMovedNoAsk, preplanRuleFlowNoProposal}, ", ") + ") and openQuestions. " +
 		"file: follows links and checks that the path is a regular file of at most " + dashboardDeleteReadMaxText + "; " +
@@ -98,7 +98,7 @@ func verifyRequirementsContextDescription() string {
 // action other than verify_requirements_context gets verifyKind or
 // verifyValue, or when verify_requirements_context gets topic. It returns nil
 // for every other call. planSupportCore calls it after preplanWriteFieldError,
-// so section, content and topicStatus are refused first.
+// so section, content, topicStatus and planFile are refused first.
 func verifyFieldError(in PlanSupportIn) error {
 	if in.Action == verifyRequirementsContextAction {
 		if in.Topic != "" {

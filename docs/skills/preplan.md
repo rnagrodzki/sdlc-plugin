@@ -35,18 +35,18 @@ What happens:
 | Step | Actor | What it does | Hands over | Optional | When |
 |---|---|---|---|---|---|
 | Step 0: Announce and take the topic | skill | Prints the announce line and takes the topic from the argument. It asks for the topic when the argument is empty. | The topic name | no | always |
-| Step 1: Load the guardrails and the topic file | tool | Calls `preplan_context` to load the plan guardrails and to create the topic file, or to add the absent section headings. | The guardrails and the topic file path | no | always |
-| Step 2: Read the topic file | skill | Reads the topic file, sets the status to `in progress` and converts an old-form file. Then shows the start card. | The gaps in the topic file | no | always |
+| Step 1: Load the guardrails and the topic file | tool | Calls `preplan_context` to load the plan guardrails and to create the topic file, or to add the absent section headings. Prints a link to the topic file. | The guardrails and the topic file path | no | always |
+| Step 2: Read the topic file | skill | Reads the topic file, sets the status to `in progress` and converts an old-form file. On a new topic file it writes the argument as an `idea:` note. It lists the notes of an earlier run as not checked. Then shows the start card. | The gaps in the topic file | no | always |
 | Step 3: Ask one question | skill | Asks one question about the first gap and writes the answer into its section. It asks one contract question at a time, for the first live proposal with no contract answer. | An updated topic file section | no | until no section is empty or the user is done |
-| Step 4: Check the proposals against the guardrails | skill | Checks each live proposal against the guardrails. It reworks or drops a proposal that breaks an `error` guardrail. It removes the numbers of dropped and moved proposals from `Contracts` and writes the new shapes of a reworked proposal there (see [Effect on the Contracts section](preplan/guardrail-check.md#effect-on-the-contracts-section)). It tells you about each number in `Contracts` that is not a live proposal. It shows the check card. It goes on to the handoff only when each live proposal has a contract answer. | A topic file with a `**Guardrail check:**` line | no | after each Step 3 answer |
-| Step 5: Hand off to plan | skill | Sets the status to `ready for plan`, shows the end card and asks what to do next: start `/sdlc:plan`, start a new idea, or stop. When `openspec/config.yaml` exists, it also offers `Check against OpenSpec`: it prints the report of `/sdlc:verify-requirements`, changes no file and asks again (see [Hand off to plan](preplan/dialogue.md#hand-off-to-plan)). | A topic file with the status `ready for plan` | no | the check passes with a contract answer for each live proposal and no empty section, or you choose the handoff with empty sections |
+| Step 4: Check the proposals against the guardrails | skill | Checks each live proposal against the guardrails. It writes the Decisions section after each answer to a warning question. It reworks or drops a proposal that breaks an `error` guardrail. It removes the numbers of dropped and moved proposals from `Contracts` and writes the new shapes of a reworked proposal there (see [Effect on the Contracts section](preplan/guardrail-check.md#effect-on-the-contracts-section)). It tells you about each number in `Contracts` that is not a live proposal. It goes on to the handoff only when each live proposal has a contract answer. | A topic file with a `**Guardrail check:**` line | no | after each Step 3 answer |
+| Step 5: Hand off to plan | skill | Deletes the Working notes before it sets the status. Then it sets the status to `ready for plan`, shows the end card and asks what to do next: start `/sdlc:plan`, start a new idea, or stop. When `openspec/config.yaml` exists, it also offers `Check against OpenSpec`: it prints the report of `/sdlc:verify-requirements`, changes no file and asks again (see [Hand off to plan](preplan/dialogue.md#hand-off-to-plan)). | A topic file with the status `ready for plan` | no | the check passes with a contract answer for each live proposal and no empty section, or you choose the handoff with empty sections |
 
 ### Run facts
 
 | Fact | Value |
 |---|---|
 | Starts | With `/sdlc:preplan [topic]`. The skill creates or reopens the topic file of the topic. |
-| Ends | After Step 5, when the user starts plan, starts a new idea or stops. The user can cancel at any step, and the status becomes `paused`. When the user stops, starts a different new idea or cancels the new topic question, the skill prints the [next-step message](preplan/dialogue.md#next-step-message). |
+| Ends | After Step 5, when the user starts plan, starts a new idea or stops. The user can cancel at any step, and the status becomes `paused`. A tool error in Step 1 or Step 2, the `idea:` note write included, stops the run without `paused`: the status stays as the file holds it. A failed Working notes delete in Step 5 stops before the `ready for plan` write, so the status stays `in progress`. When the user stops, starts a different new idea or cancels the new topic question, the skill prints the [next-step message](preplan/dialogue.md#next-step-message). |
 | Asks the user | One question at a time, for the topic when it is absent and then for each gap in the topic file. |
 | Resume | Run `/sdlc:preplan <topic>` again. The topic file is the only state, so the skill continues from it. |
 
@@ -57,7 +57,6 @@ The chat shows a status card of the topic. A client that shows no cards prints t
 | Moment | Card |
 |---|---|
 | The dialogue starts | start card |
-| A guardrail check ends | snapshot card |
 | The topic is ready or paused, or the `paused` write fails | end card |
 
 The first card error of a run prints one warning line. A later card error prints nothing. The dialogue continues. See [the card tool](../dashboard.md#the-dashboard_card-tool).

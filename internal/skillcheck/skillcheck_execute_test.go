@@ -507,15 +507,14 @@ func TestExecuteSkillsInstructionsText(t *testing.T) {
 }
 
 // TestExecuteSkillRunCardRule pins the run card rule of the execute skill: the
-// wave card call, the text fallback, the skip lines of the direct route and of
-// a resumed run (each at its own trigger point), and the end card at each hard
-// stop after the start card.
+// text fallback, the skip lines of the direct route and of a resumed run (each
+// at its own trigger point), the end card at each hard stop after the start
+// card, and the absence of a wave card.
 func TestExecuteSkillRunCardRule(t *testing.T) {
 	const label = "skills/execute/SKILL.md"
 	skill := executeSkillsReadFile(t, filepath.Join(executeSkillsRepoRoot(t), "skills", "execute", "SKILL.md"))
 
 	for _, want := range []string{
-		`Wave card: in stage 6, after the progress report, only when another wave follows, call dashboard_card({ runId: "<same>", snapshot: true }).`,
 		"Then print the text field unchanged in a code block. The communication style does not apply to it.",
 		"Make the code fence longer than the longest run of backticks in the text",
 		"If the result has dashboardUrl, the text already ends with the link: make no ensure call",
@@ -534,7 +533,13 @@ func TestExecuteSkillRunCardRule(t *testing.T) {
 	} {
 		hardenSkillsAssertOnce(t, label, skill, want)
 	}
-	for _, gone := range []string{"no more card calls", "Ensure on a running server returns its link and starts nothing"} {
+	for _, gone := range []string{
+		"no more card calls",
+		"Ensure on a running server returns its link and starts nothing",
+		"Wave card",
+		"snapshot: true",
+		"wave card, only when another wave follows",
+	} {
 		if strings.Contains(skill, gone) {
 			t.Errorf("%s: the old rule %q must be gone", label, gone)
 		}

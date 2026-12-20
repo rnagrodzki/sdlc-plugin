@@ -1840,6 +1840,65 @@ func TestVerifyRequirementsContextTopicSummary(t *testing.T) {
 	}
 }
 
+// TestVerifyRequirementsContext_WorkingNotesAndPlanLine pins that a Working
+// notes section and a Plan line change nothing in the structure findings and
+// the open questions of a topic file: the structure rules loop over the
+// skeleton sections only, and the Plan line sits in the head.
+func TestVerifyRequirementsContext_WorkingNotesAndPlanLine(t *testing.T) {
+	const notes = "\n## Working notes\n\n" +
+		"- idea: Split the check in two parts.\n" +
+		"- finding: The write tool already skips the section.\n" +
+		"- draft: The Goal is a check that reads only statements.\n" +
+		"- check in progress: Decision 2 against the guardrails.\n"
+	const questions = "\n## Open questions\n\n- Who owns the check?\n- What is the size limit?\n"
+	const planLine = "**Status:** planned\n\n**Plan:** /Users/dev/.claude/plans/2026-11-13-idea-verification.md\n"
+
+	skeleton := preplanSkeletonFor("idea verification")
+	withPlan := strings.Replace(skeleton, "**Status:** in progress\n", planLine, 1)
+	if withPlan == skeleton {
+		t.Fatal("the fixture must change the Status line")
+	}
+
+	run := func(t *testing.T, content string) PlanSupportOut {
+		t.Helper()
+		root := t.TempDir()
+		root = writeGuardrailsRoot(t, root, 1)
+		writePreplanTopic(t, root, "2026-11-13-idea-verification.md", content)
+		out, err := planSupportCore(root, root, verifyIn("topic", "idea verification"))
+		if err != nil {
+			t.Fatalf("verify_requirements_context: %v", err)
+		}
+		if out.StructureFindings == nil || out.OpenQuestions == nil {
+			t.Fatalf("structureFindings and openQuestions must be present: %v, %v", out.StructureFindings, out.OpenQuestions)
+		}
+		return out
+	}
+
+	base := run(t, skeleton+questions)
+	if len(*base.StructureFindings) == 0 {
+		t.Fatal("the base topic file must give structure findings, so the comparison is not empty")
+	}
+	if len(*base.OpenQuestions) != 2 {
+		t.Fatalf("base openQuestions = %v, want 2 bullets", *base.OpenQuestions)
+	}
+
+	for _, tc := range []struct{ name, content string }{
+		{"working notes", skeleton + notes + questions},
+		{"plan line", withPlan + questions},
+		{"working notes and plan line", withPlan + notes + questions},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := run(t, tc.content)
+			if !reflect.DeepEqual(*got.StructureFindings, *base.StructureFindings) {
+				t.Errorf("structureFindings = %v, want %v", *got.StructureFindings, *base.StructureFindings)
+			}
+			if !reflect.DeepEqual(*got.OpenQuestions, *base.OpenQuestions) {
+				t.Errorf("openQuestions = %v, want %v", *got.OpenQuestions, *base.OpenQuestions)
+			}
+		})
+	}
+}
+
 // TestVerifyRequirementsContextInputSchema checks the jsonschema descriptions
 // of the two input fields: both start with "Plain text", and the byte limit of
 // verifyValue is verifyValueMaxBytes.

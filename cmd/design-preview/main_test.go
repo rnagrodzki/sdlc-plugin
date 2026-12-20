@@ -533,6 +533,9 @@ func TestMainBinary(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		cmd := exec.Command(bin)
 		cmd.Dir = dir
+		// The program prints git's own error text. LC_ALL=C keeps that text in
+		// English, so the "not a git repository" check passes in any locale.
+		cmd.Env = append(os.Environ(), "LC_ALL=C")
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
 		err := cmd.Run()
 		var exitErr *exec.ExitError

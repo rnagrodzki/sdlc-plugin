@@ -1249,6 +1249,7 @@ details[open] > summary .chev { transform: rotate(90deg); }
 .pp-progress { color: var(--signal-amber); }
 .pp-ready { color: var(--signal-green); }
 .pp-paused, .pp-unknown { color: var(--rail); }
+.pp-planned { color: var(--signal-green); }
 /* The status menu of a row: it looks like the status tag, with a caret and a frame on hover or focus.
    The caret is drawn with borders: a data URI SVG needs an xmlns URL, and the page loads no URL. */
 .pp-set { position: relative; align-items: center; gap: 4px; }
