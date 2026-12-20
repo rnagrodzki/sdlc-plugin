@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.7.0] - 2026-12-20
+
+### RC 1
+
+- Session start and commit add the missing ignore rules to `.sdlc-v2/.gitignore`, so existing projects need no `/sdlc:setup` run to commit items
+- The item commit includes `.sdlc-v2/.gitignore` when its only change is these rules
+- When another ignore rule hides the items, the message names the file, the line and the rule to remove
+
+### RC 2
+
+- Add the releases-off rule: a repository with both release switches off makes no releases.
+- Make `pr`, `ship` and `scaffold_ci` follow the releases-off rule.
+- Add instruction lists, with a Setup editor and dashboard save and release status.
+- Update docs, the documentation site and OpenSpec specs for these changes.
+
+### RC 3
+
+- Preplan topic files keep Working notes between sessions and store each dialogue piece at once
+- Plan marks used topic files as planned; status list and Preplans tab show the new status
+- Dashboard drops plan, execute, ship step cards and the preplan check card; topic card shows the new fields
+- New guardrails for lookups, failed writes and output shapes
+- Preplan persistence OpenSpec change archived and specs synced
+- OpenSpec specs place Working notes before Open questions, matching the code
+- Design-preview binary test runs with LC_ALL=C so it passes under non-English git locales
+- AGENTS.md adds a Migrations rule: no migration code between skills and scripts
+
+### RC 4
+
+- New `research` skill and `research` MCP tool: store, check, note, merge and delete research findings.
+- New `stats` skill reporting skill usage and wait times.
+- `plan` and `preplan` now run a research step before drafting.
+- Dashboard gains Research and Stats tabs, a research card, and phase rows in run history.
+- A hook logs skill usage and session waits.
+- Docs and site pages added for the new skills.
+
 ## [0.6.7] - 2026-12-14
 
 ### RC 1
