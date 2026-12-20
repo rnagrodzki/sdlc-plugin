@@ -1025,8 +1025,7 @@ func TestPlanSkillRunCardRule(t *testing.T) {
 		"\n**Run card rule:**\n",
 		"Run card (best effort): in every client, for each plan run that passes the step 0 checkpoint.\n",
 		`Start card: after the step 0 checkpoint, call dashboard_card({ runId: "<runId>" }).`,
-		`Draft card: after the step 3 checkpoint, before the lane dispatch, call dashboard_card({ runId: "<runId>", snapshot: true }).`,
-		`Round card: after each Round record call, also when that call failed, call dashboard_card({ runId: "<runId>", snapshot: true }). Exception: after the error plan run <runId> not found, make no card call and follow the gone run state line below.`,
+		"No card after the step 3 checkpoint and none after a Round record call.\n",
 		`End card: call dashboard_card({ runId: "<runId>", final: true }) once, at each exit after the start card, before the last message of that exit.`,
 		"If the run ends before the start card, make no card call and print one line: Run card: not shown, the run did not start.\n",
 		"If the run state is gone and a new plan starts, print one line: Run card: the old run gets no end card. The new run gets its own cards.\n",
@@ -1044,15 +1043,14 @@ func TestPlanSkillRunCardRule(t *testing.T) {
 		"Then continue. A card error never stops the plan and never counts as a gate try.\n",
 		"After a context compaction at checkpoint 0, if you cannot tell that the start card was shown, skip it and print one line: Run card: start card not shown after a compaction.\n",
 		"After a context compaction at checkpoint 1 or later, the start card is already in the chat: show no second one and print no line.\n",
-		"After each compaction, make the other card calls of this rule.\n",
+		"After each compaction, make the end card call of this rule.\n",
 
 		// The card points. Each pin holds the text next to the call, so a
 		// card that moves away from its state write fails the test.
 		"data: { step: \"0\", iteration: 0 } })`.\n\n**Run card rule:**",
 		"make no card call.\n\nShow the start card (**Run card rule**).\n\n**Conclude question:**",
-		"`expectedWriters` lists only lane agents. Then show the draft card (**Run card rule**).\n\n**Inline gate check",
-		"Show the round card (**Run card rule**). An Approved round gets its round card in Step 5, next to its own Round record call.\n\nRe-dispatch the reviewer",
-		"(defined in Step 6) with `found: 0` and `fixed: 0`. Then show the round card (**Run card rule**).",
+		"`expectedWriters` lists only lane agents.\n\n**Inline gate check",
+		"(defined in Step 6) with `found: 0` and `fixed: 0`. `findings` is `[]` after round 1.",
 		"\n3. Show the end card (**Run card rule**).\n4. Print the `notStopped` ids",
 		"with `unknown` for absent data.\n\nShow the end card (**Run card rule**).\n\n**Plan mode:**",
 
@@ -1089,6 +1087,14 @@ func TestPlanSkillRunCardRule(t *testing.T) {
 			t.Errorf("%s: Conclude stop rule: %q is missing or out of order", rel, step)
 		}
 		last = at
+	}
+
+	// The draft card and the round card are gone: no step 3 or round call
+	// shows a card, and no call asks for a snapshot card.
+	for _, gone := range []string{"Draft card", "Round card", "draft card", "round card", "snapshot: true"} {
+		if strings.Contains(content, gone) {
+			t.Errorf("%s: must not hold %q", rel, gone)
+		}
 	}
 
 	// The rule makes no dashboard call: ensure writes files.

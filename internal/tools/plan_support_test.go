@@ -5764,7 +5764,7 @@ func TestPreplanContractGaps(t *testing.T) {
 
 // preplanWriteDescriptionPinned is the preplan_write line of the tool
 // description, word for word.
-const preplanWriteDescriptionPinned = "- preplan_write: Replace one section body or the Status line of an existing topic file. Requires topic, and section with content, or topicStatus. content is required with section and not allowed without it; an empty string counts as content. section, content and topicStatus sent with another action return DomainError. It finds and reads the file as preplan_check does and never creates one. It checks content against the topic-file format rules and refuses a body that breaks one, with the rule id. Before the check it changes each CR LF in content to LF and removes the final line ends; the rules, the 65536-byte limit of rule P1 included, check that value, and the file stores it with the line ends of the file. It replaces the body under the first matching section heading, adds an absent Open questions section after Decisions, and deletes the Open questions or Guardrail check section when content is empty. When section is the last section and a code fence in its body never closes, the replace or the delete runs to the end of the file: it also removes the text after the fence, each ## heading that the fence hides included. summary gives the line count of the old body. It replaces the first Status line in the first 4096 bytes, else inserts one before the Started line, else after the title line, else as the first line. summary names each extra heading or Status line that stays. It writes a temp file and renames it, and the file keeps its mode. topicStatus ready for plan also lists the preplan folder and reads the first 4096 bytes of each other topic file there (the newest 100). It returns readyTopicFiles (this file first, then up to 3 other ready files, newest first) and readyLeftOut. A failed list or head read of another file does not fail the call: summary names it. Returns preplanFile, written, readyTopicFiles, readyLeftOut, summary, next. A bad input or a broken rule returns DomainError and writes nothing. A missing file, a link or a file that is not regular returns DomainError. Two matching files, a file over 8 MiB, a write that would make it larger than 8 MiB, or a section heading that is absent or hidden by an open fence returns DataError. A list failure of the preplan folder, or a preplan folder that holds more than 10000 names, returns InfraError. An Lstat, read or write failure of the topic file returns InfraError and leaves the file as it was. A dangling link at the preplan folder returns InfraError."
+const preplanWriteDescriptionPinned = "- preplan_write: Replace one section body or the Status line of an existing topic file. Requires topic, and section with content, or topicStatus. content is required with section and not allowed without it; an empty string counts as content. section, content and topicStatus sent with another action return DomainError. It finds and reads the file as preplan_check does and never creates one. It checks content against the topic-file format rules and refuses a body that breaks one, with the rule id. Before the check it changes each CR LF in content to LF and removes the final line ends; the rules, the 65536-byte limit of rule P1 included, check that value, and the file stores it with the line ends of the file. It replaces the body under the first matching section heading, adds an absent Working notes section after Decisions, adds an absent Open questions section after Working notes (else after Decisions), and deletes the Open questions, Guardrail check or Working notes section when content is empty. When section is the last section and a code fence in its body never closes, the replace or the delete runs to the end of the file: it also removes the text after the fence, each ## heading that the fence hides included. summary gives the line count of the old body. It replaces the first Status line in the first 4096 bytes, else inserts one before the Started line, else after the title line, else as the first line. summary names each extra heading or Status line that stays. It writes a temp file and renames it, and the file keeps its mode. topicStatus ready for plan also lists the preplan folder and reads the first 4096 bytes of each other topic file there (the newest 100). It returns readyTopicFiles (this file first, then up to 3 other ready files, newest first) and readyLeftOut. A failed list or head read of another file does not fail the call: summary names it. Returns preplanFile, written, readyTopicFiles, readyLeftOut, summary, next. A bad input or a broken rule returns DomainError and writes nothing. A missing file, a link or a file that is not regular returns DomainError. Two matching files, a file over 8 MiB, a write that would make it larger than 8 MiB, or a section heading that is absent or hidden by an open fence returns DataError. A list failure of the preplan folder, or a preplan folder that holds more than 10000 names, returns InfraError. An Lstat, read or write failure of the topic file returns InfraError and leaves the file as it was. A dangling link at the preplan folder returns InfraError."
 
 // verifyRequirementsContextDescriptionPinned is the verify_requirements_context
 // line of the tool description, word for word.
@@ -5965,6 +5965,36 @@ var preplanWriteSectionCases = []preplanWriteSectionCase{
 		[]PlanSupportIn{preplanWriteIn("Open questions", "", "")},
 		preplanWriteSkeleton + "\n", []string{"Open questions"},
 		"The old body held a code fence that never closed, so the write deleted the text up to the end of the file.", preplanWriteNextWritten, 1},
+	{"Working notes on an absent section", preplanWriteSkeleton,
+		[]PlanSupportIn{preplanWriteIn("Working notes", "- idea: login with a code\n- draft: #1 send the code by mail", "")},
+		preplanWriteSkeleton + "\n## Working notes\n\n- idea: login with a code\n- draft: #1 send the code by mail\n", []string{"Working notes"}, "Added the ## Working notes section after ## Decisions.", preplanWriteNextWritten, 1},
+	{"Working notes on an absent section, Open questions stays after it", preplanWriteSkeleton + "\n## Open questions\n\n- Which tab?\n",
+		[]PlanSupportIn{preplanWriteIn("Working notes", "- idea: a", "")},
+		preplanWriteSkeleton + "\n## Working notes\n\n- idea: a\n\n## Open questions\n\n- Which tab?\n", []string{"Working notes"}, "Added the ## Working notes section after ## Decisions.", preplanWriteNextWritten, 1},
+	{"Working notes replaced", preplanWriteSkeleton + "\n## Working notes\n\n- idea: old\n",
+		[]PlanSupportIn{preplanWriteIn("Working notes", "- finding: new", "")},
+		preplanWriteSkeleton + "\n## Working notes\n\n- finding: new\n", []string{"Working notes"}, "Replaced the body of ## Working notes.", preplanWriteNextWritten, 1},
+	{"empty content on Working notes", preplanWriteSkeleton + "\n## Working notes\n\n- idea: old\n",
+		[]PlanSupportIn{preplanWriteIn("Working notes", "", "")},
+		preplanWriteSkeleton + "\n", []string{"Working notes"}, "Deleted the ## Working notes section.", preplanWriteNextWritten, 1},
+	{"empty content on Working notes keeps the Open questions section", preplanWriteSkeleton + "\n## Working notes\n\n- idea: old\n\n## Open questions\n\n- Which tab?\n",
+		[]PlanSupportIn{preplanWriteIn("Working notes", "", "")},
+		preplanWriteSkeleton + "\n## Open questions\n\n- Which tab?\n", []string{"Working notes"}, "Deleted the ## Working notes section.", preplanWriteNextWritten, 1},
+	{"empty content on an absent Working notes", preplanWriteSkeleton,
+		[]PlanSupportIn{preplanWriteIn("Working notes", "", "")},
+		preplanWriteSkeleton, []string{}, "Nothing changed in ## Working notes: the section is absent and content is empty.", preplanWriteNextNoop, 0},
+	{"Working notes on a file whose last line has no line end", preplanWriteNoEOL,
+		[]PlanSupportIn{preplanWriteIn("Working notes", "- idea: a", "")},
+		preplanWriteNoEOL + "\n\n## Working notes\n\n- idea: a\n", []string{"Working notes"}, "Added the ## Working notes section after ## Decisions.", preplanWriteNextWritten, 1},
+	{"Open questions on an absent section goes after Working notes", preplanWriteSkeleton + "\n## Working notes\n\n- idea: a\n",
+		[]PlanSupportIn{preplanWriteIn("Open questions", "- Which tab?", "")},
+		preplanWriteSkeleton + "\n## Working notes\n\n- idea: a\n\n## Open questions\n\n- Which tab?\n", []string{"Open questions"}, "Added the ## Open questions section after ## Working notes.", preplanWriteNextWritten, 1},
+	{"Open questions on an absent section goes after Working notes, a later section stays after it", preplanWriteSkeleton + "\n## Working notes\n\n- idea: a\n\n## Notes\n\nx\n",
+		[]PlanSupportIn{preplanWriteIn("Open questions", "- Which tab?", "")},
+		preplanWriteSkeleton + "\n## Working notes\n\n- idea: a\n\n## Open questions\n\n- Which tab?\n\n## Notes\n\nx\n", []string{"Open questions"}, "Added the ## Open questions section after ## Working notes.", preplanWriteNextWritten, 1},
+	{"Working notes then Open questions in two calls", preplanWriteSkeleton,
+		[]PlanSupportIn{preplanWriteIn("Open questions", "- Which tab?", ""), preplanWriteIn("Working notes", "- idea: a", "")},
+		preplanWriteSkeleton + "\n## Working notes\n\n- idea: a\n\n## Open questions\n\n- Which tab?\n", []string{"Working notes"}, "Added the ## Working notes section after ## Decisions.", preplanWriteNextWritten, 2},
 	{"a section and the status in one write", preplanWriteSkeleton,
 		[]PlanSupportIn{preplanWriteIn("Decisions", preplanWriteRowsA, preplanStatusPaused)},
 		strings.Replace(preplanWriteSkeletonHead, "in progress", "paused", 1) + preplanWriteRowsA + "\n", []string{"Decisions", "Status"}, "Set the Status line to paused. Old status: in progress.", preplanWriteNextPaused, 1},
@@ -6369,10 +6399,10 @@ var preplanWriteErrorCases = []preplanWriteErrorCase{
 	{"no section and no topicStatus", preplanWriteSkeleton, preplanWriteIn("", "", ""), preplanErrWant{"domain",
 		"preplan_write: nothing to write", "Add section and content, or add topicStatus."}},
 	{"unknown section", preplanWriteSkeleton, preplanWriteIn("Notes", "x", ""), preplanErrWant{"domain",
-		`preplan_write: section "Notes" is not a topic-file section`, "Use one of: Goal, Problem and benefit, Users and effect, Risk if wrong, Non-goals, Flows, Contracts, Decisions, Open questions, Guardrail check."}},
+		`preplan_write: section "Notes" is not a topic-file section`, "Use one of: Goal, Problem and benefit, Users and effect, Risk if wrong, Non-goals, Flows, Contracts, Decisions, Working notes, Open questions, Guardrail check."}},
 	{"section with no content", preplanWriteSkeleton, PlanSupportIn{Action: preplanWriteAction, Topic: "auth flow", Section: "Decisions"}, preplanErrWant{"domain",
 		"preplan_write: section needs content",
-		"Add content with the full new body of section. Send content as an empty string only to clear the body, or to delete the Open questions or Guardrail check section. Flows and Contracts refuse an empty string (rules P10 and P12)."}},
+		"Add content with the full new body of section. Send content as an empty string only to clear the body, or to delete the Open questions, Guardrail check or Working notes section. Flows and Contracts refuse an empty string (rules P10 and P12)."}},
 	{"an empty content with no section", preplanWriteSkeleton, PlanSupportIn{Action: preplanWriteAction, Topic: "auth flow", Content: preplanContentPtr(""), TopicStatus: preplanStatusPaused}, preplanErrWant{"domain",
 		"preplan_write: content needs section", "Add section with the name of the section to write, or remove content."}},
 	{"topicStatus not in the 3 values", preplanWriteSkeleton, preplanWriteIn("", "", "done"), preplanErrWant{"domain",
@@ -6385,6 +6415,23 @@ var preplanWriteErrorCases = []preplanWriteErrorCase{
 		`preplan_write: section "Decisions" not found in {file}`, preplanWriteNotFoundSuggestion}},
 	{"Open questions with no Decisions section", preplanParityNoHeadings, preplanWriteIn("Open questions", "- q", ""), preplanErrWant{"data",
 		`preplan_write: section "Decisions" not found in {file}`, preplanWriteNotFoundSuggestion}},
+	{"Working notes with a line that has no tag", preplanWriteSkeleton, preplanWriteIn("Working notes", "- idea: a\n- note: b", ""), preplanErrWant{"domain",
+		`preplan_write: Section "Working notes" breaks rule P13: line 2 is not "- <tag> <text>" with a tag of idea:, finding:, draft:, check in progress:`,
+		"Write each Working notes line as - idea:, - finding:, - draft: or - check in progress: and the text, then call preplan_write again."}},
+	{"Working notes with a body of only spaces", preplanWriteSkeleton, preplanWriteIn("Working notes", "   \n  ", ""), preplanErrWant{"domain",
+		`preplan_write: Section "Working notes" breaks rule P13: the body holds no note`,
+		"Write at least one note, or send empty content to delete the section."}},
+	{"Working notes with no content, the file has the section", preplanWriteSkeleton + "\n## Working notes\n\n- idea: a\n", PlanSupportIn{Action: preplanWriteAction, Topic: "auth flow", Section: "Working notes"}, preplanErrWant{"domain",
+		"preplan_write: section needs content",
+		"Add content with the full new body of section. Send content as an empty string only to clear the body, or to delete the Open questions, Guardrail check or Working notes section. Flows and Contracts refuse an empty string (rules P10 and P12)."}},
+	{"Working notes with no Decisions section", preplanParityNoHeadings, preplanWriteIn("Working notes", "- idea: a", ""), preplanErrWant{"data",
+		`preplan_write: section "Decisions" not found in {file}`, preplanWriteNotFoundSuggestion}},
+	{"Working notes after a last Decisions section that holds an open fence", preplanWriteSkeleton + "```\nopen\n", preplanWriteIn("Working notes", "- idea: a", ""), preplanErrWant{"data",
+		`preplan_write: section "Working notes" not found in {file}`,
+		"Send the full body of ## Decisions with preplan_write, with the fence closed. The write replaces the text up to the end of the file. Then call preplan_write again with section Working notes and the same content."}},
+	{"Open questions after a last Working notes section that holds an open fence", preplanWriteSkeleton + "\n## Working notes\n\n```\nopen\n", preplanWriteIn("Open questions", "- q", ""), preplanErrWant{"data",
+		`preplan_write: section "Open questions" not found in {file}`,
+		"Send the full body of ## Working notes with preplan_write, with the fence closed. The write replaces the text up to the end of the file. Then call preplan_write again with section Open questions and the same content."}},
 	{"Open questions after a last Decisions section that holds an open fence", preplanWriteSkeleton + "```\nopen\n", preplanWriteIn("Open questions", "- q", ""), preplanErrWant{"data",
 		`preplan_write: section "Open questions" not found in {file}`,
 		"Send the full body of ## Decisions with preplan_write, with the fence closed. The write replaces the text up to the end of the file. Then call preplan_write again with section Open questions and the same content."}},
@@ -6896,6 +6943,7 @@ func TestPreplanRuleSuggestions(t *testing.T) {
 		{"P9", `"- "`},
 		{"P10", preplanAllowedClassDefs[1]},
 		{"P11", "content as an empty string"},
+		{"P13", "Write each Working notes line as - idea:, - finding:, - draft: or - check in progress: and the text"},
 		{"P12", "Send one labelled block for each contract: a label line **#<id>[, #<id>] <Kind>: <name>**, for example **#2 Endpoint: POST /api/topics**, " +
 			"where Kind is one of Endpoint, Data, Config, Message, then a code fence or a table right below it. " +
 			"Put each live proposal with no contract on one line such as No contract: #3, #5. The error detail names the line to fix" + preplanWriteAgain},
@@ -6915,6 +6963,8 @@ func TestPreplanRuleSuggestions(t *testing.T) {
 		{preplanContractsSection, "No contract: #3, #5."},
 		{preplanDecisionsSection, preplanDecisionsHeader + "| 4 | A | B |\n\nSmallest cut: all."},
 		{preplanGuardrailCheckSection, ""},
+		{preplanWorkingNotesSection, "- idea: a\n- check in progress: b"},
+		{preplanWorkingNotesSection, ""},
 	} {
 		if err := preplanCheckSection(ok.section, ok.body); err != nil {
 			t.Errorf("preplanCheckSection(%q, %q) = %v, want nil", ok.section, ok.body, err)
@@ -6979,7 +7029,7 @@ func TestPreplanWriteNotFoundFollowOnce(t *testing.T) {
 		root := t.TempDir()
 		file := writePreplanTopic(t, root, "auth-flow.md", preplanWriteSkeleton+"```\nopen\n")
 		_, err := planSupportCore(root, root, preplanWriteIn("Open questions", "- q", ""))
-		wantPreplanErr(t, err, preplanErrWant{"data", `preplan_write: section "Open questions" not found in ` + file, preplanFencedSuggestion})
+		wantPreplanErr(t, err, preplanErrWant{"data", `preplan_write: section "Open questions" not found in ` + file, preplanFencedSuggestion(preplanDecisionsSection, preplanOpenQuestionsSection)})
 		// preplan_context cannot fix this file: every skeleton heading is there.
 		ctx, err := planSupportCore(root, root, PlanSupportIn{Action: preplanContextAction, Topic: "auth flow"})
 		if err != nil || ctx.AddedSections == nil || len(*ctx.AddedSections) != 0 {

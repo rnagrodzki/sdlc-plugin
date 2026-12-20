@@ -282,8 +282,7 @@ Call `plan_mark({ marker: "checkpoint", runId: "<runId>", path: "", data: { step
 ```text
 Run card (best effort): in every client, for each plan run that passes the step 0 checkpoint.
 Start card: after the step 0 checkpoint, call dashboard_card({ runId: "<runId>" }).
-Draft card: after the step 3 checkpoint, before the lane dispatch, call dashboard_card({ runId: "<runId>", snapshot: true }).
-Round card: after each Round record call, also when that call failed, call dashboard_card({ runId: "<runId>", snapshot: true }). Exception: after the error plan run <runId> not found, make no card call and follow the gone run state line below.
+No card after the step 3 checkpoint and none after a Round record call.
 End card: call dashboard_card({ runId: "<runId>", final: true }) once, at each exit after the start card, before the last message of that exit.
 If the run ends before the start card, make no card call and print one line: Run card: not shown, the run did not start.
 If the run state is gone and a new plan starts, print one line: Run card: the old run gets no end card. The new run gets its own cards.
@@ -301,7 +300,7 @@ Print <error text> in a code span with more backticks than the longest run of ba
 Then continue. A card error never stops the plan and never counts as a gate try.
 After a context compaction at checkpoint 0, if you cannot tell that the start card was shown, skip it and print one line: Run card: start card not shown after a compaction.
 After a context compaction at checkpoint 1 or later, the start card is already in the chat: show no second one and print no line.
-After each compaction, make the other card calls of this rule.
+After each compaction, make the end card call of this rule.
 ```
 
 **End card exits:** The run shows the end card once, at the first of these exits that it reaches after the start card. No other exit shows it.
@@ -816,7 +815,7 @@ full syntax and when to use it.
 
 **Re-anchor:** Re-read the plan file before dispatching lanes. The file — not your memory of it — is the source of truth.
 
-**Checkpoint:** Before the dispatch, call `plan_mark({ marker: "checkpoint", runId: "<runId>", path: "", data: { step: "3", iteration: <iteration>, expectedWriters: [<every dispatched lane writer, lane-<lanes[i].name>-r<iteration> for each lane in lanes[]>] } })`. The gate checks are not writers: `expectedWriters` lists only lane agents. Then show the draft card (**Run card rule**).
+**Checkpoint:** Before the dispatch, call `plan_mark({ marker: "checkpoint", runId: "<runId>", path: "", data: { step: "3", iteration: <iteration>, expectedWriters: [<every dispatched lane writer, lane-<lanes[i].name>-r<iteration> for each lane in lanes[]>] } })`. The gate checks are not writers: `expectedWriters` lists only lane agents.
 
 **Inline gate check (G5, G6, G13, G15):** before the lane dispatch, judge these four warning gates in the main session. Each issue is advisory.
 - **G5 — Context sufficiency:** each task can be built without the plan file. A task that needs other tasks' text to understand its scope is an issue.
@@ -1173,7 +1172,7 @@ After the merge step, assemble the `## Verification Scorecard` section in the pl
 4. **Write the scorecard section** to the plan file. Placement: immediately after the last Task block, or after `## Suggested Review Dimensions` when that section exists, or after `## Guardrail Compliance` if no Suggested Review Dimensions. REGENERATE (replace) on each iteration — do not append a second copy.
 
 **Review loop:**
-- Approved → first make the **Round record** call (defined in Step 6) with `found: 0` and `fixed: 0`. Then show the round card (**Run card rule**). `findings` is `[]` after round 1. In round 1, `findings` holds only the Step 3 guardrail entries (`fixed: true`), as the Round record says. `found` and `fixed` never count the Step 3 findings. Step 6 fixes are a no-op; run the end of Step 6 (**Create-flow authoring**), then proceed to Step 6.5
+- Approved → make the **Round record** call (defined in Step 6) with `found: 0` and `fixed: 0`. `findings` is `[]` after round 1. In round 1, `findings` holds only the Step 3 guardrail entries (`fixed: true`), as the Round record says. `found` and `fixed` never count the Step 3 findings. Step 6 fixes are a no-op; run the end of Step 6 (**Create-flow authoring**), then proceed to Step 6.5
 - Issues found before round `reviewLoop.maxRounds` → go to Step 6
 - Round `reviewLoop.maxRounds` (5) ends with blocking issues → go to Step 6 like any other Issues found round: the fix pass runs and the **Round record** call (defined in Step 6) records the real `fixed` count. After the Round record, Step 6 does not re-dispatch: it asks about each open finding, as described here. Context: the review loop ran `reviewLoop.maxRounds` fix/re-review passes and the last round's fixes are not re-reviewed — before asking, summarize what failed (the union of blocking findings across all lenses in the last round, and which of them the last fix pass fixed), scaled to `style.audience`, so the user isn't choosing blind. An open finding is a blocking issue of the last round's `allIssues` that the last fix pass did not fix (`fixed: false` in its Round record).
   For each open blocking finding, ask one question, in batches of 4 for each AskUserQuestion call. Each question has 3 choices:
@@ -1222,8 +1221,6 @@ For a lane issue, use the reason split of Step 4 **Synthetic lane issues**:
 Before rewriting the plan file with fixes, call `plan_support({action: "material_snapshot", filePath: planPath})` and store the returned `snapshotPath`. After the rewrite, call `plan_support({action: "material_compare", filePath: planPath, snapshotPath: <snapshotPath>})`. The tool compares all seven structural dimensions (task count, deviations rows, files-set, contracts, depends-on, key decisions, openspec-task mapping) and returns `material` (boolean) and `triggers` (list of fired trigger descriptions). If `material` is true, set `materialChangeDetected = true`. Wording-only and formatting-only fixes are NOT material (R64).
 
 **Round record:** Call `plan_mark({ marker: "review-round", runId: "<runId>", path: "", data: { round: <counter>, mergedStatus: "<mergedStatus>", found: <blockingCount>, fixed: <blocking issues fixed in this pass>, lenses: [{ name: "<lens>", verdict: "Approved|Issues Found" }, …], findings: [{ id: "<allIssues[].id>", fixed: <bool> }, …] } })`. `<counter>` is the iteration counter after the Step 5 increment (completed rounds), not `<iteration>`. `<mergedStatus>` and `<blockingCount>` are the `mergedStatus` and `blockingCount` of this round's `merge_results` call; `found` is `blockingCount` only. Give one `lenses` entry for each lens in `lensResults[]` (`name` = the lens, `verdict` = its `status` written as exactly `Approved` or `Issues Found`). A single reviewer (fewer than 8 tasks) gives `lenses: [{ name: "all", verdict: "<mergedStatus>" }]`. Lanes of a merged re-dispatch are not lenses; leave them out. Give one `findings` entry for each blocking issue in this round's `allIssues` (`id` = its `id`, `fixed` = `true` when this pass fixed it). Step 5 Approved and Step 6 use this same source; an Approved round has no blocking issue, so it gives no `allIssues` entry. `found` and `fixed` count only this round's blocking issues, never the Step 3 findings. In round 1, also add each `id` of the `S3-guardrail-findings` evidence item (Step 3) with `fixed: true`: read the item with `plan_support({ action: "evidence_get", runId: "<runId>", ids: ["S3-guardrail-findings"] })`. The result renders the item as a Markdown block; its body is the text after the `- summary:` line. Parse that body as a JSON array of `{id, gateId}`. Skip a Step 3 `id` that is already in the list: the tool rejects a repeated `id`. Fallback: when the result lists `S3-guardrail-findings` under not found, or the body is not a JSON array, send only this round's `allIssues` entries and print one warning line: `Step 3 guardrail findings not available; round 1 record has lens findings only.` Send at most 200 entries; past 200, send the first 200. Example of one round 1 call: `findings: [{id:"f-3a9c1e07", fixed:true}, {id:"f-0b77d2c4", fixed:true}]`, where the second ID is a Step 3 guardrail finding. A replayed round overwrites its entry. If the call fails, print the error and continue: the row is display data only. The error `plan run <runId> not found` is the exception: follow **Run ID on every call**, which stops the held tasks and prints the `notStopped` ids before it starts a new plan.
-
-Show the round card (**Run card rule**). An Approved round gets its round card in Step 5, next to its own Round record call.
 
 Re-dispatch the reviewer (back to Step 5 loop). When `materialChangeDetected` is true, the Step 5 merged dispatch path activates — see "Material change detection and merged re-dispatch" in Step 5.
 

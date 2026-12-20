@@ -68,7 +68,7 @@ func preplanWriteDescription() string {
 		"It finds and reads the file as preplan_check does and never creates one. " +
 		"It checks content against the topic-file format rules and refuses a body that breaks one, with the rule id. " +
 		"Before the check it changes each CR LF in content to LF and removes the final line ends; the rules, the " + strconv.Itoa(preplanWriteContentMax) + "-byte limit of rule P1 included, check that value, and the file stores it with the line ends of the file. " +
-		"It replaces the body under the first matching section heading, adds an absent Open questions section after Decisions, and deletes the Open questions or Guardrail check section when content is empty. " +
+		"It replaces the body under the first matching section heading, adds an absent Working notes section after Decisions, adds an absent Open questions section after Working notes (else after Decisions), and deletes the Open questions, Guardrail check or Working notes section when content is empty. " +
 		"When section is the last section and a code fence in its body never closes, the replace or the delete runs to the end of the file: it also removes the text after the fence, each ## heading that the fence hides included. " +
 		"summary gives the line count of the old body. " +
 		"It replaces the first Status line in the first " + head + " bytes, else inserts one before the Started line, else after the title line, else as the first line. " +
@@ -122,7 +122,7 @@ func preplanWriteFieldError(in PlanSupportIn) error {
 // the same value that the write stores. The combination rules read content
 // as sent. Each error is a DomainError whose message starts with
 // "preplan_write:"; a broken rule wraps the *preplanFormatError as its Cause,
-// and its Suggestion (preplanRuleSuggestion) states the accepted form.
+// and its Suggestion (preplanFormatSuggestion) states the accepted form.
 func preplanWriteInputError(in PlanSupportIn) error {
 	const action = preplanWriteAction
 	var msg, suggestion string
@@ -137,7 +137,7 @@ func preplanWriteInputError(in PlanSupportIn) error {
 	case in.Section != "" && in.Content == nil:
 		msg = "section needs content"
 		suggestion = "Add content with the full new body of section. Send content as an empty string only to clear the body, or to delete the " +
-			preplanOpenQuestionsSection + " or " + preplanGuardrailCheckSection + " section. " +
+			preplanOpenQuestionsSection + ", " + preplanGuardrailCheckSection + " or " + preplanWorkingNotesSection + " section. " +
 			preplanFlowsSection + " and " + preplanContractsSection + " refuse an empty string (rules P10 and P12)."
 	case in.TopicStatus != "" && !slices.Contains(PreplanStatuses, in.TopicStatus):
 		msg = fmt.Sprintf("topicStatus %q is not a preplan status", in.TopicStatus)
@@ -146,7 +146,7 @@ func preplanWriteInputError(in PlanSupportIn) error {
 		if ferr := preplanCheckSection(in.Section, preplanWriteContent(*in.Content)); ferr != nil {
 			return &mcpserver.DomainError{
 				Msg:        action + ": " + ferr.Error(),
-				Suggestion: preplanRuleSuggestion(ferr.Rule),
+				Suggestion: preplanFormatSuggestion(ferr),
 				Cause:      ferr,
 			}
 		}
@@ -274,9 +274,11 @@ func preplanWriteNext(status string, written []string) string {
 // setSection sets the body of section to content, in the form of
 // preplanWriteContent, in e.data. It replaces the
 // body under the first "## <section>" heading outside a fence. An empty
-// content deletes an Open questions or Guardrail check section, and on such a
-// section that is absent it changes nothing. An absent Open questions section
-// goes after the Decisions section. Any other absent section, or an insert
+// content deletes an Open questions, Guardrail check or Working notes
+// section, and on such a section that is absent it changes nothing. An absent
+// Working notes section goes after the Decisions section, and an absent Open
+// questions section goes after the Working notes section, else after the
+// Decisions section (addSectionAfter). Any other absent section, or an insert
 // place inside a fence that is still open, is a DataError that names file.
 // The section name goes into e.written when it replaces, adds or deletes a
 // section: a replace with the same body still counts as written. When the
@@ -287,7 +289,7 @@ func preplanWriteNext(status string, written []string) string {
 func (e *preplanEdit) setSection(file, section, content string) error {
 	spans, openFence := preplanSectionSpans(e.data)
 	eol := preplanFileEOL(e.data)
-	deletable := section == preplanOpenQuestionsSection || section == preplanGuardrailCheckSection
+	deletable := section == preplanOpenQuestionsSection || section == preplanGuardrailCheckSection || section == preplanWorkingNotesSection
 	i := preplanFindSpan(spans, section)
 	// The last span holds the fence that is still open: its body runs to the
 	// end of the file, over every heading that the fence hides.
@@ -296,8 +298,10 @@ func (e *preplanEdit) setSection(file, section, content string) error {
 	case i < 0 && deletable && content == "":
 		e.notes = append(e.notes, fmt.Sprintf("Nothing changed in ## %s: the section is absent and content is empty.", section))
 		return nil
+	case i < 0 && section == preplanWorkingNotesSection:
+		return e.addSectionAfter(file, spans, openFence, section, content, eol, preplanDecisionsSection)
 	case i < 0 && section == preplanOpenQuestionsSection:
-		return e.addOpenQuestions(file, spans, openFence, content, eol)
+		return e.addSectionAfter(file, spans, openFence, section, content, eol, preplanWorkingNotesSection, preplanDecisionsSection)
 	case i < 0:
 		return preplanSectionNotFound(file, section, preplanNotFoundSuggestion)
 	case deletable && content == "":
@@ -323,26 +327,34 @@ func (e *preplanEdit) setSection(file, section, content string) error {
 	return nil
 }
 
-// addOpenQuestions inserts an Open questions section with content after the
-// body of the first Decisions section. No Decisions section, or a Decisions
-// section that is the last one while a fence is still open (the insert would
-// be code), is the DataError of preplanSectionNotFound. eol is the line end
+// addSectionAfter inserts a section with content at the end of the body of
+// the first anchor section that exists, in the order of anchors. No anchor
+// section at all is the DataError of preplanSectionNotFound for the last
+// anchor. An anchor that is the last section while a fence is still open (the
+// insert would be code) is the DataError of preplanSectionNotFound for
+// section, with the Suggestion of preplanFencedSuggestion. eol is the line end
 // of the new text (preplanFileEOL).
-func (e *preplanEdit) addOpenQuestions(file string, spans []preplanSpan, openFence, content, eol string) error {
-	k := preplanFindSpan(spans, preplanDecisionsSection)
+func (e *preplanEdit) addSectionAfter(file string, spans []preplanSpan, openFence, section, content, eol string, anchors ...string) error {
+	k, anchor := -1, anchors[len(anchors)-1]
+	for _, name := range anchors {
+		if k = preplanFindSpan(spans, name); k >= 0 {
+			anchor = name
+			break
+		}
+	}
 	if k < 0 {
-		return preplanSectionNotFound(file, preplanDecisionsSection, preplanNotFoundSuggestion)
+		return preplanSectionNotFound(file, anchor, preplanNotFoundSuggestion)
 	}
 	at := spans[k].bodyEnd
 	if openFence != "" && at == len(e.data) {
-		return preplanSectionNotFound(file, preplanOpenQuestionsSection, preplanFencedSuggestion)
+		return preplanSectionNotFound(file, section, preplanFencedSuggestion(anchor, section))
 	}
 	before := string(e.data[:at])
-	heading := preplanSpacing(before, eol) + preplanHeadingPrefix + preplanOpenQuestionsSection + eol
+	heading := preplanSpacing(before, eol) + preplanHeadingPrefix + section + eol
 	insert := heading + preplanBodyText([]byte(before+heading), content, eol, at < len(e.data))
 	e.data = slices.Concat(e.data[:at], []byte(insert), e.data[at:])
-	e.notes = append(e.notes, fmt.Sprintf("Added the ## %s section after ## %s.", preplanOpenQuestionsSection, preplanDecisionsSection))
-	e.written = append(e.written, preplanOpenQuestionsSection)
+	e.notes = append(e.notes, fmt.Sprintf("Added the ## %s section after ## %s.", section, anchor))
+	e.written = append(e.written, section)
 	return nil
 }
 
@@ -401,13 +413,16 @@ const (
 	// is absent or hidden by a fence that is still open. preplan_context adds
 	// the heading (addPreplanHeadings), so one retry then finds it.
 	preplanNotFoundSuggestion = "Call plan_support preplan_context with the same topic. It adds each absent section heading, and closes a fence that is still open at the end of the file. Then call preplan_write again with the same section and content."
-	// preplanFencedSuggestion is the Suggestion of an Open questions section
-	// whose place, after the last section Decisions, is inside a fence that
-	// is still open. preplan_context does not help here: every skeleton
-	// heading is there, so it adds nothing and closes no fence. A Decisions
-	// replace runs to the end of the file and so removes the open fence.
-	preplanFencedSuggestion = "Send the full body of ## Decisions with preplan_write, with the fence closed. The write replaces the text up to the end of the file. Then call preplan_write again with section Open questions and the same content."
 )
+
+// preplanFencedSuggestion returns the Suggestion of a section whose place,
+// after the last section anchor, is inside a fence that is still open.
+// preplan_context does not help here: every skeleton heading is there, so it
+// adds nothing and closes no fence. An anchor replace runs to the end of the
+// file and so removes the open fence.
+func preplanFencedSuggestion(anchor, section string) string {
+	return "Send the full body of ## " + anchor + " with preplan_write, with the fence closed. The write replaces the text up to the end of the file. Then call preplan_write again with section " + section + " and the same content."
+}
 
 // preplanSectionNotFound returns the DataError of a section that is absent
 // from file or that has no place outside a fence that is still open, with
