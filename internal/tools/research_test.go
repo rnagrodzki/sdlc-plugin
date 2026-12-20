@@ -537,6 +537,23 @@ func TestResearchPreplanParity(t *testing.T) {
 		})
 	}
 
+	// The note and merge cases of the no-file row: the same class as
+	// preplan_write, with the research Suggestion.
+	for _, in := range []ResearchIn{
+		{Action: "note", Topic: topic, WorkerID: "w1", Items: []ResearchNoteItem{{Kind: "gap", Q: "Q1", Text: "No source."}}},
+		{Action: "merge", Topic: topic},
+	} {
+		t.Run("no file/"+in.Action, func(t *testing.T) {
+			preplanRoot := rtoolRoot(t)
+			setPreplanNow(t, researchTestNow)
+			_, perr := planPreplanWrite(preplanRoot, PlanSupportIn{Action: preplanWriteAction, Topic: topic, Section: "Goal", Content: rtoolText("x")})
+			check(t, "preplan_write", result{code: "domain"}, "", perr)
+			_, rerr := researchRun(t.TempDir(), nil, in)
+			check(t, "research "+in.Action, result{code: "domain", hold: in.Action + ": no research file"}, "", rerr)
+			rtoolWantErr(t, rerr, "domain", "no research file", researchNoFileSuggestion)
+		})
+	}
+
 	t.Run("read failure", func(t *testing.T) {
 		cause := errors.New("read denied: Bearer abcdefghijklmnopqrstuvwxyz0123456789")
 		preplanRoot := rtoolRoot(t)
@@ -824,15 +841,11 @@ func TestResearchWriteReopens(t *testing.T) {
 	}
 }
 
-func TestResearchDispatchDefault(t *testing.T) {
+func TestResearchCheckDispatchDefault(t *testing.T) {
 	root := rtoolRoot(t)
 	rtoolContext(t, root, "topic")
-	_, err := rtoolCall(root, ResearchIn{Action: "note", Topic: "topic", WorkerID: "w1", Items: []ResearchNoteItem{{Kind: "gap", Q: "Q1", Text: "No source."}}})
-	rtoolWantErr(t, err, "domain", "research: action note has no handler", "Build Tasks 14 and 19 of the plan.")
-	for _, action := range []string{"merge", "check"} {
-		_, err := rtoolCall(root, ResearchIn{Action: action, Topic: "topic"})
-		rtoolWantErr(t, err, "domain", "research: action "+action+" has no handler", "Build Tasks 14 and 19 of the plan.")
-	}
+	_, err := researchRun(root, nil, ResearchIn{Action: "check", Topic: "topic"})
+	rtoolWantErr(t, err, "domain", "research: action check has no handler", researchNoHandlerSuggestion)
 }
 
 func TestResearchContextDuplicateRow(t *testing.T) {

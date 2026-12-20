@@ -110,7 +110,7 @@ func TestRun_UnknownHook(t *testing.T) {
 }
 
 // TestRun_RegistryContainsExactlyKnownHooks is a closed-set check: the
-// registry holds exactly the 15 hook names in want, no more and no fewer. A
+// registry holds exactly the 16 hook names in want, no more and no fewer. A
 // new or removed hook needs an update to this list.
 func TestRun_RegistryContainsExactlyKnownHooks(t *testing.T) {
 	want := []string{
@@ -118,6 +118,7 @@ func TestRun_RegistryContainsExactlyKnownHooks(t *testing.T) {
 		"pre-compact-save", "stop-state-save", "stop-plan-integrity", "stop-pipeline-continue",
 		"record-mcp-invocation", "wave-liveness", "record-user-input", "record-user-answer",
 		"record-permission-wait", "close-permission-wait", "close-session-waits",
+		"record-skill-usage",
 	}
 	if len(registry) != len(want) {
 		t.Fatalf("registry has %d entries, want exactly %d: %v", len(registry), len(want), registryKeys())

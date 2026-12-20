@@ -86,6 +86,7 @@ func runMCP() {
 	tools.RegisterInstructionsTools(s)
 	tools.RegisterDashboardTools(s)
 	tools.RegisterDashboardCardTools(s)
+	tools.RegisterResearchTools(s)
 
 	if err := s.ServeStdio(); err != nil {
 		fmt.Fprintf(os.Stderr, "sdlc mcp: %v\n", err)

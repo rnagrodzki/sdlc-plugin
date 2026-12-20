@@ -21,10 +21,10 @@ import (
 )
 
 // The research tool: the input check of every action, and the context and
-// write actions. The note and merge actions come with Task 14, the check
-// action with Task 19; until then the dispatch default refuses them. The
-// research file store (research_store.go) owns the file names, the parser
-// and the status line.
+// write actions. The note and merge actions are in research_notes.go. The
+// check action comes with Task 19; until then the dispatch default refuses
+// it. The research file store (research_store.go) owns the file names, the
+// parser and the status line.
 
 const (
 	// researchSectionMaxBytes is the largest content of one write.
@@ -184,23 +184,40 @@ func RegisterResearchTools(s *mcpserver.Server) {
 			Idempotent: true,
 			OpenWorld:  false,
 		},
-		func(_ mcpserver.Ctx, in ResearchIn) (ResearchOut, error) {
+		func(_ mcpserver.Ctx, in ResearchIn) (any, error) {
 			root, err := worktree.MainRoot()
 			if err != nil {
-				return ResearchOut{}, &mcpserver.InfraError{
+				return nil, &mcpserver.InfraError{
 					Msg:        "research: resolve main worktree: " + items.MaskLine(err.Error()),
 					Suggestion: "Run the research skill from inside a git repository or one of its worktrees, then call research again.",
 					Cause:      err,
 				}
 			}
-			return researchCore(root, worktree.ActiveRoot, in)
+			return researchRun(root, worktree.ActiveRoot, in)
 		},
 	)
 }
 
-// researchCore checks the input of every action, then dispatches. mainRoot
-// holds .sdlc-v2/research/. activeRoot resolves the active worktree for the
-// check action (Task 19).
+// researchRun is the body of the research tool handler. The note and merge
+// actions have their own output types (ResearchNoteOut, ResearchMergeOut), so
+// it returns any; researchCore stays the typed path of context and write.
+func researchRun(mainRoot string, activeRoot func() (string, error), in ResearchIn) (any, error) {
+	if err := researchInputError(in); err != nil {
+		return nil, err
+	}
+	switch in.Action {
+	case researchActionNote:
+		return researchNote(mainRoot, in)
+	case researchActionMerge:
+		return researchMerge(mainRoot, in)
+	}
+	return researchCore(mainRoot, activeRoot, in)
+}
+
+// researchCore checks the input of every action, then dispatches context and
+// write. researchRun dispatches note and merge before it. mainRoot holds
+// .sdlc-v2/research/. activeRoot resolves the active worktree for the check
+// action (Task 19).
 func researchCore(mainRoot string, activeRoot func() (string, error), in ResearchIn) (ResearchOut, error) {
 	_ = activeRoot // Task 19: researchCheck(mainRoot, activeRoot, in)
 	if err := researchInputError(in); err != nil {

@@ -1566,6 +1566,201 @@ func TestPlanMark_PlanTiming_DoneHistoryWriteFailure_ReturnsWarning(t *testing.T
 	}
 }
 
+// seedPlanDoneRun seeds a plan run whose plan file was last edited 3 minutes
+// after the run start, so the next "done" marker writes a history row. It
+// returns the start time and the plan file's edit time.
+func seedPlanDoneRun(t *testing.T, dir string) (startedAt, editedAt time.Time) {
+	t.Helper()
+	initGitFixture(t, dir)
+	gitCommit(t, dir, "initial")
+	startedAt = seedPlanTimingRun(t, dir)
+
+	relPath := filepath.Join("docs", "plan.md")
+	absPath := filepath.Join(dir, relPath)
+	if err := os.MkdirAll(filepath.Dir(absPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(absPath, []byte("# plan\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	editedAt = startedAt.Add(3 * time.Minute)
+	if err := os.Chtimes(absPath, editedAt, editedAt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := planMark(dir, dir, PlanMarkIn{Marker: "plan-file", Path: relPath}); err != nil {
+		t.Fatalf("planMark(plan-file): %v", err)
+	}
+	return startedAt, editedAt
+}
+
+// setPlanStateSessionID rewrites the sessionId of the sole plan state file.
+func setPlanStateSessionID(t *testing.T, dir string, value any) {
+	t.Helper()
+	files := listStateFiles(t, dir)
+	if len(files) != 1 {
+		t.Fatalf("state files = %v, want exactly 1", files)
+	}
+	path := filepath.Join(dir, paths.DataDir, paths.RunsSubdir, files[0])
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	doc["sessionId"] = value
+	out, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, out, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// stubPhaseWaitMs replaces the phaseWaitMs seam and restores it at cleanup.
+// The returned slice records each call's session ids and window.
+type phaseWaitCall struct {
+	sessions   []string
+	start, end time.Time
+}
+
+func stubPhaseWaitMs(t *testing.T, ms int64, ok bool) *[]phaseWaitCall {
+	t.Helper()
+	var calls []phaseWaitCall
+	prev := phaseWaitMs
+	phaseWaitMs = func(_ string, sessions []string, start, end time.Time) (int64, bool) {
+		calls = append(calls, phaseWaitCall{sessions, start, end})
+		return ms, ok
+	}
+	t.Cleanup(func() { phaseWaitMs = prev })
+	return &calls
+}
+
+func soleRunRow(t *testing.T, dir string) history.RunRecord {
+	t.Helper()
+	runs, err := history.NewFileWriter(historyDir(dir)).ReadRecentRuns(10)
+	if err != nil {
+		t.Fatalf("ReadRecentRuns: %v", err)
+	}
+	if len(runs) != 1 {
+		t.Fatalf("history runs = %v, want exactly 1", runs)
+	}
+	return runs[0]
+}
+
+// TestPlanMark_PlanTiming_DonePhases verifies the done row holds one "plan"
+// phase with the row's own duration and the wait time of the run's session
+// over the row's window, and that "done" adds no warning.
+func TestPlanMark_PlanTiming_DonePhases(t *testing.T) {
+	dir := t.TempDir()
+	startedAt, editedAt := seedPlanDoneRun(t, dir)
+	setPlanStateSessionID(t, dir, "sess-1")
+	calls := stubPhaseWaitMs(t, 45000, true)
+
+	out, err := planMark(dir, dir, PlanMarkIn{Marker: "done"})
+	if err != nil {
+		t.Fatalf("planMark(done): %v", err)
+	}
+	if len(out.Warnings) != 0 {
+		t.Errorf("Warnings = %q, want none", out.Warnings)
+	}
+	if len(*calls) != 1 {
+		t.Fatalf("phaseWaitMs calls = %d, want 1", len(*calls))
+	}
+	c := (*calls)[0]
+	if len(c.sessions) != 1 || c.sessions[0] != "sess-1" || !c.start.Equal(startedAt.UTC().Truncate(time.Second)) || !c.end.Equal(editedAt.UTC().Truncate(time.Second)) {
+		t.Errorf("phaseWaitMs call = %+v, want session sess-1 over %v..%v", c, startedAt, editedAt)
+	}
+
+	rec := soleRunRow(t, dir)
+	if len(rec.Phases) != 1 {
+		t.Fatalf("Phases = %+v, want exactly 1", rec.Phases)
+	}
+	p := rec.Phases[0]
+	if p.Name != "plan" || p.DurationMs != rec.DurationMs {
+		t.Errorf("phase = %+v, want name plan and duration_ms %d", p, rec.DurationMs)
+	}
+	if p.WaitMs == nil || *p.WaitMs != 45000 {
+		t.Errorf("phase.WaitMs = %v, want 45000", p.WaitMs)
+	}
+}
+
+// TestPlanMark_PlanTiming_DonePhasesNoSession verifies a run without a session
+// id gets the phase with no wait_ms, no wait log read, and no warning.
+func TestPlanMark_PlanTiming_DonePhasesNoSession(t *testing.T) {
+	dir := t.TempDir()
+	seedPlanDoneRun(t, dir)
+	setPlanStateSessionID(t, dir, nil)
+	calls := stubPhaseWaitMs(t, 45000, true)
+
+	out, err := planMark(dir, dir, PlanMarkIn{Marker: "done"})
+	if err != nil {
+		t.Fatalf("planMark(done): %v", err)
+	}
+	if len(out.Warnings) != 0 {
+		t.Errorf("Warnings = %q, want none", out.Warnings)
+	}
+	if len(*calls) != 0 {
+		t.Errorf("phaseWaitMs calls = %d, want 0", len(*calls))
+	}
+	rec := soleRunRow(t, dir)
+	if len(rec.Phases) != 1 || rec.Phases[0].Name != "plan" || rec.Phases[0].WaitMs != nil {
+		t.Errorf("Phases = %+v, want one plan phase without wait_ms", rec.Phases)
+	}
+}
+
+// TestPlanMark_PlanTiming_DoneWaitLogUnreadable verifies an unreadable wait
+// log leaves wait_ms out, adds one warning, and still writes the row.
+func TestPlanMark_PlanTiming_DoneWaitLogUnreadable(t *testing.T) {
+	dir := t.TempDir()
+	seedPlanDoneRun(t, dir)
+	setPlanStateSessionID(t, dir, "sess-1")
+	stubPhaseWaitMs(t, 0, false)
+
+	out, err := planMark(dir, dir, PlanMarkIn{Marker: "done"})
+	if err != nil {
+		t.Fatalf("planMark(done): %v", err)
+	}
+	if !out.OK {
+		t.Error("OK = false, want true")
+	}
+	const want = "Plan wait time not saved: the wait log cannot be read."
+	if len(out.Warnings) != 1 || out.Warnings[0] != want {
+		t.Errorf("Warnings = %q, want [%q]", out.Warnings, want)
+	}
+	rec := soleRunRow(t, dir)
+	if len(rec.Phases) != 1 || rec.Phases[0].WaitMs != nil {
+		t.Errorf("Phases = %+v, want one plan phase without wait_ms", rec.Phases)
+	}
+}
+
+// TestPlanMark_PlanTiming_DoneSessionNotText verifies a session id that is
+// not text leaves wait_ms out, adds one warning, and still writes the row.
+func TestPlanMark_PlanTiming_DoneSessionNotText(t *testing.T) {
+	dir := t.TempDir()
+	seedPlanDoneRun(t, dir)
+	setPlanStateSessionID(t, dir, 42)
+	calls := stubPhaseWaitMs(t, 45000, true)
+
+	out, err := planMark(dir, dir, PlanMarkIn{Marker: "done"})
+	if err != nil {
+		t.Fatalf("planMark(done): %v", err)
+	}
+	const want = "Plan wait time not saved: the run state session id is not text."
+	if len(out.Warnings) != 1 || out.Warnings[0] != want {
+		t.Errorf("Warnings = %q, want [%q]", out.Warnings, want)
+	}
+	if len(*calls) != 0 {
+		t.Errorf("phaseWaitMs calls = %d, want 0", len(*calls))
+	}
+	rec := soleRunRow(t, dir)
+	if len(rec.Phases) != 1 || rec.Phases[0].WaitMs != nil {
+		t.Errorf("Phases = %+v, want one plan phase without wait_ms", rec.Phases)
+	}
+}
+
 // TestPlanMark_PlanTiming_SecondDoneAppendsNewerRecord verifies a second
 // "done" call for the same run (e.g. a revision after a rejected
 // ExitPlanMode) appends a newer record rather than replacing the first, so

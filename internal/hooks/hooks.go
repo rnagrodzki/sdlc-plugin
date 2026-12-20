@@ -77,6 +77,7 @@ var registry = map[string]Handler{
 	"record-permission-wait":     recordPermissionWait,
 	"close-permission-wait":      closePermissionWait,
 	"close-session-waits":        closeSessionWaits,
+	"record-skill-usage":         recordSkillUsage,
 }
 
 // Run reads the hook's stdin envelope, dispatches to the handler registered

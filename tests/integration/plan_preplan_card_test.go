@@ -314,8 +314,8 @@ func TestMCPStdio_PlanPreplanCard(t *testing.T) {
 
 		// A call with both subjects is refused.
 		env = fx.card(t, map[string]any{"runId": "plan-any-20261212T000000Z", "topic": cardTopic})
-		if env.OK || env.Code != "domain" || !strings.Contains(env.Body, "use runId or topic, not both") {
-			t.Errorf("card with runId and topic: ok=%v code=%q, want a domain error \"use runId or topic, not both\"; body:\n%s", env.OK, env.Code, env.Body)
+		if env.OK || env.Code != "domain" || !strings.Contains(env.Body, "use exactly one of runId, topic, research: runId, topic") {
+			t.Errorf("card with runId and topic: ok=%v code=%q, want a domain error \"use exactly one of runId, topic, research: runId, topic\"; body:\n%s", env.OK, env.Code, env.Body)
 		}
 
 		// The refused calls leave the next preplan calls working.

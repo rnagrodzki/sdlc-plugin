@@ -122,11 +122,11 @@ function replaceChildren(parent, nodes) {
   parent.replaceChildren.apply(parent, nodes);
 }
 
-// One line of text for a panel tab that has no drawing yet.
-function placeholderLine(name) {
+// One line of text for a panel tab that has no drawing yet (the Stats tab).
+function placeholderLine() {
   var line = document.createElement('p');
   line.className = 'generic-line';
-  line.textContent = name === 'research' ? 'No research' : 'No stats yet';
+  line.textContent = 'No stats yet';
   return line;
 }
 
@@ -210,6 +210,7 @@ function focusKeyOf(node) {
   if (node.hasAttribute('data-hist-pick-all')) return 'hist-pick-all';
   if (node.hasAttribute('data-hist-delete')) return 'hist-delete';
   if (node.hasAttribute('data-pp-set')) return 'pp-set\n' + node.getAttribute('data-repo') + '\n' + node.getAttribute('data-pp-set');
+  if (node.hasAttribute('data-rs-set')) return 'rs-set\n' + node.getAttribute('data-repo') + '\n' + node.getAttribute('data-rs-set');
   if (node.hasAttribute('data-kind')) {
     // Two items can have the same label, so the id of an item goes first.
     return 'delete\n' + node.getAttribute('data-kind') + '\n' + node.getAttribute('data-repo') + '\n' +
@@ -232,7 +233,7 @@ function restoreFocus() {
   if (active && active !== document.body && document.contains(active)) return;
   var candidates = document.querySelectorAll(
     '[data-root], [data-station], .fold-btn, [data-section] > summary, [data-detail], [data-archive], ' +
-      '[data-wait-dismiss], [data-hist-outcome], [data-hist-sort], [data-act-priority], [data-act-severity], [data-item-pick], [data-item-pick-all], [data-item-delete], [data-pp-status], [data-pp-sort], [data-pp-set], [data-q-pipe], [data-hist-pick], [data-hist-pick-all], [data-hist-delete], [data-kind]'
+      '[data-wait-dismiss], [data-hist-outcome], [data-hist-sort], [data-act-priority], [data-act-severity], [data-item-pick], [data-item-pick-all], [data-item-delete], [data-pp-status], [data-pp-sort], [data-pp-set], [data-rs-set], [data-q-pipe], [data-hist-pick], [data-hist-pick-all], [data-hist-delete], [data-kind]'
   );
   for (var i = 0; i < candidates.length; i++) {
     if (focusKeyOf(candidates[i]) === ui.focusKey) {
@@ -515,8 +516,9 @@ function render(snapshot, reason) {
     if (name === 'activity') replaceChildren(tabs.activity.panel, [draw.activityPanel(document, view, repos, scope, ui)]);
     if (name === 'history') replaceChildren(tabs.history.panel, [draw.historyTable(document, view, repos, scope, now, tz, ui)]);
     if (name === 'setup') setup.draw(tabs.setup.panel, repos, scope);
-    // Placeholders until the drawing of the Research tab and of the Stats tab replaces them.
-    if (name === 'research' || name === 'stats') replaceChildren(tabs[name].panel, [placeholderLine(name)]);
+    if (name === 'research') replaceChildren(tabs.research.panel, [draw.researchPanel(document, view, repos, scope, ui)]);
+    // A placeholder until the drawing of the Stats tab replaces it.
+    if (name === 'stats') replaceChildren(tabs.stats.panel, [placeholderLine()]);
     ui.panelSig[name] = sigs[name];
   });
   syncToggleAll();
@@ -1410,6 +1412,25 @@ function init() {
     var menu = event.target.closest('[data-pp-set]');
     if (!menu) return;
     var request = view.preplanStatusRequest(pageToken(), menu.getAttribute('data-repo'), menu.getAttribute('data-pp-set'), menu.value);
+    post(request).then(function (result) {
+      var outcome = view.deleteResultText(result.status, result.body);
+      if (outcome.ok) return;
+      showWriteError(outcome.text);
+      render(ui.lastSnapshot);
+    });
+  });
+
+  // A bin button deletes one research file through deleteItem (kind 'research').
+  tabs.research.panel.addEventListener('click', function (event) {
+    var del = event.target.closest('[data-kind]');
+    if (del) return deleteItem(del);
+  });
+  // A status menu sets the status of its research file with one POST. On an error,
+  // the dialog shows the error and the menu goes back to the status of the last snapshot.
+  tabs.research.panel.addEventListener('change', function (event) {
+    var menu = event.target.closest('[data-rs-set]');
+    if (!menu) return;
+    var request = view.researchStatusRequest(pageToken(), menu.getAttribute('data-repo'), menu.getAttribute('data-rs-set'), menu.value);
     post(request).then(function (result) {
       var outcome = view.deleteResultText(result.status, result.body);
       if (outcome.ok) return;

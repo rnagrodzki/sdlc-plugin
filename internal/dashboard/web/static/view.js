@@ -97,6 +97,15 @@
   // tools.PreplanStatuses (TestPreplanStatusParity in server_test.go).
   var PREPLAN_STATUSES = ['in progress', 'ready for plan', 'paused', 'planned'];
 
+  // The text of a research row whose file head the collector could not read.
+  var RESEARCH_UNREAD_LABEL = 'summary unreadable';
+  // The statuses that the Research status menu sets, in menu order. Must equal
+  // tools.ResearchMenuStatuses (TestResearchStatusMenuParity). A row with any
+  // other status shows the status as text.
+  var RESEARCH_STATUS_MENU = ['in progress', 'paused']; // equals ResearchMenuStatuses of the dashboard routes
+  // The most rows that the Activity tab Research box shows.
+  var RESEARCH_SUMMARY_MAX = 5;
+
   // When true, a completed pipeline block starts collapsed.
   var COLLAPSE_FINISHED = true;
 
@@ -498,11 +507,12 @@
     return { ok: false, text: errorText(body, 'Archive failed (HTTP ' + status + ').') };
   }
 
-  // --- Delete of a preplan or an item ---------------------------------------
+  // --- Delete of a preplan, a research file or an item ----------------------
 
   // The route of each delete kind.
   var DELETE_URLS = {
     preplan: '/api/preplan-delete',
+    research: '/api/research-delete',
     item: '/api/item-delete',
   };
 
@@ -517,6 +527,7 @@
   function deleteKeyFields(kind, key) {
     if (!key || typeof key !== 'object') return null;
     if (kind === 'preplan') return nonEmpty(key.slug) ? { slug: key.slug } : null;
+    if (kind === 'research') return nonEmpty(key.slug) ? { slug: key.slug } : null;
     // The key of a request has a list. The dataset of a bin button has one id.
     if (kind === 'item') {
       if (Array.isArray(key.ids)) return key.ids.length > 0 && key.ids.every(nonEmpty) ? { ids: key.ids } : null;
@@ -526,11 +537,11 @@
   }
 
   /**
-   * The request that deletes one preplan topic file, or the items of a list
-   * of ids. An item is a deferred item or a learning. Use it as
+   * The request that deletes one preplan topic file, one research file, or the
+   * items of a list of ids. An item is a deferred item or a learning. Use it as
    * `fetch(req.url, req)`.
    * @param {string} token the server's X-Sdlc-Token for this start
-   * @param {string} kind 'preplan' | 'item'
+   * @param {string} kind 'preplan' | 'research' | 'item'
    * @param {string} repo repo root
    * @param {object} key {slug} | {ids}, as deleteKeyFromDataset gives
    * @returns {{method: string, url: string, headers: object, body: string}|null}
@@ -571,17 +582,32 @@
         status: nonEmpty(ds.status) ? ds.status : '',
       };
     }
+    if (ds.kind === 'research') {
+      return {
+        kind: 'research',
+        repo: ds.repo,
+        key: key,
+        label: label || key.slug,
+        status: nonEmpty(ds.status) ? ds.status : '',
+      };
+    }
     return { kind: 'item', repo: ds.repo, key: key, label: label || key.ids[0] };
   }
 
   /**
-   * The question of the confirm dialog before the delete of a preplan. '\n' is
-   * a line break. The question before the delete of items is deleteItemsQuestion.
-   * @param {{kind: string, label: string, path?: string, status?: string}} target
+   * The question of the confirm dialog before the delete of a preplan or of a
+   * research file. '\n' is a line break. The question before the delete of
+   * items is deleteItemsQuestion.
+   * @param {{kind: string, label: string, path?: string, status?: string, key?: object}} target
    *   the result of deleteKeyFromDataset
-   * @returns {string} '' for a null target or a kind that is not 'preplan'
+   * @returns {string} '' for a null target or a kind that is not 'preplan' or 'research'
    */
   function deletePrompt(target) {
+    if (target && target.kind === 'research') {
+      var question = 'Delete research "' + target.label + '"?\nThis deletes the research file ' + target.key.slug +
+        '.md and its working folder.\nYou cannot undo this.';
+      return target.status === 'in progress' ? question + '\nA research run can still use this file.' : question;
+    }
     if (!target || target.kind !== 'preplan') return '';
     var text = 'Delete preplan "' + target.label + '"?\nThis deletes the topic file: ' + (target.path || '') +
       '\nYou cannot undo this.';
@@ -944,6 +970,21 @@
   function preplanStatusRequest(token, repo, slug, status) {
     if (!token || !repo || !slug || !status) return null;
     return guardedPost(token, '/api/preplan-status', { repo: repo, slug: slug, status: status });
+  }
+
+  /**
+   * The request that sets the status of one research file. Use it as
+   * `fetch(req.url, req)`.
+   * @param {string} token the server's X-Sdlc-Token for this start
+   * @param {string} repo repo root
+   * @param {string} slug the research file name without ".md"
+   * @param {string} status one of RESEARCH_STATUS_MENU
+   * @returns {{method: string, url: string, headers: object, body: string}|null}
+   *   null when token, repo, slug, or status is ''
+   */
+  function researchStatusRequest(token, repo, slug, status) {
+    if (!token || !repo || !slug || !status) return null;
+    return guardedPost(token, '/api/research-status', { repo: repo, slug: slug, status: status });
   }
 
   /**
@@ -1567,16 +1608,17 @@
    * deferred items.
    * @param {Array} repos
    * @param {Set<string>} scope
-   * @returns {{pipelines: number, activity: number, history: number, preplans: number}}
+   * @returns {{pipelines: number, activity: number, history: number, preplans: number, research: number}}
    */
   function scopedCounts(repos, scope) {
-    var counts = { pipelines: 0, activity: 0, history: 0, preplans: 0 };
+    var counts = { pipelines: 0, activity: 0, history: 0, preplans: 0, research: 0 };
     (repos || []).forEach(function (repo) {
       if (!inScope(scope, repo.root)) return;
       counts.pipelines += (repo.pipelines || []).length;
       counts.activity += (repo.learnings || []).length + (repo.deferred || []).length;
       counts.history += (repo.history || []).length;
       counts.preplans += (repo.preplans || []).length;
+      counts.research += (repo.research || []).length;
     });
     return counts;
   }
@@ -2578,6 +2620,90 @@
     return { title: title, goal: goal, meta: meta };
   }
 
+  /**
+   * The research files of the repos in scope for the Research tab, in snapshot
+   * order: the repos in the order of the snapshot, each repo in the order of
+   * repo.research (newest first from the collector). Nothing is sorted. A repo
+   * with no research list gives no row.
+   * @param {Array<object>} repos snapshot repos
+   * @param {Set<string>} scope selected repo roots; empty means all
+   * @returns {Array<{repo: object, slug: string, topic: string, status: string,
+   *   caller: string, startedAt: string, unread: boolean}>}
+   *   a missing string is '', unread is true only when the collector sent true
+   */
+  function researchItems(repos, scope) {
+    var items = [];
+    (repos || []).forEach(function (repo) {
+      if (!inScope(scope, repo.root)) return;
+      (repo.research || []).forEach(function (r) {
+        if (!r) return;
+        items.push({
+          repo: repo,
+          slug: stringOrEmpty(r.slug),
+          topic: stringOrEmpty(r.topic),
+          status: stringOrEmpty(r.status),
+          caller: stringOrEmpty(r.caller),
+          startedAt: stringOrEmpty(r.startedAt),
+          unread: r.unread === true,
+        });
+      });
+    });
+    return items;
+  }
+
+  /**
+   * The Activity tab Research box rows: the newest RESEARCH_SUMMARY_MAX rows
+   * of researchItems over every repo in scope. Rows sort by startedAt, newest
+   * first; a row with no valid startedAt (an unread row) goes after the rest,
+   * and equal times keep the snapshot order.
+   * @param {Array<object>} repos snapshot repos
+   * @param {Set<string>} scope selected repo roots; empty means all
+   * @returns {Array<object>} at most 5 researchItems entries
+   */
+  function researchSummaryItems(repos, scope) {
+    return researchItems(repos, scope)
+      .map(function (item, index) {
+        return { item: item, index: index, time: timeValue(item.startedAt) };
+      })
+      .sort(function (a, b) {
+        if (a.time !== b.time) {
+          if (a.time === null) return 1;
+          if (b.time === null) return -1;
+          return b.time - a.time;
+        }
+        return a.index - b.index;
+      })
+      .slice(0, RESEARCH_SUMMARY_MAX)
+      .map(function (entry) {
+        return entry.item;
+      });
+  }
+
+  /**
+   * The two text lines of one Research box row. The title is the topic (the
+   * slug when it has no topic). The meta line joins the status, the caller,
+   * the date of startedAt and the repo name with ' · '; an empty part is left
+   * out. An unread row shows RESEARCH_UNREAD_LABEL in place of the status, the
+   * caller and the date.
+   * @param {object} item one researchSummaryItems entry
+   * @param {string} [tz] IANA time zone for dateLabel; undefined is the browser zone
+   * @returns {{title: string, meta: string}}
+   */
+  function researchSummaryLine(item, tz) {
+    var parts = item.unread
+      ? [RESEARCH_UNREAD_LABEL]
+      : [item.status, item.caller, dateLabel(item.startedAt, tz)];
+    parts.push(stringOrEmpty(item.repo && item.repo.name));
+    return {
+      title: item.topic || item.slug,
+      meta: parts
+        .filter(function (text) {
+          return text !== '';
+        })
+        .join(' · '),
+    };
+  }
+
   // The priorities of the deferred filter, in chip order.
   var DEFERRED_PRIORITIES = ['high', 'medium', 'low'];
 
@@ -2671,6 +2797,8 @@
     REPO_FILTER_KEY: REPO_FILTER_KEY,
     TAB_NAMES: TAB_NAMES,
     PREPLAN_STATUSES: PREPLAN_STATUSES,
+    RESEARCH_UNREAD_LABEL: RESEARCH_UNREAD_LABEL,
+    RESEARCH_STATUS_MENU: RESEARCH_STATUS_MENU,
     COLLAPSE_FINISHED: COLLAPSE_FINISHED,
     stepGlyph: stepGlyph,
     pipelineTone: pipelineTone,
@@ -2717,6 +2845,7 @@
     editCloseAllowed: editCloseAllowed,
     itemSaveRequest: itemSaveRequest,
     preplanStatusRequest: preplanStatusRequest,
+    researchStatusRequest: researchStatusRequest,
     historyDeleteRequest: historyDeleteRequest,
     waitDismissRequest: waitDismissRequest,
     historyPicksByRepo: historyPicksByRepo,
@@ -2788,6 +2917,9 @@
     preplanStatusCounts: preplanStatusCounts,
     preplanSummaryItems: preplanSummaryItems,
     preplanSummaryLine: preplanSummaryLine,
+    researchItems: researchItems,
+    researchSummaryItems: researchSummaryItems,
+    researchSummaryLine: researchSummaryLine,
     PREPLAN_UNREAD_LABELS: PREPLAN_UNREAD_LABELS,
     DEFERRED_PRIORITIES: DEFERRED_PRIORITIES,
     priorityCounts: priorityCounts,

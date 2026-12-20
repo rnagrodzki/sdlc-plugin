@@ -79,6 +79,7 @@ func commitSkillsBuildRegistry(t *testing.T) map[string]bool {
 	tools.RegisterDimensionsRenderTools(srv)
 	tools.RegisterPlanSupportTools(srv)
 	tools.RegisterSetupWriteTools(srv)
+	tools.RegisterResearchTools(srv)
 
 	mcpSrv := srv.MCPServer()
 

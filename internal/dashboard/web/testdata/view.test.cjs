@@ -185,7 +185,7 @@ describe('page logic exports', () => {
   test('view.js exports the request builders and the detail lookup', () => {
     ['archiveRequest', 'clearRequest', 'itemUrl', 'itemSaveRequest', 'editNext', 'editCanSave', 'editHolds', 'editCloseAllowed', 'detailKey', 'detailItem',
       'deleteRequest', 'deleteResultText', 'deletePrompt', 'deleteKeyFromDataset',
-      'preplanStatusRequest', 'historyDeleteRequest', 'historyPicksByRepo', 'pairedShipCount',
+      'preplanStatusRequest', 'researchStatusRequest', 'historyDeleteRequest', 'historyPicksByRepo', 'pairedShipCount',
       'historyDeleteQuestion', 'waitDismissRequest', 'itemPickKey', 'prunePicked', 'setPicked', 'deleteItemsQuestion',
       'deleteBatches', 'deleteItemsRun', 'severityChipOf', 'severityCounts', 'filterDeferred', 'activityRows'].forEach((name) => {
       assert.equal(typeof view[name], 'function', name);
@@ -1026,7 +1026,7 @@ describe('scopedCounts / headerCounts', () => {
   ];
 
   test('scopedCounts counts every repo with an empty scope', () => {
-    assert.deepEqual(view.scopedCounts(repos, new Set()), { pipelines: 5, activity: 5, history: 4, preplans: 3 });
+    assert.deepEqual(view.scopedCounts(repos, new Set()), { pipelines: 5, activity: 5, history: 4, preplans: 3, research: 0 });
   });
 
   test('scopedCounts counts only the repos in scope; activity is learnings plus deferred', () => {
@@ -1035,7 +1035,19 @@ describe('scopedCounts / headerCounts', () => {
       activity: 3,
       history: 1,
       preplans: 1,
+      research: 0,
     });
+  });
+
+  test('scopedCounts counts research files per scope, 0 for a repo with no research list', () => {
+    const withResearch = [
+      { root: '/a', research: [{ slug: 'r1' }, { slug: 'r2' }] },
+      { root: '/b', research: [{ slug: 'r3' }] },
+      { root: '/c' },
+    ];
+    assert.equal(view.scopedCounts(withResearch, new Set()).research, 3);
+    assert.equal(view.scopedCounts(withResearch, new Set(['/a'])).research, 2);
+    assert.equal(view.scopedCounts(withResearch, new Set(['/c'])).research, 0);
   });
 
   test('headerCounts counts running, stalled, and failed over all repos', () => {
@@ -3709,7 +3721,7 @@ describe('render activityPanel', () => {
     const grid = render.activityPanel(fakeDoc(), view, repos, new Set());
     assert.equal(grid.className, 'act-grid');
     const titles = byClass(grid, 'list-title').map(textOf);
-    assert.deepEqual(titles, ['Open deferred (3)', 'Learnings (1)', 'Preplans (0)']);
+    assert.deepEqual(titles, ['Open deferred (3)', 'Learnings (1)', 'Preplans (0)', 'Research (0)']);
   });
 
   test('a deferred row: severity chip, text, then repo · id, and the hint', () => {
@@ -3768,7 +3780,7 @@ describe('render activityPanel', () => {
   test('the scope hides rows of other repos', () => {
     const grid = render.activityPanel(fakeDoc(), view, repos, new Set(['/b']));
     const titles = byClass(grid, 'list-title').map(textOf);
-    assert.deepEqual(titles, ['Open deferred (1)', 'Learnings (0)', 'Preplans (0)']);
+    assert.deepEqual(titles, ['Open deferred (1)', 'Learnings (0)', 'Preplans (0)', 'Research (0)']);
     assert.equal(oneByClass(grid.children[0], 'act-meta').textContent, 'b · d-9');
     assert.equal(textOf(oneByClass(grid.children[1], 'generic-line')), 'No learnings.');
   });
@@ -5240,7 +5252,7 @@ describe('preplanSummaryItems', () => {
 describe('render activityPanel Preplans box', () => {
   const boxOf = (repos, scope) => {
     const grid = render.activityPanel(fakeDoc(), view, repos, scope || new Set());
-    assert.equal(grid.children.length, 3);
+    assert.equal(grid.children.length, 4);
     return grid.children[2];
   };
 
@@ -5280,7 +5292,7 @@ describe('render activityPanel Preplans box', () => {
     assert.notEqual(titles[0], titles[1]);
   });
 
-  test('activity: preplans box is the last box, spans the grid row, and is not a button', () => {
+  test('activity: preplans box is the third box, spans the grid row, and is not a button', () => {
     const box = boxOf(FIXTURE.repos);
     assert.equal(box.tagName, 'section');
     assert.deepEqual(classesOf(box), ['list-panel', 'act-wide']);
@@ -7200,6 +7212,7 @@ describe('render.js browser global fallback', () => {
       'pipelineBlock',
       'preplanPanel',
       'repeatList',
+      'researchPanel',
       'resultBody',
       'roundsBody',
       'scopedTitle',
@@ -7819,5 +7832,233 @@ describe('app.js item editor wiring', () => {
     assert.ok(app.includes('if (leaveAllowed()) detailDialog.close();'));
     assert.ok(app.includes('if (!leaveAllowed()) event.preventDefault();'));
     assert.ok(body('function openRepeat(').includes('if (leaveAllowed()) openDetail('));
+  });
+});
+
+// --- Research tab: rows, status menu, bin, Activity box, requests -----------------
+
+describe('research view helpers', () => {
+  const repos = [
+    { root: '/a', name: 'a', research: [
+      { slug: 'a-new', topic: 'A new', status: 'in progress', startedAt: '2026-10-08T10:00:00Z', caller: 'preplan', unread: false },
+      { slug: 'a-old', topic: 'A old', status: 'complete', startedAt: '2026-10-01T10:00:00Z', caller: 'user', unread: false },
+    ] },
+    { root: '/b', name: 'b', research: [
+      { slug: 'b-mid', topic: 'B mid', status: 'paused', startedAt: '2026-10-05T10:00:00Z', caller: 'plan', unread: false },
+    ] },
+    { root: '/c', name: 'c' },
+  ];
+
+  test('RESEARCH_UNREAD_LABEL and RESEARCH_STATUS_MENU hold the contract values', () => {
+    assert.equal(view.RESEARCH_UNREAD_LABEL, 'summary unreadable');
+    assert.deepEqual(view.RESEARCH_STATUS_MENU, ['in progress', 'paused']);
+  });
+
+  test('researchItems lists rows in scope', () => {
+    const all = view.researchItems(repos, new Set());
+    assert.deepEqual(all.map((r) => r.slug), ['a-new', 'a-old', 'b-mid']);
+    assert.deepEqual(Object.keys(all[0]).sort(), ['caller', 'repo', 'slug', 'startedAt', 'status', 'topic', 'unread']);
+    assert.equal(all[0].repo, repos[0]);
+    assert.deepEqual(view.researchItems(repos, new Set(['/b'])).map((r) => r.slug), ['b-mid']);
+    assert.deepEqual(view.researchItems(repos, new Set(['/c'])), []);
+    assert.deepEqual(view.researchItems(undefined, new Set()), []);
+  });
+
+  test('researchItems fills a missing field and keeps unread only for true', () => {
+    const [row] = view.researchItems([{ root: '/a', name: 'a', research: [{ slug: 'x', unread: 'yes' }] }], new Set());
+    assert.deepEqual({ topic: row.topic, status: row.status, caller: row.caller, startedAt: row.startedAt, unread: row.unread },
+      { topic: '', status: '', caller: '', startedAt: '', unread: false });
+  });
+
+  test('researchSummaryItems caps at 5', () => {
+    const many = [{ root: '/a', name: 'a', research: [1, 2, 3, 4, 5, 6].map((n) => (
+      { slug: 'r' + n, topic: 'R' + n, status: 'complete', startedAt: '2026-10-0' + n + 'T10:00:00Z', caller: 'user', unread: false })) }];
+    // The collector sends the newest first; reverse it to prove that the box sorts by startedAt itself.
+    many[0].research.reverse();
+    assert.deepEqual(view.researchSummaryItems(many, new Set()).map((r) => r.slug), ['r6', 'r5', 'r4', 'r3', 'r2']);
+  });
+
+  test('researchSummaryItems takes the newest rows across repos; an unread row goes last', () => {
+    const withUnread = repos.concat([{ root: '/d', name: 'd', research: [{ slug: 'u', topic: 'u', status: '', startedAt: '', caller: '', unread: true }] }]);
+    assert.deepEqual(view.researchSummaryItems(withUnread, new Set()).map((r) => r.slug), ['a-new', 'b-mid', 'a-old', 'u']);
+  });
+
+  test('researchSummaryLine joins status, caller, date and repo; an unread row shows the label', () => {
+    const [row] = view.researchItems(repos, new Set());
+    const line = view.researchSummaryLine(row, 'UTC');
+    assert.equal(line.title, 'A new');
+    assert.equal(line.meta, 'in progress · preplan · ' + view.dateLabel(row.startedAt, 'UTC') + ' · a');
+    const unread = view.researchSummaryLine({ repo: { name: 'r' }, slug: 'file', topic: 'file', status: '', caller: '', startedAt: '', unread: true });
+    assert.deepEqual(unread, { title: 'file', meta: 'summary unreadable · r' });
+  });
+
+  test('researchStatusRequest builds the POST', () => {
+    const req = view.researchStatusRequest('tok', '/r', 'slug-1', 'paused');
+    assert.equal(req.method, 'POST');
+    assert.equal(req.url, '/api/research-status');
+    assert.equal(req.headers['X-Sdlc-Token'], 'tok');
+    assert.deepEqual(JSON.parse(req.body), { repo: '/r', slug: 'slug-1', status: 'paused' });
+    assert.equal(view.researchStatusRequest('tok', '/r', 'slug-1', ''), null);
+    assert.equal(view.researchStatusRequest('tok', '/r', '', 'paused'), null);
+    assert.equal(view.researchStatusRequest('tok', '', 'slug-1', 'paused'), null);
+    assert.equal(view.researchStatusRequest('', '/r', 'slug-1', 'paused'), null);
+  });
+
+  test('deleteRequest builds the research delete', () => {
+    const req = view.deleteRequest('tok', 'research', '/r', { slug: 'slug-1' });
+    assert.equal(req.method, 'POST');
+    assert.equal(req.url, '/api/research-delete');
+    assert.deepEqual(JSON.parse(req.body), { repo: '/r', slug: 'slug-1' });
+    assert.equal(view.deleteRequest('tok', 'research', '/r', { slug: '' }), null);
+  });
+
+  test('a research bin maps back to a delete target with a prompt', () => {
+    const target = view.deleteKeyFromDataset({ kind: 'research', repo: '/r', slug: 's1', status: 'paused', label: 'Topic' });
+    assert.deepEqual(target, { kind: 'research', repo: '/r', key: { slug: 's1' }, label: 'Topic', status: 'paused' });
+    assert.equal(view.deleteKeyFromDataset({ kind: 'research', repo: '/r', slug: '' }), null);
+    assert.equal(view.deletePrompt(target),
+      'Delete research "Topic"?\nThis deletes the research file s1.md and its working folder.\nYou cannot undo this.');
+    assert.ok(view.deletePrompt(Object.assign({}, target, { status: 'in progress' })).endsWith('\nA research run can still use this file.'));
+  });
+});
+
+describe('render researchPanel', () => {
+  const repos = [{ root: '/a', name: 'a', research: [
+    { slug: 'r-run', topic: 'Running topic', status: 'in progress', startedAt: '2026-10-08T10:00:00Z', caller: 'preplan', unread: false },
+    { slug: 'r-pause', topic: 'Paused topic', status: 'paused', startedAt: '2026-10-07T10:00:00Z', caller: 'user', unread: false },
+    { slug: 'r-polish', topic: 'Polish topic', status: 'polishing', startedAt: '2026-10-06T10:00:00Z', caller: 'plan', unread: false },
+    { slug: 'r-done', topic: 'Done topic', status: 'complete', startedAt: '2026-10-05T10:00:00Z', caller: 'user', unread: false },
+    { slug: 'r-part', topic: 'Partial topic', status: 'partial', startedAt: '2026-10-04T10:00:00Z', caller: '', unread: false },
+    { slug: 'r-bad', topic: 'r-bad', status: '', startedAt: '', caller: '', unread: true },
+  ] }];
+  const rowsOf = (panel) => findAll(oneByClass(panel, 'pp'), (n) => n.tagName === 'tbody')[0].children;
+
+  test('researchPanel draws rows, menu and bin', () => {
+    const panel = render.researchPanel(fakeDoc(), view, repos, new Set());
+    assert.equal(panel.className, 'list-panel hist-panel rs-panel');
+    assert.equal(textOf(oneByClass(panel, 'list-title')), 'Research (6)');
+    assert.deepEqual(findAll(oneByClass(panel, 'pp'), (n) => n.tagName === 'th').map(textOf), ['status', 'topic', 'caller', 'started', '']);
+    const rows = rowsOf(panel);
+    assert.equal(rows.length, 6);
+    const first = rows[0];
+    assert.equal(oneByClass(first, 'pp-name').textContent, 'Running topic');
+    assert.equal(oneByClass(first, 'rs-caller').textContent, 'preplan');
+    assert.equal(oneByClass(first, 'h-when').textContent, view.dateLabel('2026-10-08T10:00:00Z'));
+    assert.equal(oneByClass(first, 'h-when').attrs.title, '2026-10-08T10:00:00Z');
+    const menu = oneByClass(first, 'pp-menu');
+    assert.equal(menu.tagName, 'select');
+    assert.deepEqual(menu.children.map((o) => o.value), view.RESEARCH_STATUS_MENU);
+    assert.deepEqual(menu.children.filter((o) => o.selected).map((o) => o.value), ['in progress']);
+    assert.equal(menu.attrs['data-rs-set'], 'r-run');
+    assert.equal(menu.attrs['data-repo'], '/a');
+    const bin = oneByClass(first, 'pp-remove');
+    assert.equal(bin.tagName, 'button');
+    assert.deepEqual(datasetOf(bin), { kind: 'research', repo: '/a', slug: 'r-run', status: 'in progress', label: 'Running topic' });
+    assert.ok(view.deleteKeyFromDataset(datasetOf(bin)));
+  });
+
+  test('only an in progress or paused row has the menu; other rows show the status as text', () => {
+    const rows = rowsOf(render.researchPanel(fakeDoc(), view, repos, new Set()));
+    assert.deepEqual(rows.map((r) => byClass(r, 'pp-menu').length), [1, 1, 0, 0, 0, 0]);
+    assert.deepEqual(byClass(rows[1], 'pp-menu')[0].children.filter((o) => o.selected).map((o) => o.value), ['paused']);
+    assert.deepEqual(rows.slice(2, 5).map((r) => textOf(oneByClass(r, 'pp-status'))), ['polishing', 'complete', 'partial']);
+  });
+
+  test('an unread row shows the unread label and no menu; every row has a bin', () => {
+    const rows = rowsOf(render.researchPanel(fakeDoc(), view, repos, new Set()));
+    assert.equal(textOf(oneByClass(rows[5], 'rs-unread')), 'summary unreadable');
+    assert.equal(byClass(rows[5], 'pp-menu').length, 0);
+    assert.equal(byClass(rows[0], 'rs-unread').length, 0);
+    assert.equal(rows.filter((r) => byClass(r, 'pp-remove').length === 1).length, 6);
+  });
+
+  test('the text of a research file goes in as text', () => {
+    const hostile = '<img src=x onerror=alert(1)>';
+    const panel = render.researchPanel(fakeDoc(), view, [{ root: '/r', name: 'r', research: [
+      { slug: 'x', topic: hostile, status: 'complete', startedAt: '', caller: hostile, unread: false },
+    ] }], new Set());
+    assert.equal(oneByClass(panel, 'pp-name').textContent, hostile);
+    assert.equal(oneByClass(panel, 'rs-caller').textContent, hostile);
+    assert.equal(findAll(panel, (n) => 'innerHTML' in n || 'outerHTML' in n).length, 0);
+  });
+
+  test('researchPanel draws No research', () => {
+    const panel = render.researchPanel(fakeDoc(), view, [{ root: '/c', name: 'c' }], new Set());
+    assert.equal(panel.children.length, 2);
+    const line = oneByClass(panel, 'generic-line');
+    assert.equal(line.textContent, 'No research');
+    assert.equal(line.attrs['data-empty'], 'no-research');
+    assert.equal(byClass(panel, 'pp').length, 0);
+  });
+});
+
+describe('render activityPanel Research box', () => {
+  const research = (n) => ({ slug: 'r' + n, topic: 'R' + n, status: 'complete', startedAt: '2026-10-0' + n + 'T10:00:00Z', caller: 'user', unread: false });
+  const boxOf = (repos, scope) => {
+    const grid = render.activityPanel(fakeDoc(), view, repos, scope || new Set());
+    assert.equal(grid.children.length, 4);
+    return grid.children[3];
+  };
+
+  test('activityPanel draws the Research box', () => {
+    const box = boxOf([{ root: '/a', name: 'a', research: [1, 2, 3, 4, 5, 6, 7].map(research) }]);
+    assert.equal(box.tagName, 'section');
+    assert.deepEqual(classesOf(box), ['list-panel', 'act-research-box']);
+    assert.equal(textOf(oneByClass(box, 'list-title')), 'Research (5)');
+    const rows = byClass(box, 'act-research');
+    assert.equal(rows.length, 5);
+    assert.deepEqual(rows.map((r) => r.className), Array(5).fill('act-row act-research'));
+    assert.deepEqual(rows.map((r) => oneByClass(r, 'pp-name').textContent), ['R7', 'R6', 'R5', 'R4', 'R3']);
+    assert.equal(findAll(box, (n) => n.tagName === 'button').length, 0);
+    const link = byClass(box, 'act-link')[0];
+    assert.equal(link.tagName, 'a');
+    assert.equal(link.attrs.href, '#research');
+  });
+
+  test('the Research box does not use act-wide and the Preplans box keeps it', () => {
+    const grid = render.activityPanel(fakeDoc(), view, FIXTURE.repos, new Set());
+    assert.equal(byClass(grid, 'act-wide').length, 1);
+    assert.equal(classesOf(grid.children[3]).includes('act-wide'), false);
+  });
+
+  test('the Research box rows of the fixture follow the scope', () => {
+    const box = boxOf(FIXTURE.repos);
+    assert.equal(textOf(oneByClass(box, 'list-title')), 'Research (3)');
+    assert.equal(textOf(oneByClass(boxOf(FIXTURE.repos, new Set([fixtureRepo('identity-service').root])), 'list-title')), 'Research (0)');
+  });
+
+  test('an empty Research box shows No research', () => {
+    const box = boxOf([{ root: '/c', name: 'c' }]);
+    assert.equal(textOf(oneByClass(box, 'list-title')), 'Research (0)');
+    assert.equal(oneByClass(box, 'generic-line').textContent, 'No research');
+    assert.equal(byClass(box, 'act-research').length, 0);
+  });
+
+  test('a changed research list changes the Activity panel signature', () => {
+    const a = [{ root: '/a', name: 'a', research: [research(1)] }];
+    const b = [{ root: '/a', name: 'a', research: [research(1), research(2)] }];
+    assert.notEqual(view.panelSignatures(a, new Set(), '').activity, view.panelSignatures(b, new Set(), '').activity);
+  });
+});
+
+describe('app.js research wiring', () => {
+  const app = fs.readFileSync(path.join(__dirname, '../static/app.js'), 'utf8');
+
+  test('app.js wires the research panel', () => {
+    assert.ok(app.includes("if (name === 'research') replaceChildren(tabs.research.panel, [draw.researchPanel(document, view, repos, scope, ui)]);"));
+    const at = app.indexOf('tabs.research.panel.addEventListener(\'click\'');
+    assert.ok(at >= 0, 'app.js has no click handler of the Research panel');
+    const click = app.slice(at, app.indexOf('});', at));
+    assert.ok(click.includes("closest('[data-kind]')") && click.includes('deleteItem(del)'));
+    const change = app.slice(app.indexOf('tabs.research.panel.addEventListener(\'change\''));
+    assert.ok(change.includes("closest('[data-rs-set]')"));
+    assert.ok(change.includes('view.researchStatusRequest(pageToken()'));
+    assert.ok(change.includes('showWriteError(outcome.text)'));
+  });
+
+  test('a research menu keeps its focus key through a redraw', () => {
+    const focusKey = app.slice(app.indexOf('function focusKeyOf('), app.indexOf('\n}\n', app.indexOf('function focusKeyOf(')));
+    assert.ok(focusKey.includes("hasAttribute('data-rs-set')"));
+    assert.ok(app.slice(app.indexOf('function restoreFocus(')).includes('[data-rs-set]'));
   });
 });

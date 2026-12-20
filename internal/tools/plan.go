@@ -2764,19 +2764,24 @@ func planTimingInt64(timing map[string]any, key string) int64 {
 // (the plan file was never stat-able during this run). Otherwise, any
 // AppendRun error is returned to the caller, which reports it as a
 // non-fatal warning — the marker write itself already succeeded.
-func appendPlanRunRecord(mainRoot, branch string, st *state.State) error {
+//
+// The row holds one "plan" phase over the same window as the row. Its wait_ms
+// comes from the wait log (phaseWaitMs) for the run's session id. When the
+// wait log cannot be read, or the session id is not text, wait_ms is left out
+// and warning names the cause; the row is still written.
+func appendPlanRunRecord(mainRoot, branch string, st *state.State) (warning string, err error) {
 	planFilePath, _ := st.Data["planFilePath"].(string)
 	if strings.TrimSpace(planFilePath) == "" {
-		return nil
+		return "", nil
 	}
 	timing, ok := st.Data["planTiming"].(map[string]any)
 	if !ok {
-		return nil
+		return "", nil
 	}
 	startedAt, _ := timing["startedAt"].(string)
 	lastModifiedAt, _ := timing["lastModifiedAt"].(string)
 	if startedAt == "" || lastModifiedAt == "" {
-		return nil
+		return "", nil
 	}
 
 	rec := history.RunRecord{
@@ -2790,9 +2795,30 @@ func appendPlanRunRecord(mainRoot, branch string, st *state.State) error {
 		LastModifiedAt: lastModifiedAt,
 	}
 
+	phase := history.Phase{Name: "plan", DurationMs: rec.DurationMs}
+	raw := st.Data["sessionId"] // state.Init stores an empty id as nil
+	sid, isText := raw.(string)
+	if raw != nil && !isText {
+		warning = "Plan wait time not saved: the run state session id is not text."
+	}
+	start, errS := time.Parse(time.RFC3339, startedAt)
+	end, errE := time.Parse(time.RFC3339, lastModifiedAt)
+	if sid != "" && errS == nil && errE == nil {
+		if ms, ok := phaseWaitMs(mainRoot, []string{sid}, start, end); ok {
+			phase.WaitMs = &ms
+		} else {
+			warning = "Plan wait time not saved: the wait log cannot be read."
+		}
+	}
+	rec.Phases = []history.Phase{phase}
+
 	w := history.NewFileWriter(historyDir(mainRoot))
-	return w.AppendRun(rec)
+	return warning, w.AppendRun(rec)
 }
+
+// phaseWaitMs is a test seam for history.PhaseWaitMs, shared with the ship
+// history row.
+var phaseWaitMs = history.PhaseWaitMs
 
 // PlanMarkIn is the input for the plan_mark tool.
 type PlanMarkIn struct {
@@ -2862,7 +2888,11 @@ func planMark(mainRoot, contentRoot string, in PlanMarkIn) (PlanMarkOut, error) 
 	}
 
 	if in.Marker == "done" {
-		if herr := appendPlanRunRecord(mainRoot, branch, st); herr != nil {
+		warn, herr := appendPlanRunRecord(mainRoot, branch, st)
+		if warn != "" {
+			out.Warnings = append(out.Warnings, warn)
+		}
+		if herr != nil {
 			out.Warnings = append(out.Warnings, "plan timing not saved to history: "+herr.Error())
 		}
 		attachPlanDoneTiming(&out, st)

@@ -25,6 +25,7 @@
     'no-deferred-priority': 'No deferred items match this filter',
     'no-preplans': 'No preplans',
     'no-preplans-status': 'No preplans match this filter',
+    'no-research': 'No research',
   };
 
   // The empty-state kind of the Activity tab Preplans box. Its text sits in
@@ -2150,6 +2151,56 @@
   }
 
   /**
+   * One read-only row of the Activity tab Research box: the title line and the
+   * meta line of view.researchSummaryLine, each in a div. Every text goes in
+   * through textContent.
+   * @param {Document} doc
+   * @param {object} view
+   * @param {object} item one view.researchSummaryItems entry
+   * @returns {Element} div.act-row.act-research holding div.act-main with
+   *   div.pp-name (title) and div.act-meta (meta)
+   */
+  function researchSummaryRow(doc, view, item) {
+    var line = view.researchSummaryLine(item);
+    var main = append(el(doc, 'div', 'act-main'), [
+      el(doc, 'div', 'pp-name', line.title),
+      el(doc, 'div', 'act-meta', line.meta),
+    ]);
+    return append(el(doc, 'div', 'act-row act-research'), [main]);
+  }
+
+  /**
+   * The Research box of the Activity tab: `Research (n)`, one
+   * researchSummaryRow for each of the newest research files of the repos in
+   * scope (view.researchSummaryItems, at most 5), and a link to the Research
+   * tab. With no research file in scope the box shows the empty state
+   * `No research`. The box has its own class and not act-wide: the Preplans box
+   * is the only element of the page with act-wide.
+   * @param {Document} doc
+   * @param {object} view
+   * @param {Array} repos
+   * @param {Set<string>} scope
+   * @returns {Element} section.list-panel.act-research-box
+   */
+  function researchSummaryPanel(doc, view, repos, scope) {
+    var items = view.researchSummaryItems(repos, scope);
+    var panel = listPanel(doc, 'Research', items.length);
+    panel.className += ' act-research-box';
+    if (items.length === 0) return append(panel, [emptyState(doc, 'no-research')]);
+    var link = el(doc, 'a', 'act-link', 'Open the Research tab');
+    link.setAttribute('href', '#research');
+    return append(panel, [
+      append(
+        el(doc, 'div', 'list'),
+        items.map(function (item) {
+          return researchSummaryRow(doc, view, item);
+        })
+      ),
+      append(el(doc, 'p', 'hint'), [link]),
+    ]);
+  }
+
+  /**
    * The Activity tab: `Open deferred (n)` first, then `Learnings (n)`, both
    * over the repos in scope, then the Preplans box (preplanSummaryPanel),
    * which spans the whole grid row. A row of priority chips and a row of
@@ -2160,14 +2211,15 @@
    * can be selected. Each deferred and learning row is a button with a
    * data-detail key (view.detailKey) that opens the item in the detail viewer,
    * in a div.act-item between its select box and its bin button
-   * (activityItem). The rows of the Preplans box are read only.
+   * (activityItem). The rows of the Preplans box and of the Research box
+   * (researchSummaryPanel) are read only.
    * @param {Document} doc
    * @param {object} view
    * @param {Array} repos
    * @param {Set<string>} scope
    * @param {{deferredPriority: string, deferredSeverity: string, itemPicked: Object<string, boolean>}} [ui]
    *   the page state; view.defaultUi() when absent
-   * @returns {Element} div.act-grid with three boxes: Open deferred, Learnings, Preplans
+   * @returns {Element} div.act-grid with four boxes: Open deferred, Learnings, Preplans, Research
    */
   function activityPanel(doc, view, repos, scope, ui) {
     ui = ui || view.defaultUi();
@@ -2243,7 +2295,8 @@
     }
 
     var preplanBox = preplanSummaryPanel(doc, view, repos, scope);
-    return append(el(doc, 'div', 'act-grid'), [deferredPanel, learningsPanel, preplanBox]);
+    var researchBox = researchSummaryPanel(doc, view, repos, scope);
+    return append(el(doc, 'div', 'act-grid'), [deferredPanel, learningsPanel, preplanBox, researchBox]);
   }
 
   // The class and glyph of each preplan status, and of a status outside
@@ -2390,6 +2443,108 @@
     return append(panel, [table]);
   }
 
+  // The class of each research status text. The statuses of view.RESEARCH_STATUS_MENU show a
+  // menu, so they use the preplan marks; the other statuses and an unknown one show as text.
+  var RESEARCH_TEXT_CLASS = {
+    polishing: 'pp-progress',
+    complete: 'pp-ready',
+    partial: 'pp-paused',
+  };
+
+  /**
+   * The status cell of a research row. A row with the status `in progress` or
+   * `paused` shows a menu of view.RESEARCH_STATUS_MENU with the status chosen;
+   * a choice sets the status of the research file. Any other status, and an
+   * unread row, shows as text and has no menu.
+   * @param {Document} doc
+   * @param {object} view
+   * @param {{repo: {root: string}, slug: string, topic: string, status: string, unread: boolean}} item
+   * @returns {Element} span.pp-status
+   */
+  function researchStatusCell(doc, view, item) {
+    if (item.unread || view.RESEARCH_STATUS_MENU.indexOf(item.status) === -1) {
+      var text = el(doc, 'span', 'pp-status ' + (RESEARCH_TEXT_CLASS[item.status] || 'pp-unknown'), item.status || '—');
+      return text;
+    }
+    var m = PREPLAN_MARKS[item.status];
+    var glyph = el(doc, 'span', 'pp-glyph', m.glyph);
+    glyph.setAttribute('aria-hidden', 'true');
+    var menu = el(doc, 'select', 'pp-menu');
+    menu.setAttribute('aria-label', 'Status of ' + (item.topic || item.slug));
+    menu.setAttribute('title', 'Change the status of this research file');
+    menu.setAttribute('data-rs-set', item.slug);
+    menu.setAttribute('data-repo', item.repo.root || '');
+    view.RESEARCH_STATUS_MENU.forEach(function (value) {
+      var option = el(doc, 'option', '', value);
+      option.value = value;
+      if (value === item.status) option.selected = true;
+      menu.appendChild(option);
+    });
+    return append(el(doc, 'span', 'pp-status pp-set ' + m.cls), [glyph, menu]);
+  }
+
+  // The columns of the Research table, in order. The last column holds the bin button and has no name.
+  var RESEARCH_COLUMNS = ['status', 'topic', 'caller', 'started', ''];
+
+  /**
+   * The Research tab: `Research (n)` and one row for each research file of the
+   * repos in scope, in the order of view.researchItems. A row shows the status
+   * (a menu on an `in progress` or `paused` row, text on any other row), the
+   * topic with the repo name, the caller, the start time and a bin button. An
+   * unread row shows the label view.RESEARCH_UNREAD_LABEL under its topic. With
+   * no research file in scope the panel shows the empty state `No research`.
+   * @param {Document} doc
+   * @param {object} view
+   * @param {Array} repos
+   * @param {Set<string>} scope
+   * @returns {Element} section.list-panel.hist-panel.rs-panel
+   */
+  function researchPanel(doc, view, repos, scope) {
+    var items = view.researchItems(repos, scope);
+    var panel = el(doc, 'section', 'list-panel hist-panel rs-panel');
+    var heading = el(doc, 'h2', 'list-title', 'Research ');
+    heading.appendChild(el(doc, 'span', 'n', '(' + items.length + ')'));
+    panel.appendChild(heading);
+    if (items.length === 0) return append(panel, [emptyState(doc, 'no-research')]);
+
+    var headRow = el(doc, 'tr', '');
+    RESEARCH_COLUMNS.forEach(function (name) {
+      headRow.appendChild(el(doc, 'th', '', name));
+    });
+    var body = el(doc, 'tbody', '');
+    items.forEach(function (item) {
+      var remove = deleteButton(doc, view, 'pp-remove', 'Delete research', 'Delete this research file and its working folder', {
+        kind: 'research',
+        repo: item.repo.root || '',
+        slug: item.slug,
+        status: item.status,
+        label: item.topic || item.slug,
+      });
+      var topic = append(el(doc, 'td', 'pp-topic'), [
+        el(doc, 'div', 'pp-name', item.topic || item.slug),
+        el(doc, 'div', 'pp-path', item.repo.name),
+        item.unread ? el(doc, 'div', 'pp-path rs-unread', view.RESEARCH_UNREAD_LABEL) : null,
+      ]);
+      var caller = el(doc, 'td', 'rs-caller', item.caller || '—');
+      var when = el(doc, 'td', 'h-when', view.dateLabel(item.startedAt) || '—');
+      if (item.startedAt) when.setAttribute('title', item.startedAt);
+      // The cells follow RESEARCH_COLUMNS. The last column has no name and no label.
+      var cells = [
+        append(el(doc, 'td', ''), [researchStatusCell(doc, view, item)]),
+        topic,
+        caller,
+        when,
+        append(el(doc, 'td', 'pp-act'), [remove]),
+      ];
+      RESEARCH_COLUMNS.forEach(function (name, i) {
+        labelled(cells[i], name);
+      });
+      body.appendChild(append(el(doc, 'tr', ''), cells));
+    });
+    var table = append(el(doc, 'table', 'hist pp'), [append(el(doc, 'thead', ''), [headRow]), body]);
+    return append(panel, [table]);
+  }
+
   /**
    * The body of the detail viewer for one item of view.detailItem: the title,
    * the metadata list, and the full text. Every value goes in through
@@ -2526,7 +2681,7 @@
    * @param {Document} doc
    * @param {string} kind no-pipelines | none-in-scope | no-thread-run | repo-error | repo-warning | no-deferred |
    *   no-deferred-priority | no-learnings | no-history | no-history-outcome | no-preplans | no-preplans-status |
-   *   no-preplans-activity
+   *   no-preplans-activity | no-research
    * @param {string|{name: string, error?: string, warning?: string}} [detail] the text for no-pipelines
    *   (view.emptyText), the repo for repo-error, {name, warning} for repo-warning; other kinds ignore it
    * @returns {Element} p.generic-line with data-empty set to kind
@@ -2555,6 +2710,7 @@
     headerTotals: headerTotals,
     activityPanel: activityPanel,
     preplanPanel: preplanPanel,
+    researchPanel: researchPanel,
     emptyState: emptyState,
     TILE_BODIES: TILE_BODIES,
     stepTile: stepTile,
