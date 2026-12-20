@@ -1,6 +1,6 @@
 ---
 // The recommended workflow of Home, as one rail. It reads
-// src/data/workflow.mjs: the 4 commands, the result that each one hands
+// src/data/workflow.mjs: the 5 commands (research is optional), the result that each one hands
 // over, and the learn loop that joins the rail again before the plan.
 // Each command links to its skill page.
 //
@@ -24,7 +24,7 @@ const loopCol = workflow.findIndex((step) => step.skill === learnLoop.to);
       <ol class="flow-steps">
         {
           workflow.map((step, i) => (
-            <li class:list={['flow-step', { 'has-runs': step.runs, 'is-loop-target': i === loopCol }]} data-flow-part>
+            <li class:list={['flow-step', { 'has-runs': step.runs, 'is-optional': step.optional, 'is-loop-target': i === loopCol }]} data-flow-part>
               <div class="flow-rail" aria-hidden="true">
                 <span class="flow-node">{i + 1}</span>
                 <span class="flow-seg">
@@ -34,6 +34,7 @@ const loopCol = workflow.findIndex((step) => step.skill === learnLoop.to);
               </div>
               <div class="flow-body">
                 <h3 class="flow-title">{step.title}</h3>
+                {step.optional && <span class="flow-optional">optional</span>}
                 <a class="flow-cmd" href={skillHref(step.skill, BASE)}>
                   {step.command}
                 </a>
@@ -126,6 +127,10 @@ const loopCol = workflow.findIndex((step) => step.skill === learnLoop.to);
   /* The ship step runs 5 skills, so its part of the run takes longer. */
   .flow-step.has-runs {
     --step-dur: var(--dur-2100);
+  }
+  .flow-optional {
+    font-size: var(--text-xs);
+    color: var(--muted);
   }
 
   /* ---- the rail: a station, then the line to the next station ---- */

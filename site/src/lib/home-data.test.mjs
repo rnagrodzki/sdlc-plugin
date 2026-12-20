@@ -143,6 +143,15 @@ test('each workflow step is a skill of the skill map, with a command of that ski
   assert.equal(new Set(workflow.map((s) => s.skill)).size, workflow.length, 'a skill is in the workflow twice');
 });
 
+test('only the research step is optional', () => {
+  assert.deepEqual(workflow.filter((s) => s.optional).map((s) => s.skill), ['research']);
+});
+
+test('the workflow rail draws the optional label', () => {
+  const src = fs.readFileSync(path.join(repoRoot, 'site/src/components/WorkflowSteps.astro'), 'utf8');
+  assert.match(src, /\{step\.optional && <span class="flow-optional">optional<\/span>\}/);
+});
+
 test('the learn loop names a skill of the skill map and returns to a workflow step', () => {
   assert.ok(skillNames.includes(learnLoop.skill), `the learn loop names the skill "${learnLoop.skill}"`);
   assert.ok(learnLoop.text, 'the learn loop has no text');

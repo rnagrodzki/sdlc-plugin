@@ -1,4 +1,4 @@
-// The 5 workflow changes of the Home page and their product pages.
+// The workflow changes of the Home page and their product pages.
 // The slugs are final: routes and links use them. The titles are draft copy.
 // Tasks 15 and 24 fill `claims` and `media`. An entry gets a product page only
 // when it has 1 or more claims (isRoutable in src/lib/assets.mjs).
@@ -55,6 +55,18 @@ export const features = [
       { text: 'The dashboard lists the duration of each finished run, with the plan and ship time', doc: 'docs/dashboard.md#what-it-shows' },
       { text: 'A run report records the step timings, the review waves and the self-healing changes of a run', doc: 'docs/skills/ship/state-and-trace.md#run-report' },
       { text: 'Learnings stats count the recorded lessons by category and by skill', doc: 'docs/skills/harden/learnings.md#learnings-stats' },
+      { text: 'The stats skill opens the Stats tab with items, pipelines, skills, times and issues', doc: 'docs/skills/stats.md' },
+    ],
+  },
+  {
+    slug: 'research',
+    title: 'Research with checked sources',
+    summary: 'Each claim carries a quote from its source.',
+    description: 'The research skill stores one research file, checks each quote, and lists each gap.',
+    media: [],
+    claims: [
+      { text: 'Each claim has a source id and a quote', doc: 'docs/skills/research/validation.md' },
+      { text: 'Preplan and plan call research for outside facts', doc: 'docs/skills/research/caller-call.md' },
     ],
   },
   {

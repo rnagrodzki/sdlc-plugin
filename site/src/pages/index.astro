@@ -7,7 +7,7 @@
 // The order of the page:
 //   1. hero: the result, the install command, the stack and a sample run
 //   2. the setup: 3 steps, the Setup tab and the guide link
-//   3. the recommended workflow: 4 commands
+//   3. the recommended workflow: 5 commands (research is optional)
 //   4. the customization: the rules and the follow-up actions of the project
 //   5. what makes the pipeline different: it heals and it learns
 //   6. the dashboard: a gallery of 4 images
@@ -31,7 +31,7 @@ import { isRoutable } from '../lib/assets.mjs';
 import { readSkillMap } from '../lib/skill-map.mjs';
 
 const sub =
-  'sdlc is a plugin for Claude Code. Four commands take an idea to a reviewed pull request. The pipeline follows your rules, repairs its own failures and learns from each run.';
+  'sdlc is a plugin for Claude Code. Four commands take an idea to a reviewed pull request. A fifth command, research, is optional. The pipeline follows your rules, repairs its own failures and learns from each run.';
 
 // The product pages that show the dashboard. A feature with no claims has no page and no link.
 const dashboardPages = features.filter((f) => ['dashboard', 'stats'].includes(f.slug) && isRoutable(f));
@@ -66,7 +66,7 @@ const skillCount = readSkillMap().length;
     <section class="block" aria-labelledby="workflow-heading">
       <div class="block-head">
         <h2 class="h2" id="workflow-heading">The workflow: {workflow.length} commands.</h2>
-        <p class="block-text">Four skills take an idea to a pull request. Each skill offers the next one.</p>
+        <p class="block-text">Four commands take an idea to a pull request. Research is the optional fifth command. Each skill offers the next one.</p>
       </div>
       <WorkflowSteps />
     </section>
@@ -115,7 +115,7 @@ const skillCount = readSkillMap().length;
       <div class="block-head">
         <h2 class="h2" id="skills-heading">All {skillCount} skills.</h2>
         <p class="block-text">
-          The workflow needs {workflow.length} of them. Use the others to run one step by hand.
+          The workflow uses {workflow.length} of them. Research is optional. Use the others to run one step by hand.
           <a href={`${BASE}/skills/`}>See how the skills work together</a>.
         </p>
       </div>

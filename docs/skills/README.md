@@ -38,6 +38,7 @@ This directory contains user-facing documentation for each SDLC plugin skill. Fo
 
 ### Monitoring
 - [`dashboard`](dashboard.md) — Open the local sdlc dashboard showing every repo's pipeline progress, session activity, and issues.
+- [`stats`](stats.md) — Open the Stats tab of the dashboard with item, pipeline, skill, time and issue counts for every repo.
 
 ### Setup
 - [`setup`](setup.md) — Initialize or reconfigure SDLC plugin settings for a project.
@@ -73,6 +74,7 @@ The role `pipeline` marks a skill that is a stage on the path from an idea to a 
 | deferred | around | Lists the items that earlier runs did not fix and files or resolves them. |
 | jira | around | Creates, reads and updates Jira issues linked to your work. |
 | dashboard | around | Opens the local dashboard of pipelines, sessions and issues. |
+| stats | around | Opens the Stats tab with counts for every registered repo. |
 | setup | around | Sets up or changes the plugin settings of a project. |
 | error-report | around | Files a tooling error as a GitHub issue. |
 
@@ -96,6 +98,8 @@ The role `pipeline` marks a skill that is a stage on the path from an idea to a 
 | ship | harden | Review findings that the fix pass fixed or deferred |
 | ship | pr | Branch, with the flags `--draft` and `--base` when set |
 | ship | verify-pipeline | A failed CI poll, with the PR number and the check logs |
+| stats | dashboard | The Stats tab, opened with `tab: "stats"` |
+| stats | deferred | The open item count, when the user starts the deferred skill |
 
 ## Links to full documentation
 

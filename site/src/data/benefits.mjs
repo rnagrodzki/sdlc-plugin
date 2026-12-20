@@ -12,6 +12,11 @@ export const benefits = [
     skills: ['preplan', 'verify-requirements', 'plan'],
   },
   {
+    title: 'Facts with a source before the plan',
+    text: 'The research skill answers an open question in one file. Each claim has a source and a quote, and each gap is listed.',
+    skills: ['research'],
+  },
+  {
     title: 'A review that fits your project',
     text: 'Each quality dimension of your project has its own reviewer. You read one comment, with no duplicates and with corrected severities.',
     skills: ['review'],

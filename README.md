@@ -90,7 +90,7 @@ rm -rf ~/.sdlc-cache
 
 ### Tool surface
 
-The MCP server (`sdlc mcp`) registers 35 tools across 17 groups (grepped from
+The MCP server (`sdlc mcp`) registers 36 tools across 18 groups (grepped from
 `internal/tools/*.go`, wired in `cmd/sdlc/main.go`):
 
 | Group | Tools |
@@ -112,6 +112,7 @@ The MCP server (`sdlc mcp`) registers 35 tools across 17 groups (grepped from
 | Learnings | `learnings_log` |
 | Instructions | `instructions_resolve` |
 | Dashboard | `dashboard`, `dashboard_card` |
+| Research | `research` |
 
 These are consumed by the plugin's skills (under `plugins/sdlc/skills/`), not typically
 called by name directly.
