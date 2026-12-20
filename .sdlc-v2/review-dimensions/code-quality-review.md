@@ -40,6 +40,7 @@ Review Go source changes for baseline code quality in this module
   in its header, and an `else if` that dropped the `ok` of a type assertion.
 - Errors are wrapped with context (`fmt.Errorf("...: %w", err)`) and never
   silently discarded (`_ = err` requires a comment justifying it).
+- A conversion or parse call (`strconv.Atoi`, `strconv.ParseInt`, `time.Parse`, `json.Unmarshal`) whose error goes to `_`, or is folded into a condition that skips the entry (`err == nil` in an `if` header, `err != nil || ...`), needs a comment on the line that states why the zero value or the skip is safe. Without it, a value that did not parse reads as a real zero or as an absent entry, and a count or a verdict is wrong with no signal. A parser of text that the code did not write returns an error, or counts and warns, for each entry it cannot read. Two readers of one stored format (for example a check reader and a notes reader) give one result and one warning for a line that does not parse. A form that only one reader skips is a finding. This extends the error-wrapping bullet above, which names `_ = err` only. Example: `num, _ := strconv.Atoi(m[1])` with no comment, and two readers that treated an unparseable line in different ways.
 - Exported identifiers in `internal/**` are still worth doc comments even
   though the package is unexported at the module boundary — this repo's
   existing packages (`internal/execx`, `internal/dimensions`,
@@ -357,6 +358,20 @@ Review Go source changes for baseline code quality in this module
   result and drop the second pass. Two passes can also disagree on an edge
   case, such as a fenced block or a last line with no newline. Example: a text
   scanned twice for the same spans.
+- A check, validation or conversion that a caller runs on an input and that
+  the function it calls runs again on the same input (for example an input
+  validator that a handler runs, and that its core function runs again on the
+  same fields) is a finding. The check runs once, at the entry of the chain,
+  and the callee takes the checked value or the result. A second run reports
+  one failure twice, repeats a side effect or a warning, and drifts from the
+  first copy when one is edited. When a callee is also reached from an entry
+  that does not check, the check stays in one helper that both call, and the
+  review names that entry. Trace each function that the change adds or
+  changes and each call it makes before its own work starts. This extends the
+  redundant-recomputation bullet above, which names calls in one scope and
+  passes over one text, not a check repeated across a call chain. Example: a
+  handler that called an input validator and then called a core function that
+  called the same validator.
 - Type assertions use the two-value form (`v, ok := x.(T)`) and handle
   `ok == false`. A dropped `ok` is a silently discarded error, as in
   `commitBaseHead`. When the asserted value is a key of a stored file or state
