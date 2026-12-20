@@ -63,10 +63,11 @@ sequenceDiagram
 - **AND** the skill ends
 
 ### Requirement: Stats skill is single-shot
-The skill SHALL write no file and SHALL record no state. A new run after a stop or a compaction SHALL repeat the two tool calls with no other effect.
+The skill SHALL keep no run state and SHALL write no repo file and no item. The `dashboard` call MAY write outside the repo: it registers the repo in the dashboard registry (`~/.sdlc-cache/dashboard/roots/`, or under `$SDLC_CACHE_DIR`) and starts the server with its log file when no server runs. In a T3 Code thread the skill SHALL make at most one `mcp__t3-code__preview_open` call. A new run after a stop or a compaction SHALL repeat the same tool calls with no other effect.
 
 #### Scenario: Run after a compaction
 - **WHEN** a compaction stops a run before step 3
 - **AND** the user runs `/sdlc:stats` again
-- **THEN** the new run calls `dashboard` and `deferred_list` one time each
-- **AND** no file changes
+- **THEN** the new run calls `dashboard` and `deferred_list` one time each, and `mcp__t3-code__preview_open` at most one time
+- **AND** no repo file changes
+- **AND** the run starts no second dashboard server

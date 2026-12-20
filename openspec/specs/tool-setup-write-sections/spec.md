@@ -606,3 +606,16 @@ The check SHALL refuse a new value that is outside the limits of its field type.
 - **WHEN** a new value of the `version` field `pushAuth.secretName` is a name that the CI script generator does not accept
 - **THEN** the check refuses the value
 - **AND** an empty text passes
+
+### Requirement: Research section goes to the local file
+The tool SHALL route the section key `research` to `.sdlc-v2/local.toml`, because `research` is a top-level property of `plugins/sdlc/schemas/sdlc-local.schema.json`.
+
+| Key | Type | Default | Values |
+|---|---|---|---|
+| `research.maxParallelWorkers` | integer | 4 | 1 to 8 |
+
+#### Scenario: Research key written
+- **WHEN** `sectionsJson` is `{"research":{"maxParallelWorkers":4}}`
+- **THEN** `.sdlc-v2/local.toml` gets the `research` table
+- **AND** `.sdlc-v2/config.toml` is not written
+- **AND** the tool returns no error

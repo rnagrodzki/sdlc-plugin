@@ -1,8 +1,10 @@
+# skill-research Specification
+
 ## Purpose
 
 The `sdlc:research` skill answers one question with one research file, and holds the judgement: sub-questions, workers, model checks and the Answer. It changes the research file only through the `research` MCP tool.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Research skill frontmatter
 The skill SHALL have the frontmatter `name: research`, `user-invocable: true` and `model: opus`.
@@ -527,17 +529,18 @@ Resume: /sdlc:research --topic "<topic>"   (paused only)
 #### Scenario: Tool error after the start card
 - **WHEN** a tool error occurs after the start card and not at step 7
 - **THEN** the skill sets the file status to `paused` as a best effort
-- **AND** the skill prints the 5 lines and `Resume:`
+- **AND** the skill prints the 5 lines, one `Research error: <first line of the error>` line after `Summary:`, and `Resume:`
 - **AND** the skill shows the end card
 
 #### Scenario: Tool error on a finished file
 - **WHEN** a tool error occurs on a complete or partial file
 - **THEN** the file status stays as it is
+- **AND** the return lines hold one `Research error:` line, so a caller does not read the stored status as a success
 
 #### Scenario: Tool error at step 7
 - **WHEN** a tool error occurs at step 7
 - **THEN** the file status stays `polishing`
-- **AND** the skill prints the 5 lines with `Status: paused` and `Resume:`
+- **AND** the skill prints the 5 lines with `Status: paused`, one `Research error:` line, and `Resume:`
 - **AND** the skill shows the end card
 
 #### Scenario: Interrupt or compaction

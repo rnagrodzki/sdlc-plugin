@@ -1,11 +1,13 @@
+# hook-skill-usage Specification
+
 ## Purpose
 
 The `record-skill-usage` hook writes one usage record for each start of a skill of this plugin, so the Stats tab can count skill use. A failed write never stops a skill or a session.
 
-## ADDED Requirements
+## Requirements
 
 ### Requirement: Skill usage hook registration
-The plugin SHALL run the hook `record-skill-usage` on `PreToolUse` with the matcher `Skill` and on `UserPromptSubmit`. Each entry SHALL use the command `${CLAUDE_PLUGIN_ROOT}/bin/sdlc-launcher.sh` and a timeout of 3000 ms.
+The plugin SHALL run the hook `record-skill-usage` on `PreToolUse` with the matcher `Skill` and on `UserPromptSubmit`. Each entry SHALL use the command `${CLAUDE_PLUGIN_ROOT}/bin/sdlc-launcher.sh` and a timeout of 10 seconds (the `timeout` value is in seconds).
 
 #### Scenario: Hook entries
 - **WHEN** the plugin loads `plugins/sdlc/hooks/hooks.json`
