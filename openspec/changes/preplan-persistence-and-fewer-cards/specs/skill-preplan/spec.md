@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Topic card in the dialogue
-The preplan skill SHALL call `dashboard_card` with `topic` at the end of Step 2, and after the write of the status `ready for plan` or `paused`. The skill SHALL NOT make a card call in a guardrail check. A card call MUST NOT change the topic file.
+The preplan skill SHALL call `dashboard_card` with `topic` at the end of Step 2, after the write of the status `ready for plan` or `paused`, and after a failed Working notes delete in Step 5. The skill SHALL NOT make a card call in a guardrail check. A card call MUST NOT change the topic file.
 
 Order of the card calls in a dialogue:
 
@@ -77,6 +77,7 @@ The preplan skill SHALL write each note to the `## Working notes` section of the
 - **WHEN** the Working notes delete in Step 5 returns an error
 - **THEN** the skill makes no `ready for plan` write
 - **AND** the status stays `in progress`
+- **AND** the skill shows the end card, then stops
 
 ### Requirement: Answer written at once
 The preplan skill SHALL write the `## Decisions` section after each answer to a warning question, before the next question.

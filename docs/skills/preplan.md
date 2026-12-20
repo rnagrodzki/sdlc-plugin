@@ -46,7 +46,7 @@ What happens:
 | Fact | Value |
 |---|---|
 | Starts | With `/sdlc:preplan [topic]`. The skill creates or reopens the topic file of the topic. |
-| Ends | After Step 5, when the user starts plan, starts a new idea or stops. The user can cancel at any step, and the status becomes `paused`. A failed `idea:` note write in Step 2 stops the run, and the status stays `in progress`. A failed Working notes delete in Step 5 stops before the `ready for plan` write, so the status stays `in progress`. When the user stops, starts a different new idea or cancels the new topic question, the skill prints the [next-step message](preplan/dialogue.md#next-step-message). |
+| Ends | After Step 5, when the user starts plan, starts a new idea or stops. The user can cancel at any step, and the status becomes `paused`. A tool error in Step 1 or Step 2, the `idea:` note write included, stops the run without `paused`: the status stays as the file holds it. A failed Working notes delete in Step 5 stops before the `ready for plan` write, so the status stays `in progress`. When the user stops, starts a different new idea or cancels the new topic question, the skill prints the [next-step message](preplan/dialogue.md#next-step-message). |
 | Asks the user | One question at a time, for the topic when it is absent and then for each gap in the topic file. |
 | Resume | Run `/sdlc:preplan <topic>` again. The topic file is the only state, so the skill continues from it. |
 

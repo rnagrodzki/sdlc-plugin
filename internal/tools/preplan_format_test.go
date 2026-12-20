@@ -161,10 +161,17 @@ var formatRuleCases = []formatRuleCase{
 	// P13: Working notes
 	{"P13 pass tagged lines", "Working notes", "- idea: login with a code\n\n- finding: the mail takes 4 s\n- draft: #1 send the code by mail\n- check in progress: guardrail 7", "", nil},
 	{"P13 pass empty body", "Working notes", "", "", nil},
-	{"P13 fail untagged line", "Working notes", "- idea: a\n- note: b\n", "P13", []string{"line 2 is not", "idea:, finding:, draft:, check in progress:"}},
-	{"P13 fail no bullet", "Working notes", "idea: a\n", "P13", []string{"line 1 is not"}},
-	{"P13 fail tag with no text", "Working notes", "- idea:\n", "P13", []string{"line 1 is not"}},
-	{"P13 fail tag with spaces only", "Working notes", "- idea:   \n", "P13", []string{"line 1 is not"}},
+	{"P13 fail untagged line", "Working notes", "- idea: a\n- note: b\n", "P13", []string{`line 2 "- note: b" starts with no tag of idea:, finding:, draft:, check in progress:`}},
+	{"P13 fail no bullet", "Working notes", "idea: a\n", "P13", []string{`line 1 "idea: a" does not start with "- "`}},
+	{"P13 fail tag with no text", "Working notes", "- idea:\n", "P13", []string{`line 1 "- idea:" has no text after the tag`}},
+	{"P13 fail tag with spaces only", "Working notes", "- idea:   \n", "P13", []string{`line 1 "- idea:   " has no text after the tag`}},
+	{"P13 fail no space after the tag", "Working notes", "- idea:x\n", "P13", []string{`line 1 "- idea:x" has no space after the tag`}},
+	{"P13 fail line number counts blank lines", "Working notes", "- idea: a\n\n\n- draft:x\n", "P13", []string{`line 4 "- draft:x" has no space after the tag`}},
+	{"P13 fail first of two bad lines", "Working notes", "- idea: a\n- Idea: b\nfinding: c\n", "P13", []string{`line 2 "- Idea: b" starts with no tag`}},
+	{"P13 fail indented bullet", "Working notes", "  - idea: a\n", "P13", []string{`line 1 "  - idea: a" does not start with "- "`}},
+	{"P13 fail wrong-case tag", "Working notes", "- Finding: a\n", "P13", []string{`line 1 "- Finding: a" starts with no tag`}},
+	{"P13 pass CRLF lines", "Working notes", "- idea: a\r\n- finding: b\r\n", "", nil},
+	{"P13 fail long line is cut", "Working notes", "- " + strings.Repeat("x", 200), "P13", []string{`"- ` + strings.Repeat("x", 75) + `…" starts with no tag`}},
 	{"P13 fail no note", "Working notes", "   \n  ", "P13", []string{preplanP13NoNote}},
 
 	// P10: Flows

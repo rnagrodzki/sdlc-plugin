@@ -112,10 +112,19 @@ The guardrail check also prunes `Contracts` (see
   a tool call fails in the dialogue (Step 3 or Step 4) or in the
   `ready for plan` write. It then shows the end card with the status
   `paused`. Run `/sdlc:preplan <topic>` to continue.
-- Two failures do not set `paused`. If the write of the `idea:` note fails in
-  Step 2, the skill prints the error and stops. If the delete of the working
-  notes fails in Step 5, the skill prints the error and stops. In both cases the
-  status stays `in progress`, and the skill shows no end card. Run `/sdlc:preplan <topic>` again to continue.
+- Some failures stop the skill without `paused`. The skill prints the error
+  and stops when:
+  - a tool call fails in Step 1, before the dialogue starts;
+  - any tool call fails in Step 2, the status write and the write of the
+    `idea:` note included;
+  - the delete of the working notes fails in Step 5.
+
+  After a Step 1 or Step 2 failure, the skill shows no card, and the status
+  stays as the file holds it. When the `idea:` note write fails, the skill
+  also says that the idea is not stored: give it again in your first answer
+  of the next run. After the Step 5 delete failure, the skill shows the end
+  card, and the status stays `in progress`. Run `/sdlc:preplan <topic>` again
+  to continue.
 - If the `paused` write itself fails, the skill prints the error and still
   shows the end card. The status stays as it was, and the card shows that
   status.
@@ -157,8 +166,8 @@ section asks again.
 
 When the file is complete, or you chose to go to the handoff, the skill first
 deletes the working notes. If this delete fails, the skill prints the error and
-stops. The status stays `in progress`, and the skill shows no end card and asks
-no handoff question. Run `/sdlc:preplan <topic>` again to reach this step.
+stops. The status stays `in progress`. The skill shows the end card with that
+status and asks no handoff question. Run `/sdlc:preplan <topic>` again to reach this step.
 When the delete succeeds, the status becomes `ready for plan`. If the `ready for plan` write fails, the skill
 prints the error and tries to set `paused`. Then it ends and asks no handoff
 question. Run `/sdlc:preplan <topic>` again after the fix. When the write
@@ -173,7 +182,8 @@ succeeds, the skill shows the end card and asks you to choose:
   number of other ready files that do not fit in the list. If you pick no
   file, the plan starts with this topic file only. If the tool cannot list
   the ready files, the skill says so, and the plan starts with this topic
-  file only.
+  file only. When the plan is done, its Step 7 sets each topic file that it
+  read to `planned` and writes the plan file path on the Plan line.
 - **Start a new idea:** the skill asks the name of the next topic, then runs
   `/sdlc:preplan <topic>` in the same session. This file stays `ready for plan`,
   unless the topic name matches this file; the new run then sets it to
@@ -198,7 +208,9 @@ give the same topic name, or stop and run `/sdlc:preplan <topic>`. The new
 run sets the status to `in progress` and asks its questions again.
 
 If the plan skill stops with an error, the skill prints the error. The
-topic file stays `ready for plan`. Run `/sdlc:plan` with the same topic-file
+topic file stays `ready for plan` when the error comes before the plan skill
+marks the file in its Step 7. An error at the plan skill's `done` call or
+after it leaves the file `planned`. Run `/sdlc:plan` with the same topic-file
 paths to try again.
 
 ### Next-step message

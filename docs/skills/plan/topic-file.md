@@ -38,17 +38,24 @@ proposals that are not dropped or moved.
 Plan skips the Working notes section and the `**Plan:**` line. When the plan
 is done, Step 7 sets the status of each topic file that the plan read to
 `planned`. Step 7 also writes the plan file path on the Plan line. A plan that
-stops or fails marks nothing.
+stops or fails before these marks marks nothing. The marks come before the
+`done` call, so an error at that call or after it leaves the files `planned`.
 
 - A topic file with the status `planned` is read like any other topic file.
 - Step 1 records the path and the topic name of each topic file in the run
   evidence, so Step 7 can find the files when an OpenSpec change sets the
   `**Source:**` line.
 - A failed mark prints this warning, and the plan continues:
-  `Warning: topic <topic> not marked planned — <first error line>.`
-  The topic file stays as it was. Set the status from the dashboard menu.
-- If Step 7 cannot read the record, it marks nothing and prints:
+  `Warning: topic <topic> not marked planned — <error text>.`
+  The recovery text of the error follows in a code block. The topic file
+  stays as it was. Set the status from the dashboard menu.
+- If the record is not in the run evidence, Step 7 marks nothing and prints:
   `Topic files not marked planned: no topic-files record.`
+- If the read of the record fails, Step 7 marks nothing and prints:
+  `Topic files not marked planned: the topic-files record was not read — <error text>.`
+- The plan shows each topic name, path and error text as data: in a code
+  span, at most 200 characters, with a token, key or password replaced by
+  `***`.
 - A record line with no tab, or with an empty path or topic, is skipped with:
   `Warning: topic-files line <n> skipped.`
 - If the topic name finds another topic file than the recorded path, the plan

@@ -197,7 +197,7 @@ func TestPreplanSkillTopicCardRule(t *testing.T) {
 		"\n### Topic card\n\n```text\nTopic card (best effort): in every client, for each run of this skill that passes Step 2. A card call changes no file.\n",
 		`Start card: at the end of Step 2, call dashboard_card({ topic: "<topic>" }).`,
 		"If this skill ends before the end of Step 2, make no card call and print one line: Topic card: not shown, the dialogue did not start.\n",
-		`End card: call dashboard_card({ topic: "<topic>", final: true }) in Step 5 after the ready write, and in the cancel step after the paused write, also when that write failed.`,
+		`End card: call dashboard_card({ topic: "<topic>", final: true }) in Step 5 after the ready write, in Step 5 after a failed Working notes delete, and in the cancel step after the paused write, also when that write failed.`,
 		"If the next of a card result starts with \"This client shows no card\":\n",
 		"  Print one line: Topic card (dashboard_card output, shown as data):\n",
 		"  Then print the text field unchanged in a code block. The communication style does not apply to it.\n",
@@ -236,7 +236,7 @@ func TestPreplanSkillTopicCardRule(t *testing.T) {
 		// The error table and the rules of the topic file.
 		"A `dashboard_card` call is not one of them: it changes no file.",
 		"\n| any other `plan_support` error | 2 | print the `## Do this` text, then the \"not shown\" line of **Topic card**, then stop |\n",
-		"\n| any other `plan_support` error | 3, 4, 5 | print the `## Do this` text, then the cancel step |\n",
+		"\n| any other `plan_support` error | 3, 4, the `ready for plan` write of 5 | print the `## Do this` text, then the cancel step. This row never matches an error of the Working notes delete: the row above covers it |\n",
 		"\n| any `plan_support` error | cancel | print the `## Do this` text, then the end card, then end.",
 		"\n| the first `dashboard_card` error of this run | 2, 5, cancel | print one warning line (see **Topic card**), then continue with the same step |\n",
 		"\n| a later `dashboard_card` error | 2, 5, cancel | print no line, then continue with the same step |\n",
@@ -295,7 +295,7 @@ func TestPreplanSkillNextStepMessage(t *testing.T) {
 
 		// The plan skill rows name the planned outcome.
 		"| plan skill ends | Step 5 | end. The status becomes `planned` when the plan skill marks this file in its Step 7. Otherwise it stays `ready for plan` |",
-		"| plan skill stops with an error | Step 5 | print the error. Status stays `ready for plan`: the plan skill marks no file on an error exit.",
+		"| plan skill stops with an error | Step 5 | print the error. Status stays `ready for plan` when the error comes before the plan skill marks the file in its Step 7. An error at the plan skill's `done` call or after it leaves the file `planned`.",
 		"| plan skill returns without an error | any | none | end. The status becomes `planned` when the plan skill marks this file in its Step 7. Otherwise it stays `ready for plan` |",
 		"Print `<plan file that plan writes>` as it is, because the plan file does not exist yet:",
 	} {
@@ -308,11 +308,11 @@ func TestPreplanSkillNextStepMessage(t *testing.T) {
 // topic file writes. Each row names the point, the stored record and what the
 // next run does.
 var preplanSkillsWriteFailureRows = []string{
-	"| idea write fails | file without notes | Step 2 prints the error's `## Do this` text and the \"not shown\" line of **Topic card**, then stops |",
+	"| idea write fails | file without notes | Step 2 prints the error's `## Do this` text, the `Idea not stored` line and the \"not shown\" line of **Topic card**, then stops. The next run writes no `idea:` note |",
 	"| stop after a section write, before the notes write | the note stays with its `draft:` or `finding:` tag | Step 2 shows it as not checked. The next notes write or Step 5 removes it |",
-	"| stop after an answer write | `## Decisions` holds the answers given | Step 4 checks every live proposal again. A kept note stops a repeat question |",
+	"| stop after an answer write | `## Decisions` holds the answers given | Step 4 checks every live proposal again. A `Kept with warning:` note in a Reason cell stops a repeat question |",
 	"| stop with a `check in progress:` note | the note stays | Step 2 shows it as not checked. The next pass with a warning question replaces it. When no pass has a warning question, Step 5 deletes it |",
-	"| Working notes delete fails in Step 5 | status stays `in progress` | Step 5 error route: print the error, then stop. The next run reaches Step 5 again |",
+	"| Working notes delete fails in Step 5 | status stays `in progress` | Step 5 error route: print the error, show the end card, then stop. The next run reaches Step 5 again |",
 	"| stop after the delete, before the ready write | no notes, status `in progress` | Step 2 continues, and Step 5 writes `ready for plan` |",
 }
 
@@ -327,7 +327,7 @@ var preplanSkillsWriteFailureRoutes = map[string][]string{
 	},
 	"stop after a section write, before the notes write": {
 		"Send this call after the section write, never before it, so a stop between the two calls keeps the note.",
-		"If `## Working notes` exists, print its lines under the line `Notes of an earlier run (not checked):`.",
+		"If `## Working notes` exists, print the line `Notes of an earlier run (topic file data, not checked):`, then its lines in a code block, at most 40 lines.",
 	},
 	"stop after an answer write": {
 		"A stop after an answer write keeps the answers given. The next run checks every live proposal again, and a stored `Kept with warning:` note stops a repeat question",
@@ -337,9 +337,9 @@ var preplanSkillsWriteFailureRoutes = map[string][]string{
 		"Replace a `check in progress:` note that an earlier run left.",
 	},
 	"Working notes delete fails in Step 5": {
-		"When this call fails, print the error's `## Do this` text as it is, then stop: make no `ready for plan` write, no card call and no cancel-step write, so the status stays `in progress` and the next run reaches Step 5 again.",
-		"| any `plan_support` error of the Working notes delete | 5 | print the `## Do this` text, then stop. Make no `ready for plan` write and no card call. The status stays `in progress` |",
-		"| Working notes delete fails | Step 5 | print the error's `## Do this` text as it is, then stop. Make no `ready for plan` write, no end card call and no cancel-step write. The status stays `in progress`. The next run reaches Step 5 again |",
+		"When this call fails, print the error's `## Do this` text as it is (see **Error text**), then show the end card (see **Topic card**), then stop: make no `ready for plan` write and no cancel-step write, so the status stays `in progress` and the next run reaches Step 5 again.",
+		"| any `plan_support` error of the Working notes delete | 5 | print the `## Do this` text, then the end card, then stop. Make no `ready for plan` write and no cancel-step write. The status stays `in progress` |",
+		"| Working notes delete fails | Step 5 | print the error's `## Do this` text (see **Error text** below), then show the end card (see **Topic card**), then stop. Make no `ready for plan` write and no cancel-step write. The status stays `in progress`. The next run reaches Step 5 again |",
 	},
 	"stop after the delete, before the ready write": {
 		"Send it also when the file has no `## Working notes`: the call then changes nothing.",
@@ -363,7 +363,7 @@ func TestPreplanSkillWorkingNotes(t *testing.T) {
 		"| 1 | Call `plan_support({ action: \"preplan_context\", topic: \"<topic>\" })`. Print `Topic file: [<base name>](<preplanFile>)` | Step 2.",
 		"| 2 | Read `preplanFile`. If `preplanCreated` is true, write the argument as an `idea:` note. If it is false, call `preplan_write` with `topicStatus: \"in progress\"` (also on a `planned` file), convert an old-form file with `preplan_write`, list the open questions and the Working notes as not checked.",
 		"| 3 | Ask one question with AskUserQuestion, from the first gap. Write each new finding or draft to Working notes before the next code read or question.",
-		"| 4 | Check every live proposal against each guardrail. Write the Decisions body after each warning answer. Write the other kept and drop notes and prune the `Smallest cut:` line in one `preplan_write` call for `## Decisions` at the end of the pass, then remove the `check in progress:` note from Working notes.",
+		"| 4 | Check every live proposal against each guardrail. In a pass with a warning question, write the `check in progress:` note to Working notes before the first warning question. Write the Decisions body after each warning answer. Write the other kept and drop notes and prune the `Smallest cut:` line in one `preplan_write` call for `## Decisions` at the end of the pass. Then, only after a pass with a warning question, remove the `check in progress:` note from Working notes.",
 		"Delete Working notes with `preplan_write`, then call `plan_support({ action: \"preplan_write\", topic: \"<topic>\", topicStatus: \"ready for plan\" })`. Keep `readyTopicFiles`, `readyLeftOut` and `summary`. Then show the end card (see **Topic card**). Glob",
 
 		// The Topic file link and its exit and mode table.
@@ -443,7 +443,7 @@ func TestPreplanSkillWorkingNotes(t *testing.T) {
 		"On a new topic file it writes the argument as an `idea:` note. It lists the notes of an earlier run as not checked.",
 		"It writes the Decisions section after each answer to a warning question.",
 		"Deletes the Working notes before it sets the status.",
-		"A failed `idea:` note write in Step 2 stops the run, and the status stays `in progress`. A failed Working notes delete in Step 5 stops before the `ready for plan` write, so the status stays `in progress`.",
+		"A tool error in Step 1 or Step 2, the `idea:` note write included, stops the run without `paused`: the status stays as the file holds it. A failed Working notes delete in Step 5 stops before the `ready for plan` write, so the status stays `in progress`.",
 	} {
 		hardenSkillsAssertOnce(t, "docs/skills/preplan.md", docs, want)
 	}
@@ -452,7 +452,7 @@ func TestPreplanSkillWorkingNotes(t *testing.T) {
 		"\n### Working notes\n",
 		"An optional section after `Decisions`. Each line is `- <tag>: <text>`, with the\ntag `idea:`, `finding:`, `draft:` or `check in progress:`.",
 		"Step 5 deletes the section. `/sdlc:plan` skips it.",
-		"| `planned` | `/sdlc:plan` used the file. The `**Plan:**` line under the Status line names the plan file. A new preplan run sets `in progress`. |",
+		"| `planned` | `/sdlc:plan` used the file, or you set the status from the dashboard menu. When `/sdlc:plan` marks the file, the `**Plan:**` line under the Status line names the plan file. A file set from the menu has no Plan line. A new preplan run sets `in progress`. |",
 		"| P13 | `Working notes` |",
 	} {
 		hardenSkillsAssertOnce(t, "docs/skills/preplan/topic-file.md", topic, want)

@@ -150,7 +150,7 @@ The file has a status line. It shows where the topic stands:
 | `in progress` | The dialogue is running. This is the status of a new file. |
 | `ready for plan` | You finished the dialogue. The file can go to `/sdlc:plan`. It is not an implementation plan: `/sdlc:ship` and `/sdlc:execute` stop on it. |
 | `paused` | The skill stopped before the end of the dialogue and kept the file. |
-| `planned` | `/sdlc:plan` used the file. The `**Plan:**` line under the Status line names the plan file. A new preplan run sets `in progress`. |
+| `planned` | `/sdlc:plan` used the file, or you set the status from the dashboard menu. When `/sdlc:plan` marks the file, the `**Plan:**` line under the Status line names the plan file. A file set from the menu has no Plan line. A new preplan run sets `in progress`. |
 
 The skill sets `paused` in these cases:
 
@@ -158,8 +158,10 @@ The skill sets `paused` in these cases:
   empty-section question.
 - The guardrail check stopped with an error (see
   [Errors that stop the check](./guardrail-check.md#errors-that-stop-the-check)).
-- The tool refused the write of one answer, or of one guardrail check, three
-  times.
+- The tool refused one write call three times. Each write call has its own
+  count: one answer write, one write of the working notes, or one end-of-pass
+  write of the guardrail check (see
+  [When a write fails](./dialogue.md#when-a-write-fails)).
 - A write of the topic file failed after the first question (see
   [When a write fails](./dialogue.md#when-a-write-fails)).
 
@@ -243,7 +245,7 @@ The dashboard uses the same check: a section that breaks a rule is unread
 | P10 | `Flows` | The body is `No flow change.`, or it holds a `mermaid` code fence. Each `classDef` line is one of the two `classDef` lines that the skill copies into each diagram (`classDef new ...` and `classDef changed ...`), with no change except leading spaces. |
 | P11 | `Guardrail check` | Only an empty body. It deletes this older section. A body of spaces is not empty. |
 | P12 | `Contracts` | The body is not blank. Each line outside a code fence is one of these: a label line `**#<id>[, #<id>] <Kind>: <name>**` (Kind is `Endpoint`, `Data`, `Config` or `Message`), a table row, a blank line, or the one line `No contract: #<id>, #<id>.`. A code fence or a table comes right below each label line; blank lines can come between them. A code fence or a table with no label line above it is refused. A label line lists each number once. Two blocks with the same kind and the same name, in any letter case, are refused. At most one `No contract:` line, with its numbers in ascending order, each once. No number is in a label line and in the `No contract:` line. Each number is `#` and a positive whole number. P12 does not check the columns of a table or the text of a fence. |
-| P13 | `Working notes` | Each line that is not blank is `- <tag> <text>`, with the tag `idea:`, `finding:`, `draft:` or `check in progress:`. A body with no note, for example only spaces, is refused. An empty body deletes the section. |
+| P13 | `Working notes` | Each line that is not blank is `- <tag> <text>`, with no indent before `- `. The tag is `idea:`, `finding:`, `draft:` or `check in progress:`, in lower case. A space follows the tag, and the text after it is not blank: `- idea:x` and `- idea:` are refused. A body with no note, for example only spaces, is refused. An empty body deletes the section. The error names the line, its number and the cause. |
 
 A section with no rule of its own, for example `Goal`, has rules P1 to P3
 only.

@@ -330,7 +330,11 @@ func TestPreplanWrite_PlannedPlanLine(t *testing.T) {
 		{"two Plan lines: the second stays and the summary names it",
 			preplanHeadLines("**Status:** planned\n", oldPlan, "**Plan:** /older/plan.md\n") + started,
 			preplanHeadLines(status, plan, "**Plan:** /older/plan.md\n") + started,
-			"Topic file auth-flow.md. Set the Status line to planned. Old status: planned. " + sets + " 1 more Plan lines stay in the file."},
+			"Topic file auth-flow.md. Set the Status line to planned. Old status: planned. " + sets + " 1 more Plan line stays in the file."},
+		{"three Plan lines: the two after the first stay and the summary counts them",
+			preplanHeadLines("**Status:** planned\n", oldPlan, "**Plan:** /older/plan.md\n", "**Plan:** /oldest/plan.md\n") + started,
+			preplanHeadLines(status, plan, "**Plan:** /older/plan.md\n", "**Plan:** /oldest/plan.md\n") + started,
+			"Topic file auth-flow.md. Set the Status line to planned. Old status: planned. " + sets + " 2 more Plan lines stay in the file."},
 		{"a file with no Status line gets Status, then Plan, before Started",
 			preplanHeadLines() + "**Started:** 2026-10-12T12:00:00Z\n",
 			preplanHeadLines(status, plan) + started,
@@ -429,13 +433,36 @@ func TestPreplanWrite_PlanFileErrors(t *testing.T) {
 		{"planFile with section", PlanSupportIn{Action: preplanWriteAction, Topic: "auth flow", Section: "Goal", Content: preplanContentPtr("x"), TopicStatus: preplanStatusPlanned, PlanFile: "/secret/plan.md"},
 			preplanErrWant{"domain", "preplan_write: planFile is not allowed with section", "Remove planFile, or send it in a separate call with topicStatus planned."}},
 		{"a relative path", preplanPlannedIn("secret/plan.md"),
-			preplanErrWant{"domain", "preplan_write: planFile must be an absolute path", "Pass the absolute path of the plan file."}},
+			preplanErrWant{"domain", "preplan_write: planFile must be an absolute path", "Pass the absolute path of the plan file, for example " + preplanPlanFileExample + "."}},
 		{"a path one byte over the limit", preplanPlannedIn(tooLong),
 			preplanErrWant{"domain", "preplan_write: planFile has 4097 bytes. The limit is 4096 bytes.", "Pass the absolute path of the plan file, at most 4096 bytes."}},
 		{"a line feed in the path", preplanPlannedIn("/secret\nplan.md"),
-			preplanErrWant{"domain", "preplan_write: planFile holds a control character at byte 7", "Remove each control character, such as a line end or a tab, from planFile."}},
+			preplanErrWant{"domain", "preplan_write: planFile holds a control character at byte 7", "Remove each control character, such as a line end, a tab or a line separator, from planFile, for example " + preplanPlanFileExample + "."}},
 		{"a tab in the path", preplanPlannedIn("/a\tb"),
-			preplanErrWant{"domain", "preplan_write: planFile holds a control character at byte 2", "Remove each control character, such as a line end or a tab, from planFile."}},
+			preplanErrWant{"domain", "preplan_write: planFile holds a control character at byte 2", "Remove each control character, such as a line end, a tab or a line separator, from planFile, for example " + preplanPlanFileExample + "."}},
+		{"a NUL in the path", preplanPlannedIn("/a\x00b"),
+			preplanErrWant{"domain", "preplan_write: planFile holds a control character at byte 2", "Remove each control character, such as a line end, a tab or a line separator, from planFile, for example " + preplanPlanFileExample + "."}},
+		{"a DEL in the path", preplanPlannedIn("/a\x7fb"),
+			preplanErrWant{"domain", "preplan_write: planFile holds a control character at byte 2", "Remove each control character, such as a line end, a tab or a line separator, from planFile, for example " + preplanPlanFileExample + "."}},
+		{"a C1 control character (U+0085) in the path", preplanPlannedIn("/a\u0085b"),
+			preplanErrWant{"domain", "preplan_write: planFile holds a control character at byte 2", "Remove each control character, such as a line end, a tab or a line separator, from planFile, for example " + preplanPlanFileExample + "."}},
+		{"a line separator (U+2028) in the path", preplanPlannedIn("/a\u2028b"),
+			preplanErrWant{"domain", "preplan_write: planFile holds a control character at byte 2", "Remove each control character, such as a line end, a tab or a line separator, from planFile, for example " + preplanPlanFileExample + "."}},
+		{"a paragraph separator (U+2029) in the path", preplanPlannedIn("/a\u2029b"),
+			preplanErrWant{"domain", "preplan_write: planFile holds a control character at byte 2", "Remove each control character, such as a line end, a tab or a line separator, from planFile, for example " + preplanPlanFileExample + "."}},
+		// The position is a byte offset: "é" takes 2 bytes, so the tab after
+		// "/é" is at byte 3, not at rune 2.
+		{"a multi-byte character before the control character", preplanPlannedIn("/\u00e9\tb"),
+			preplanErrWant{"domain", "preplan_write: planFile holds a control character at byte 3", "Remove each control character, such as a line end, a tab or a line separator, from planFile, for example " + preplanPlanFileExample + "."}},
+		// The checks run in a fixed order: the first broken rule is the error.
+		{"a relative path over the limit: the relative-path rule wins", preplanPlannedIn(strings.Repeat("a", preplanPlanFileMaxBytes+1)),
+			preplanErrWant{"domain", "preplan_write: planFile must be an absolute path", "Pass the absolute path of the plan file, for example " + preplanPlanFileExample + "."}},
+		{"a relative path with a control character: the relative-path rule wins", preplanPlannedIn("a\tb"),
+			preplanErrWant{"domain", "preplan_write: planFile must be an absolute path", "Pass the absolute path of the plan file, for example " + preplanPlanFileExample + "."}},
+		{"a path over the limit with a control character: the limit rule wins", preplanPlannedIn(tooLong[:10] + "\t" + tooLong[10:]),
+			preplanErrWant{"domain", "preplan_write: planFile has 4098 bytes. The limit is 4096 bytes.", "Pass the absolute path of the plan file, at most 4096 bytes."}},
+		{"planFile with a topicStatus that is not a status: the planFile rule wins", PlanSupportIn{Action: preplanWriteAction, Topic: "auth flow", TopicStatus: "done", PlanFile: "/secret/plan.md"},
+			preplanErrWant{"domain", "preplan_write: planFile is allowed only with topicStatus planned", "Remove planFile, or set topicStatus to planned."}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			noPreplanCheckWrite(t)
@@ -451,6 +478,49 @@ func TestPreplanWrite_PlanFileErrors(t *testing.T) {
 			wantPreplanBytes(t, file, preplanWriteSkeleton)
 		})
 	}
+	t.Run("spaces around planFile are trimmed before the check and the write", func(t *testing.T) {
+		root := t.TempDir()
+		file := writePreplanTopic(t, root, "auth-flow.md", preplanWriteSkeleton)
+		if _, err := planSupportCore(root, root, preplanPlannedIn("  "+preplanPlanFilePath+" \t")); err != nil {
+			t.Fatalf("preplan_write: %v", err)
+		}
+		got, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(got), "**Plan:** "+preplanPlanFilePath+"\n") {
+			t.Errorf("the file lacks the trimmed Plan line:\n%s", got)
+		}
+	})
+	t.Run("the summary shows planFile masked, the file stores it as sent", func(t *testing.T) {
+		const secretPlan = "/Users/me/plans/jane.doe@example.com.md"
+		root := t.TempDir()
+		file := writePreplanTopic(t, root, "auth-flow.md", preplanWriteSkeleton)
+		out, err := planSupportCore(root, root, preplanPlannedIn(secretPlan))
+		if err != nil {
+			t.Fatalf("preplan_write: %v", err)
+		}
+		if strings.Contains(out.Summary, "jane.doe@example.com") {
+			t.Errorf("Summary %q holds the unmasked email address", out.Summary)
+		}
+		if !strings.Contains(out.Summary, "Inserted the Plan line ") {
+			t.Errorf("Summary %q lacks the Plan line note", out.Summary)
+		}
+		got, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(got), "**Plan:** "+secretPlan+"\n") {
+			t.Errorf("the file lacks the Plan line as sent:\n%s", got)
+		}
+	})
+	t.Run("invalid UTF-8 is not a control character and passes", func(t *testing.T) {
+		root := t.TempDir()
+		writePreplanTopic(t, root, "auth-flow.md", preplanWriteSkeleton)
+		if _, err := planSupportCore(root, root, preplanPlannedIn("/a\xffb.md")); err != nil {
+			t.Fatalf("preplan_write: %v", err)
+		}
+	})
 	t.Run("a path of exactly preplanPlanFileMaxBytes passes", func(t *testing.T) {
 		root := t.TempDir()
 		file := writePreplanTopic(t, root, "auth-flow.md", preplanWriteSkeleton)

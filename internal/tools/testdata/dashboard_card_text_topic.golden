@@ -18,5 +18,5 @@ SECTIONS                                6 of 8 filled
 PROPOSALS        pass 2, kept with warning 1, dropped 0
 OPEN QUESTIONS   1
 WORKING NOTES    2
-  idea     login with a code
-  draft    #1 send the code by mail
+  idea              login with a code
+  draft             #1 send the code by mail

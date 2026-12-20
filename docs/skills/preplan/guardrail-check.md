@@ -54,9 +54,14 @@ Two results leave a short note at the end of the `Reason` cell in the
 
 ## Effect on the Smallest cut line
 
-After the check, the skill removes from the `Smallest cut:` line the number of
-each proposal that is dropped or moved. If this removes the last number, the
-skill deletes the line. If two or more proposals remain, the skill then asks
+The skill removes from the `Smallest cut:` line the number of each proposal
+that is dropped or moved, at two points:
+
+- A moved proposal: in the same write as your rework answer, because the
+  format rule P7 refuses a cut line with a moved row.
+- A dropped proposal: in the one write at the end of the check.
+
+If this removes the last number, the skill deletes the line. If two or more proposals remain, the skill then asks
 the cut question again before the handoff (see
 [The cut question](./dialogue.md#the-cut-question)). A `Smallest cut: all.`
 line stays as it is.

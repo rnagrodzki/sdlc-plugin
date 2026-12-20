@@ -87,7 +87,7 @@ When the requirements are one or more preplan topic files, the plan skill SHALL 
 - **THEN** the skill records no `topic-files` item
 
 ### Requirement: Topic files marked planned
-In Step 7, after `criticalDecisions` and before the `done` marker, the plan skill SHALL call `preplan_write` with `topicStatus: "planned"` and `planFile` set to the plan file path, once for each line of the `topic-files` item. A plan that stops or fails SHALL mark nothing. A failed mark SHALL NOT stop the plan.
+In Step 7, after `criticalDecisions` and before the `done` marker, the plan skill SHALL call `preplan_write` with `topicStatus: "planned"` and `planFile` set to the plan file path, once for each line of the `topic-files` item. A plan that stops or fails before these calls SHALL mark nothing. A failed mark SHALL NOT stop the plan.
 
 #### Scenario: Plan done from two topic files
 - **WHEN** a plan from two topic files reaches Step 7
@@ -95,11 +95,19 @@ In Step 7, after `criticalDecisions` and before the `done` marker, the plan skil
 
 #### Scenario: Mark fails
 - **WHEN** one `preplan_write` call returns an error
-- **THEN** the skill prints `Warning: topic <topic> not marked planned — <first error line>.` and continues
+- **THEN** the skill prints `Warning: topic <topic> not marked planned — <error text>.`, then the `## Do this` text of the error in a code block, and continues
 
 #### Scenario: Record missing
-- **WHEN** Step 7 cannot read the `topic-files` item
+- **WHEN** the `evidence_get` result lists the `topic-files` item under not found
 - **THEN** the skill prints `Topic files not marked planned: no topic-files record.` and goes on to the `done` marker
+
+#### Scenario: Record read fails
+- **WHEN** the `evidence_get` call for the `topic-files` item returns an error
+- **THEN** the skill prints `Topic files not marked planned: the topic-files record was not read — <error text>.` and goes on to the `done` marker
+
+#### Scenario: Values shown as data
+- **WHEN** a warning line holds a topic name, a path or an error text
+- **THEN** the skill prints the value in a code span, at most 200 characters, with a token, key or password replaced by `***`
 
 #### Scenario: Topic name picks another file
 - **WHEN** the returned `preplanFile` differs from the recorded path

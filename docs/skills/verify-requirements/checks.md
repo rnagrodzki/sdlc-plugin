@@ -48,8 +48,9 @@ not build.
 These texts of a topic file are not statements and not scope limits: the line
 `No flow change.`, the `No contract:` line, a `## Contracts` block whose label
 line lists no live row, the line `None stated.`, the `Smallest cut:` line, the
-`**Status:**` line, the `**Guardrail check:**` line or a `## Guardrail check`
-section, the `# Preplan:` title, and the `## Open questions` bullets. An empty
+`**Status:**` line, the `**Plan:**` line, the `**Guardrail check:**` line or a
+`## Guardrail check` section, the `# Preplan:` title, the `## Working notes`
+bullets, and the `## Open questions` bullets. An empty
 or absent section gives no statement. The `empty-section` structure finding
 reports it.
 

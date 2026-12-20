@@ -706,6 +706,7 @@ func TestDashboardCard_TopicTagNumbers(t *testing.T) {
 		{reflect.TypeFor[DashboardCardTopicOut](), "WorkingNotesLeft", fmt.Sprintf("holds %d notes or fewer", dashboardCardWorkingNotesMax)},
 		{reflect.TypeFor[DashboardCardWorkingNote](), "Text", fmt.Sprintf("cut at %d bytes", dashboardCardWorkingNoteMaxText)},
 		{reflect.TypeFor[DashboardCardWorkingNote](), "Text", fmt.Sprintf("toward the %d", dashboardCardWorkingNoteMaxText)},
+		{reflect.TypeFor[DashboardCardTopicOut](), "PlanFile", fmt.Sprintf("cut at %d bytes", preplanPlanFileMaxBytes)},
 	} {
 		t.Run(tc.typ.Name()+"."+tc.field+" "+tc.want, func(t *testing.T) {
 			f, ok := tc.typ.FieldByName(tc.field)
@@ -719,14 +720,72 @@ func TestDashboardCard_TopicTagNumbers(t *testing.T) {
 	}
 }
 
+// TestPreplanHandTypedLists compares the tag lists and status lists that struct
+// tags and tool descriptions type by hand with the constants that the code
+// uses. A struct tag and a const description cannot hold a slice, so each
+// list is pinned here: a new tag or status fails this test until the text
+// names it.
+func TestPreplanHandTypedLists(t *testing.T) {
+	tag := func(typ reflect.Type, field string) string {
+		t.Helper()
+		f, ok := typ.FieldByName(field)
+		if !ok {
+			t.Fatalf("%s has no field %s", typ.Name(), field)
+		}
+		return f.Tag.Get("jsonschema_description")
+	}
+	texts := map[string]string{
+		"PlanSupportIn.Content":        tag(reflect.TypeFor[PlanSupportIn](), "Content"),
+		"DashboardCardWorkingNote.Tag": tag(reflect.TypeFor[DashboardCardWorkingNote](), "Tag"),
+		"P13 Suggestion":               preplanRuleSuggestion("P13"),
+		"PlanSupportIn.TopicStatus":    tag(reflect.TypeFor[PlanSupportIn](), "TopicStatus"),
+		"DashboardCardTopicOut.Status": tag(reflect.TypeFor[DashboardCardTopicOut](), "Status"),
+		"dashboard_card description":   dashboardCardDescription,
+		"topicStatus Suggestion":       preplanStatusList(),
+	}
+	for _, name := range []string{"PlanSupportIn.Content", "DashboardCardWorkingNote.Tag", "P13 Suggestion"} {
+		for _, wn := range preplanWorkingNotesTags {
+			want := wn
+			if name == "DashboardCardWorkingNote.Tag" {
+				want = strings.TrimSuffix(wn, ":")
+			}
+			if !strings.Contains(texts[name], want) {
+				t.Errorf("%s = %q, want it to name the tag %q", name, texts[name], want)
+			}
+		}
+	}
+	for _, name := range []string{"PlanSupportIn.TopicStatus", "DashboardCardTopicOut.Status", "dashboard_card description", "topicStatus Suggestion"} {
+		for _, st := range PreplanStatuses {
+			if !strings.Contains(texts[name], st) {
+				t.Errorf("%s = %q, want it to name the status %q", name, texts[name], st)
+			}
+		}
+	}
+	for _, want := range []string{
+		fmt.Sprintf("at most %d notes", dashboardCardWorkingNotesMax),
+		fmt.Sprintf("cut at %d bytes", dashboardCardWorkingNoteMaxText),
+		fmt.Sprintf("cut at %d bytes", preplanPlanFileMaxBytes),
+	} {
+		if !strings.Contains(dashboardCardDescription, want) {
+			t.Errorf("dashboard_card description lacks %q", want)
+		}
+	}
+}
+
 // cardTopicWithPlan returns content with a Plan line under its Status line.
 func cardTopicWithPlan(content, plan string) string {
 	return strings.Replace(content, "\n\n"+cardTopicStarted, "\n**Plan:** "+plan+"\n\n"+cardTopicStarted, 1)
 }
 
 // cardTopicWithNotes returns content with a Working notes section of lines.
+// The section goes where preplan_write puts it: before ## Open questions, after
+// Decisions. Content with no Open questions section gets it at the end.
 func cardTopicWithNotes(content string, lines ...string) string {
-	return content + "\n## Working notes\n\n" + strings.Join(lines, "\n") + "\n"
+	section := "## Working notes\n\n" + strings.Join(lines, "\n") + "\n\n"
+	if i := strings.Index(content, "## Open questions"); i >= 0 {
+		return content[:i] + section + content[i:]
+	}
+	return content + "\n" + section
 }
 
 // TestDashboardCard_TopicPlanFile covers the Plan line: the path is masked and
@@ -741,6 +800,8 @@ func TestDashboardCard_TopicPlanFile(t *testing.T) {
 		{"a Plan line with no path", cardTopicWithPlan(body, ""), ""},
 		{"a token in the path", cardTopicWithPlan(body, "/plans/Bearer abcdefghijklmnop0123456789.md"), "/plans/Bearer [REDACTED]"},
 		{"a long path inside the head", cardTopicWithPlan(body, strings.Repeat("a", 3000)), strings.Repeat("a", 3000)},
+		{"two Plan lines: the first one wins", cardTopicWithPlan(cardTopicWithPlan(body, "/first.md"), "/second.md"), "/first.md"},
+		{"a Plan line that starts past the head", strings.Replace(cardTopicWithPlan(body, plan), "**Plan:** ", strings.Repeat("x", dashboardPreplanHeadMax)+"\n**Plan:** ", 1), ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			out := cardTopicOf(t, tc.content, DashboardCardIn{})
@@ -809,7 +870,8 @@ func TestDashboardCard_TopicWorkingNotes(t *testing.T) {
 		if out.WorkingNotesLeft != 0 {
 			t.Errorf("WorkingNotesLeft = %d, want 0", out.WorkingNotesLeft)
 		}
-		wantCardText(t, out, "WORKING NOTES    5", "  idea     login with a code", "  draft    #1 send the code", "  note     no tag here")
+		wantCardText(t, out, "WORKING NOTES    5", "  idea              login with a code", "  draft             #1 send the code",
+			"  check in progress pass 1", "  note              no tag here")
 	})
 	t.Run("no section", func(t *testing.T) {
 		out := cardTopicOf(t, body, DashboardCardIn{})
@@ -855,6 +917,36 @@ func TestDashboardCard_TopicWorkingNotes(t *testing.T) {
 				out := cardTopicOf(t, cardTopicWithNotes(body, "- idea: "+tc.text), DashboardCardIn{})
 				if len(out.WorkingNotes) != 1 || out.WorkingNotes[0].Text != tc.want {
 					t.Errorf("notes = %#v, want text %q", out.WorkingNotes, tc.want)
+				}
+			})
+		}
+	})
+	t.Run("damaged lines", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			lines []string
+			want  []DashboardCardWorkingNote
+		}{
+			{"CR LF line ends", []string{"- idea: a\r", "- finding: b\r"},
+				[]DashboardCardWorkingNote{{"idea", "a"}, {"finding", "b"}}},
+			{"an indented bullet keeps its tag", []string{"   - draft: c"},
+				[]DashboardCardWorkingNote{{"draft", "c"}}},
+			{"a line with no bullet keeps its tag", []string{"idea: d"},
+				[]DashboardCardWorkingNote{{"idea", "d"}}},
+			{"a line with no bullet and no tag is a note", []string{"plain text"},
+				[]DashboardCardWorkingNote{{"note", "plain text"}}},
+			{"a tag with no text gives an empty text", []string{"- idea:", "- finding:   "},
+				[]DashboardCardWorkingNote{{"idea", ""}, {"finding", ""}}},
+			// A fence that opens inside the section and never closes hides
+			// each heading after it, so the section runs to the end of the
+			// file and each line in the fence counts as a note.
+			{"an unclosed code fence in the section", []string{"- idea: e", "```", "- finding: f"},
+				[]DashboardCardWorkingNote{{"idea", "e"}, {"note", "```"}, {"finding", "f"}, {"note", "## Open questions"}, {"note", "Which port?"}}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				out := cardTopicOf(t, cardTopicWithNotes(body, tc.lines...), DashboardCardIn{})
+				if !reflect.DeepEqual(out.WorkingNotes, tc.want) {
+					t.Errorf("WorkingNotes = %#v, want %#v", out.WorkingNotes, tc.want)
 				}
 			})
 		}
@@ -911,7 +1003,7 @@ func TestDashboardCard_TopicRegisteredPlanAndNotes(t *testing.T) {
 			block += fmt.Sprintf("\nPROPOSALS        pass 2, kept with warning 1, dropped 0\nOPEN QUESTIONS   1\nWORKING NOTES    %d\n", tc.notes)
 			for i := range shown {
 				notes = append(notes, map[string]any{"tag": "idea", "text": fmt.Sprintf("n%d", i)})
-				block += fmt.Sprintf("  idea     n%d\n", i)
+				block += fmt.Sprintf("  idea              n%d\n", i)
 			}
 			want := map[string]any{
 				"summary":       "preplan topic login code is planned.",

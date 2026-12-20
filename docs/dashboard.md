@@ -1705,7 +1705,7 @@ Send exactly one of `runId` and `topic`. A blank value counts as not sent.
 | `runId` | The state file name of a ship, execute or plan run, without `.json`: `ship-`, `execute-` or `plan-`, then 1 to 200 characters of `A-Z a-z 0-9 . _ -` |
 | `topic` | The name of a preplan topic: one line, 1 to 50 characters, with at least one ASCII letter or digit. The tool never creates a topic file |
 | `final` | `true` for the end card. A ship or execute run whose state still says `running` then shows as stopped, resumable. A plan run in that state shows as not finished |
-| `snapshot` | `true` for a milestone card of a ship run, a card of one moment. The card draws the run once and does not refresh. `final` wins when both are `true` |
+| `snapshot` | `true` for a card of one moment, for any run or topic. The ship skill sends it for its milestone cards. The card draws the run or the topic once and does not refresh. `final` wins when both are `true` |
 
 | Error | When |
 |---|---|
@@ -1743,8 +1743,8 @@ The output of a topic has these fields:
 | `sections[]` | `name` and `status` of each skeleton section. The status is `filled`, `next` (the first empty section of a topic in progress), `empty`, or `not read` (an open code fence can hide the section) |
 | `proposals` | the counts `pass`, `kept` and `dropped`. Absent when the `Decisions` section cannot be read |
 | `openQuestions` | the count of open questions, `0` when there is none. Absent when the section cannot be read |
-| `planFile` | the plan file path from the `**Plan:**` line, masked. Absent when the file has no Plan line |
-| `workingNotes`, `workingNotesLeft` | up to 20 notes (`tag`, `text`) in file order, and the count of the notes after them. Absent when the file has no Working notes |
+| `planFile` | the absolute plan file path from the `**Plan:**` line, masked, then cut at 4096 bytes with the cut marker `…`. A run card gives only the file name in its `planFile`. Absent when the file has no Plan line |
+| `workingNotes`, `workingNotesLeft` | up to 20 notes (`tag`, `text`) in file order, and the count of the notes after them. `tag` is `idea`, `finding`, `draft` or `check in progress`, or `note` for a line with no known tag. `text` is masked, then cut at 500 bytes; a cut text ends with the cut marker `…`, which counts toward the 500. Absent when the file has no Working notes |
 
 For a run, the tool reads the run files and the dashboard server record, and probes the server over loopback HTTP. For a plan run, it also reads the evidence folder. For a topic, it reads only the topic file. It writes nothing. The tool masks each bearer token, JWT, cookie, cloud id and email address in the branch, the plan file name, the summary, the text block and the errors. On the first error, the ship, execute and plan skills print `Warning: run card not shown — ` and the first line of the error, then continue. The preplan skill prints `Warning: topic card not shown — ` and the same text.
 
@@ -1826,8 +1826,8 @@ SECTIONS                                6 of 8 filled
 PROPOSALS        pass 2, kept with warning 1, dropped 0
 OPEN QUESTIONS   1
 WORKING NOTES    2
-  idea     login with a code
-  draft    #1 send the code by mail
+  idea              login with a code
+  draft             #1 send the code by mail
 ```
 
 The last line of a ship, execute or plan block is the dashboard link rule:

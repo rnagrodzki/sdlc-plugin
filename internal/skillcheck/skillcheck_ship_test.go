@@ -945,7 +945,7 @@ func TestShipSkillRunCardRule(t *testing.T) {
 		`Milestone card: after the item 7d complete-step with outcome success of the step execute, review or pr, call dashboard_card({ runId: "<same>", snapshot: true }).`,
 		"No other step gets a card: commit, verify-openspec, archive-openspec, harden, learnings-commit, verify-pipeline, await-remote-review, commit-fixes and rebase make no card call.",
 		"A step that fails or is skipped gets no milestone card. The end card follows the failure route.",
-		"When the user runs review again and it completes with success again, call the milestone card again.",
+		"A re-run of review (the re-run answer of row 1 of the route table in item 8) makes no begin-step or complete-step call, so it never passes item 7d. When the re-run review returns its result with no error, call the milestone card again, right after that result and before the next pass through item 8.",
 		"For review, the milestone card comes before item 8 (received-review).",
 		"For the step `execute`, `review` or `pr`, apply the run card rule (milestone card).",
 		"Then print the text field unchanged in a code block. The communication style does not apply to it.",

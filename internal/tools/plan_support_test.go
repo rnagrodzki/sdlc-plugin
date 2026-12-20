@@ -2782,7 +2782,7 @@ func TestPlanSupportPreplanContext(t *testing.T) {
 		if want := "2 guardrail(s) loaded. Created topic file 2026-10-12-auth-flow.md."; out.Summary != want {
 			t.Errorf("Summary = %q, want %q", out.Summary, want)
 		}
-		if want := "Read preplanFile, then ask the first question."; out.Next != want {
+		if want := "Read preplanFile, then do Step 2 of the preplan skill: write the topic argument as an idea: note, then show the start card. Then ask the first question."; out.Next != want {
 			t.Errorf("Next = %q, want %q", out.Next, want)
 		}
 
@@ -2837,7 +2837,7 @@ func TestPlanSupportPreplanContext(t *testing.T) {
 		if want := "2 guardrail(s) loaded. Topic file auth-flow.md exists."; out.Summary != want {
 			t.Errorf("Summary = %q, want %q", out.Summary, want)
 		}
-		if want := "Read preplanFile, then continue with its first gap: the first empty section, then the open questions, if any."; out.Next != want {
+		if want := "Read preplanFile, then do Step 2 of the preplan skill: write the status in progress, list the open questions and the earlier Working notes as not checked, then show the start card. Then continue with its first gap: the first empty section, then the open questions, if any."; out.Next != want {
 			t.Errorf("Next = %q, want %q", out.Next, want)
 		}
 		if out.AddedSections == nil || len(*out.AddedSections) != 0 {
@@ -2901,7 +2901,7 @@ func TestPlanSupportPreplanContext(t *testing.T) {
 		if want := "0 guardrail(s) loaded — none configured. Created topic file 2026-10-12-auth-flow.md."; out.Summary != want {
 			t.Errorf("Summary = %q, want %q", out.Summary, want)
 		}
-		if want := "Read preplanFile, then ask the first question."; out.Next != want {
+		if want := "Read preplanFile, then do Step 2 of the preplan skill: write the topic argument as an idea: note, then show the start card. Then ask the first question."; out.Next != want {
 			t.Errorf("Next = %q, want %q", out.Next, want)
 		}
 		raw, err := json.Marshal(out)
@@ -2934,7 +2934,7 @@ func TestPlanSupportPreplanContext(t *testing.T) {
 			!strings.HasSuffix(out.Summary, ". Created topic file 2026-10-12-auth-flow.md.") {
 			t.Errorf("Summary = %q, want the read warning between the count and the file state", out.Summary)
 		}
-		if want := "Read preplanFile, then ask the first question. preplan_check writes the warning into the Guardrail check line at Step 4."; out.Next != want {
+		if want := "Read preplanFile, then do Step 2 of the preplan skill: write the topic argument as an idea: note, then show the start card. Then ask the first question. preplan_check writes the warning into the Guardrail check line at Step 4."; out.Next != want {
 			t.Errorf("Next = %q, want %q", out.Next, want)
 		}
 	})
@@ -2954,7 +2954,7 @@ func TestPlanSupportPreplanContext(t *testing.T) {
 			!strings.HasSuffix(out.Summary, ". Topic file 2026-10-01-auth-flow.md exists. Added 8 section heading(s): ## Goal, ## Problem and benefit, ## Users and effect, ## Risk if wrong, ## Non-goals, ## Flows, ## Contracts, ## Decisions.") {
 			t.Errorf("Summary = %q, want the read warning, the existing file and the added headings", out.Summary)
 		}
-		if want := "Read preplanFile: preplan_context added 8 section heading(s). Then continue with its first gap: the first empty section, then the open questions, if any. preplan_check writes the warning into the Guardrail check line at Step 4."; out.Next != want {
+		if want := "Read preplanFile: preplan_context added 8 section heading(s). Then do Step 2 of the preplan skill: write the status in progress, list the open questions and the earlier Working notes as not checked, then show the start card. Then continue with its first gap: the first empty section, then the open questions, if any. preplan_check writes the warning into the Guardrail check line at Step 4."; out.Next != want {
 			t.Errorf("Next = %q, want %q", out.Next, want)
 		}
 		wantPreplanBytes(t, file, "# Preplan: auth flow\n"+preplanSkeletonTail)
@@ -2977,7 +2977,7 @@ func TestPlanSupportPreplanContext(t *testing.T) {
 		if want := "0 guardrail(s) loaded. Warning: " + warning + ". Topic file 2026-10-01-auth-flow.md exists."; out.Summary != want {
 			t.Errorf("Summary = %q, want %q", out.Summary, want)
 		}
-		if want := "Read preplanFile, then continue with its first gap: the first empty section, then the open questions, if any. preplan_check writes the warning into the Guardrail check line at Step 4."; out.Next != want {
+		if want := "Read preplanFile, then do Step 2 of the preplan skill: write the status in progress, list the open questions and the earlier Working notes as not checked, then show the start card. Then continue with its first gap: the first empty section, then the open questions, if any. preplan_check writes the warning into the Guardrail check line at Step 4."; out.Next != want {
 			t.Errorf("Next = %q, want %q", out.Next, want)
 		}
 		if out.AddedSections == nil || len(*out.AddedSections) != 0 {
@@ -3816,6 +3816,17 @@ func TestSetGuardrailCheckLine(t *testing.T) {
 		{"check line starts at byte 4096",
 			top + startsAt4096 + old + "\n",
 			top + "\n" + line + "\n" + startsAt4096 + old + "\n", "", true},
+		{"no check line, Plan line under the Status line, no Started line",
+			"**Status:** s\n**Plan:** /p.md\n\n## Goal\n",
+			"**Status:** s\n**Plan:** /p.md\n\n**Guardrail check:** L\n\n## Goal\n", "", true},
+		{"no check line, Plan line with no Status line",
+			"# Preplan: x\n\n**Plan:** /p.md\n\n## Goal\n",
+			"# Preplan: x\n\n**Plan:** /p.md\n\n**Guardrail check:** L\n\n## Goal\n", "", true},
+		// The Plan anchor comes before the Status anchor in the search order,
+		// so a Plan line above the Status line wins over it.
+		{"no check line, Plan line above the Status line",
+			"**Plan:** /p.md\n**Status:** s\n\n## Goal\n",
+			"**Plan:** /p.md\n\n**Guardrail check:** L\n**Status:** s\n\n## Goal\n", "", true},
 		{"no check line, no Started line, no Status line",
 			"# Preplan: x\n\n## Goal\n", "", "", false},
 		{"Status line starts after the head",
@@ -4992,7 +5003,7 @@ func TestPlanPreplanContextRepair(t *testing.T) {
 		if want := "0 guardrail(s) loaded — none configured. Topic file auth-flow.md exists. Added 4 section heading(s): ## Problem and benefit, ## Risk if wrong, ## Non-goals, ## Contracts."; out.Summary != want {
 			t.Errorf("Summary = %q, want %q", out.Summary, want)
 		}
-		if want := "Read preplanFile: preplan_context added 4 section heading(s). Then continue with its first gap: the first empty section, then the open questions, if any."; out.Next != want {
+		if want := "Read preplanFile: preplan_context added 4 section heading(s). Then do Step 2 of the preplan skill: write the status in progress, list the open questions and the earlier Working notes as not checked, then show the start card. Then continue with its first gap: the first empty section, then the open questions, if any."; out.Next != want {
 			t.Errorf("Next = %q, want %q", out.Next, want)
 		}
 		if out.PreplanCreated == nil || *out.PreplanCreated {
@@ -5764,7 +5775,7 @@ func TestPreplanContractGaps(t *testing.T) {
 
 // preplanWriteDescriptionPinned is the preplan_write line of the tool
 // description, word for word.
-const preplanWriteDescriptionPinned = "- preplan_write: Replace one section body or the Status line of an existing topic file. Requires topic, and section with content, or topicStatus. content is required with section and not allowed without it; an empty string counts as content. section, content, topicStatus and planFile sent with another action return DomainError. It finds and reads the file as preplan_check does and never creates one. It checks content against the topic-file format rules and refuses a body that breaks one, with the rule id. Before the check it changes each CR LF in content to LF and removes the final line ends; the rules, the 65536-byte limit of rule P1 included, check that value, and the file stores it with the line ends of the file. It replaces the body under the first matching section heading, adds an absent Working notes section after Decisions, adds an absent Open questions section after Working notes (else after Decisions), and deletes the Open questions, Guardrail check or Working notes section when content is empty. When section is the last section and a code fence in its body never closes, the replace or the delete runs to the end of the file: it also removes the text after the fence, each ## heading that the fence hides included. summary gives the line count of the old body. It replaces the first Status line in the first 4096 bytes, else inserts one before the Started line, else after the title line, else as the first line. topicStatus planned requires planFile, the absolute plan file path (at most 4096 bytes). It writes **Plan:** <planFile> right after the Status line and replaces the first Plan line in the first 4096 bytes. A later write that omits planFile keeps the Plan line. planFile with another status, with section or with another action returns DomainError; the message gives a byte count or a position, never the value. summary names each extra heading, Status line or Plan line that stays, and the planFile that a planned write stored. It writes a temp file and renames it, and the file keeps its mode. topicStatus ready for plan also lists the preplan folder and reads the first 4096 bytes of each other topic file there (the newest 100). It returns readyTopicFiles (this file first, then up to 3 other ready files, newest first) and readyLeftOut. A failed list or head read of another file does not fail the call: summary names it. Returns preplanFile, written, readyTopicFiles, readyLeftOut, summary, next. A bad input or a broken rule returns DomainError and writes nothing. A missing file, a link or a file that is not regular returns DomainError. Two matching files, a file over 8 MiB, a write that would make it larger than 8 MiB, or a section heading that is absent or hidden by an open fence returns DataError. A list failure of the preplan folder, or a preplan folder that holds more than 10000 names, returns InfraError. An Lstat, read or write failure of the topic file returns InfraError and leaves the file as it was. A dangling link at the preplan folder returns InfraError."
+const preplanWriteDescriptionPinned = "- preplan_write: Replace one section body, the Status line or the Plan line of an existing topic file. Requires topic, and section with content, or topicStatus; topicStatus planned also requires planFile. content is required with section and not allowed without it; an empty string counts as content. section, content, topicStatus and planFile sent with another action return DomainError. It finds and reads the file as preplan_check does and never creates one. It checks content against the topic-file format rules and refuses a body that breaks one, with the rule id. Before the check it changes each CR LF in content to LF and removes the final line ends; the rules, the 65536-byte limit of rule P1 included, check that value, and the file stores it with the line ends of the file. It replaces the body under the first matching section heading, adds an absent Working notes section after Decisions, adds an absent Open questions section after Working notes (else after Decisions), and deletes the Open questions, Guardrail check or Working notes section when content is empty. When section is the last section and a code fence in its body never closes, the replace or the delete runs to the end of the file: it also removes the text after the fence, each ## heading that the fence hides included. summary gives the line count of the old body. It replaces the first Status line in the first 4096 bytes, else inserts one before the Started line, else after the title line, else as the first line. topicStatus planned requires planFile, the absolute plan file path (at most 4096 bytes; the white space around it is trimmed first). It writes **Plan:** <planFile> right after the Status line and replaces the first Plan line in the first 4096 bytes. A later write that omits planFile keeps the Plan line. planFile with another status, with section or with another action returns DomainError; the message gives a byte count or a position, never the value. summary names each extra heading, Status line or Plan line that stays, and the planFile that a planned write stored, masked for secrets. It writes a temp file and renames it, and the file keeps its mode. topicStatus ready for plan also lists the preplan folder and reads the first 4096 bytes of each other topic file there (the newest 100). It returns readyTopicFiles (this file first, then up to 3 other ready files, newest first) and readyLeftOut. A failed list or head read of another file does not fail the call: summary names it. Returns preplanFile, written (the section name, Status and Plan, as written), readyTopicFiles, readyLeftOut, summary, next. A bad input or a broken rule returns DomainError and writes nothing. A missing file, a link or a file that is not regular returns DomainError. Two matching files, a file over 8 MiB, a write that would make it larger than 8 MiB, or a section heading that is absent or hidden by an open fence returns DataError. A list failure of the preplan folder, or a preplan folder that holds more than 10000 names, returns InfraError. An Lstat, read or write failure of the topic file returns InfraError and leaves the file as it was. A dangling link at the preplan folder returns InfraError."
 
 // verifyRequirementsContextDescriptionPinned is the verify_requirements_context
 // line of the tool description, word for word.
@@ -6418,8 +6429,8 @@ var preplanWriteErrorCases = []preplanWriteErrorCase{
 	{"Open questions with no Decisions section", preplanParityNoHeadings, preplanWriteIn("Open questions", "- q", ""), preplanErrWant{"data",
 		`preplan_write: section "Decisions" not found in {file}`, preplanWriteNotFoundSuggestion}},
 	{"Working notes with a line that has no tag", preplanWriteSkeleton, preplanWriteIn("Working notes", "- idea: a\n- note: b", ""), preplanErrWant{"domain",
-		`preplan_write: Section "Working notes" breaks rule P13: line 2 is not "- <tag> <text>" with a tag of idea:, finding:, draft:, check in progress:`,
-		"Write each Working notes line as - idea:, - finding:, - draft: or - check in progress: and the text, then call preplan_write again."}},
+		`preplan_write: Section "Working notes" breaks rule P13: line 2 "- note: b" starts with no tag of idea:, finding:, draft:, check in progress:`,
+		`Write each Working notes line as "- <tag> <text>": one note on each line, no indent, a tag of idea:, finding:, draft:, check in progress: in lower case, a space, then the text, for example - finding: the mail takes 4 s, then call preplan_write again.`}},
 	{"Working notes with a body of only spaces", preplanWriteSkeleton, preplanWriteIn("Working notes", "   \n  ", ""), preplanErrWant{"domain",
 		`preplan_write: Section "Working notes" breaks rule P13: the body holds no note`,
 		"Write at least one note, or send empty content to delete the section."}},
@@ -6949,7 +6960,8 @@ func TestPreplanRuleSuggestions(t *testing.T) {
 		{"P9", `"- "`},
 		{"P10", preplanAllowedClassDefs[1]},
 		{"P11", "content as an empty string"},
-		{"P13", "Write each Working notes line as - idea:, - finding:, - draft: or - check in progress: and the text"},
+		{"P13", "a tag of idea:, finding:, draft:, check in progress: in lower case"},
+		{"P13", "for example " + preplanWorkingNotesExample},
 		{"P12", "Send one labelled block for each contract: a label line **#<id>[, #<id>] <Kind>: <name>**, for example **#2 Endpoint: POST /api/topics**, " +
 			"where Kind is one of Endpoint, Data, Config, Message, then a code fence or a table right below it. " +
 			"Put each live proposal with no contract on one line such as No contract: #3, #5. The error detail names the line to fix" + preplanWriteAgain},
@@ -6970,6 +6982,7 @@ func TestPreplanRuleSuggestions(t *testing.T) {
 		{preplanDecisionsSection, preplanDecisionsHeader + "| 4 | A | B |\n\nSmallest cut: all."},
 		{preplanGuardrailCheckSection, ""},
 		{preplanWorkingNotesSection, "- idea: a\n- check in progress: b"},
+		{preplanWorkingNotesSection, preplanWorkingNotesExample},
 		{preplanWorkingNotesSection, ""},
 	} {
 		if err := preplanCheckSection(ok.section, ok.body); err != nil {

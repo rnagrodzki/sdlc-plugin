@@ -24,7 +24,7 @@ type DashboardCardTopicOut struct {
 	Final            bool                       `json:"final" jsonschema_description:"Copy of the final input: true for the end card."`
 	Snapshot         bool                       `json:"snapshot,omitempty" jsonschema_description:"true for a middle card that the view draws once and does not refresh. Absent unless true: absent when snapshot was not sent, and absent when final is true, because final wins."`
 	StartedAt        string                     `json:"startedAt,omitempty" jsonschema_description:"Start time of the topic, RFC 3339 UTC. Absent when the topic file has no valid Started line."`
-	PlanFile         string                     `json:"planFile,omitempty" jsonschema_description:"Absolute plan file path from the **Plan:** line of the topic file. Absent when the file has no Plan line."`
+	PlanFile         string                     `json:"planFile,omitempty" jsonschema_description:"Absolute plan file path from the **Plan:** line of the topic file, not the file name that a run card gives in its planFile. Masked for secrets, then cut at 4096 bytes: a cut path ends with the cut marker, and no warning names the cut. Absent when the file has no Plan line."`
 	Sections         []DashboardCardSection     `json:"sections" jsonschema_description:"The 8 skeleton sections of a topic file, in skeleton order."`
 	Proposals        *DashboardCardProposals    `json:"proposals,omitempty" jsonschema_description:"Counts of the proposals in the Decisions section. Absent when the section cannot be read."`
 	OpenQuestions    *int                       `json:"openQuestions,omitempty" jsonschema_description:"Count of the open questions; 0 when there is none. Absent when the section cannot be read."`
@@ -211,7 +211,7 @@ func dashboardCardWorkingNotes(body string) (notes []DashboardCardWorkingNote, l
 		if line == "" {
 			continue
 		}
-		if len(notes) == dashboardCardWorkingNotesMax {
+		if len(notes) >= dashboardCardWorkingNotesMax {
 			left++
 			continue
 		}
@@ -261,8 +261,15 @@ var dashboardCardTopicNameWidth = func() int {
 }()
 
 // dashboardCardTopicNoteTagWidth is the width of the tag column of the
-// WORKING NOTES block in the text block.
-const dashboardCardTopicNoteTagWidth = 8
+// WORKING NOTES block in the text block: the longest card tag, a tag of
+// preplanWorkingNotesTags without its colon or dashboardCardWorkingNoteUntagged.
+var dashboardCardTopicNoteTagWidth = func() int {
+	longest := len(dashboardCardWorkingNoteUntagged)
+	for _, tag := range preplanWorkingNotesTags {
+		longest = max(longest, len(strings.TrimSuffix(tag, ":")))
+	}
+	return longest
+}()
 
 // dashboardCardTextNotRead stands for the proposal counts or the open question
 // count that the card could not read.
@@ -330,7 +337,7 @@ func dashboardCardTopicText(out DashboardCardTopicOut) string {
 			l.add("  %-*s %s", dashboardCardTopicNoteTagWidth, n.Tag, n.Text)
 		}
 		if out.WorkingNotesLeft > 0 {
-			l.add("  … %d more", out.WorkingNotesLeft)
+			l.add("  %s %d more", dashboardCardCutMarker, out.WorkingNotesLeft)
 		}
 	}
 	return l.block()
