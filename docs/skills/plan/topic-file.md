@@ -33,6 +33,29 @@ The plan writes the smallest cut with the decision text of each picked row,
 not the row number. With no `Smallest cut:` line, the smallest cut is all
 proposals that are not dropped or moved.
 
+## Working notes, the Plan line and the planned mark
+
+Plan skips the Working notes section and the `**Plan:**` line. When the plan
+is done, Step 7 sets the status of each topic file that the plan read to
+`planned`. Step 7 also writes the plan file path on the Plan line. A plan that
+stops or fails marks nothing.
+
+- A topic file with the status `planned` is read like any other topic file.
+- Step 1 records the path and the topic name of each topic file in the run
+  evidence, so Step 7 can find the files when an OpenSpec change sets the
+  `**Source:**` line.
+- A failed mark prints this warning, and the plan continues:
+  `Warning: topic <topic> not marked planned — <first error line>.`
+  The topic file stays as it was. Set the status from the dashboard menu.
+- If Step 7 cannot read the record, it marks nothing and prints:
+  `Topic files not marked planned: no topic-files record.`
+- A record line with no tab, or with an empty path or topic, is skipped with:
+  `Warning: topic-files line <n> skipped.`
+- If the topic name finds another topic file than the recorded path, the plan
+  marks that file and prints:
+  `Warning: topic <topic> names <preplanFile>, not <path>.`
+  Set the right status from the dashboard menu.
+
 ## Empty or absent sections
 
 If `Problem and benefit`, `Risk if wrong` or `Non-goals` is empty or absent

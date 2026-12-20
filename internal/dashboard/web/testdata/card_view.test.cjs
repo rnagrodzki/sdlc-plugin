@@ -494,6 +494,9 @@ describe('labels of plan and topic cards', () => {
     [topicCard, 'in progress', final, 'In progress', 'stopped', 'End of topic', 0],
     [topicCard, 'ready for plan', final, 'Ready for plan', 'completed', 'End of topic', 0],
     [topicCard, 'paused', final, 'Paused', 'stopped', 'Run preplan again to continue', 0],
+    [topicCard, 'planned', final, 'Planned', 'planned', 'A plan uses this topic', 0],
+    [topicCard, 'planned', live, 'Planned', 'planned', 'Updates stopped', 0],
+    [topicCard, 'planned', snapshot, 'Planned', 'planned', 'Snapshot — does not update', 0],
     [topicCard, 'unknown', final, 'Unknown', 'unknown', 'End of topic', 0],
     [topicCard, 'unknown', snapshot, 'Unknown', 'unknown', 'Snapshot — does not update', 0],
     [topicCard, 'unknown', live, 'Unknown', 'unknown', 'Updates stopped', 0],
@@ -652,6 +655,39 @@ describe('topic card body', () => {
     assert.match(section(h, 'Open questions'), /<p class="empty">Not read\.<\/p>/);
     assert.doesNotMatch(h.root.innerHTML, /undefined|class="chips"/);
   });
+
+  test('a topic with no new field renders as before', async () => {
+    const out = (await drawn(topicCard())).root.innerHTML;
+    assert.ok(out.includes('<div class="meta"><span>Started: 2026-12-12 09:02</span><span>File: 2026-12-12-login-code.md</span></div>'));
+    assert.match(out, /<h2>Sections<\/h2><span class="count"><span class="n">1<\/span> of 4 filled/);
+    assert.match(out, /<span class="nm">Goal<\/span> <span class="st val">filled<\/span>/);
+    assert.doesNotMatch(out, /Plan:|Working notes|class="notes"/);
+  });
+
+  test('a plan file shows as a plain text meta entry, not a link', async () => {
+    const out = (await drawn(topicCard({ planFile: '/Users/me/.claude/plans/2026-12-20-login.md' }))).root.innerHTML;
+    assert.ok(out.includes('<span>File: 2026-12-12-login-code.md</span><span>Plan: /Users/me/.claude/plans/2026-12-20-login.md</span></div>'));
+    assert.doesNotMatch(out, /<a |href=/);
+  });
+
+  test('each working note is one row with its tag', async () => {
+    const h = await drawn(topicCard({
+      workingNotes: [{ tag: 'idea', text: 'login with a code' }, { tag: 'draft', text: '#1 send the code by mail' }],
+    }));
+    const part = section(h, 'Working notes');
+    assert.ok(part.includes('<li><span class="tag">idea</span><span class="txt">login with a code</span></li>'));
+    assert.ok(part.includes('<li><span class="tag">draft</span><span class="txt">#1 send the code by mail</span></li>'));
+    assert.equal(part.match(/<li/g).length, 2);
+    assert.doesNotMatch(part, /more/);
+  });
+
+  test('workingNotesLeft above 0 adds a +N more row', async () => {
+    const h = await drawn(topicCard({ workingNotes: [{ tag: 'note', text: 'a' }], workingNotesLeft: 3 }));
+    assert.ok(section(h, 'Working notes').includes('<li class="more">+3 more</li>'));
+    const none = await drawn(topicCard({ workingNotes: [{ tag: 'note', text: 'a' }], workingNotesLeft: 0 }));
+    assert.ok(section(none, 'Working notes').includes('<li><span class="tag">note</span><span class="txt">a</span></li>'));
+    assert.doesNotMatch(none.root.innerHTML, /more</);
+  });
 });
 
 describe('escaping of plan and topic text', () => {
@@ -661,6 +697,9 @@ describe('escaping of plan and topic text', () => {
     ['topic name', topicCard({ topic: BAD }), `title="${SAFE}">${SAFE}</span>`],
     ['topic file', topicCard({ topicFile: BAD }), `File: ${SAFE}<`],
     ['section name', topicCard({ sections: [{ name: BAD, status: 'filled' }] }), `<span class="nm">${SAFE}<`],
+    ['topic plan file', topicCard({ planFile: BAD }), `Plan: ${SAFE}<`],
+    ['note tag', topicCard({ workingNotes: [{ tag: BAD, text: 'x' }] }), `<span class="tag">${SAFE}<`],
+    ['note text', topicCard({ workingNotes: [{ tag: 'idea', text: BAD }] }), `<span class="txt">${SAFE}<`],
     ['plan file', planCard({ planFile: BAD }), `Plan: ${SAFE}<`],
     ['round status', planCard({ steps: [{ name: 'review', status: 'in_progress', rounds: [{ round: 1, status: BAD }] }] }), `<span class="st val">${SAFE}<`],
   ];

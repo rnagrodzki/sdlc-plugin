@@ -327,8 +327,9 @@ func TestVerifyRequirementsSkillReadOnly(t *testing.T) {
 }
 
 // TestVerifyRequirementsSkillContracts checks that the statements table of the
-// skill counts each live-row Contracts block as a statement and keeps the
-// No contract: line out of the statements.
+// skill counts each live-row Contracts block as a statement, keeps the
+// No contract: line out of the statements, and lists the Plan line and the
+// Working notes bullets as texts that are not statements.
 func TestVerifyRequirementsSkillContracts(t *testing.T) {
 	pluginRoot := executeSkillsRepoRoot(t)
 	skill := executeSkillsReadFile(t, filepath.Join(pluginRoot, "skills", verifyRequirementsWantName, "SKILL.md"))
@@ -339,5 +340,11 @@ func TestVerifyRequirementsSkillContracts(t *testing.T) {
 		if !strings.Contains(skill, want) {
 			t.Errorf("verify-requirements SKILL.md lacks %q", want)
 		}
+	}
+	for _, want := range []string{
+		"the `**Plan:**` line",
+		"the `## Working notes` bullets (unchecked notes of a dialogue)",
+	} {
+		hardenSkillsAssertOnce(t, "verify-requirements SKILL.md", skill, want)
 	}
 }

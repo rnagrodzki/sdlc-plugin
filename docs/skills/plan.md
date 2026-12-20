@@ -35,7 +35,7 @@ A small change (2-3 files) gets a lightweight plan: no exploration and no review
 | Step | Actor | What it does | Hands over | Optional | When |
 |---|---|---|---|---|---|
 | Step 0: Mode and setup | skill | Detects plan mode, gathers the requirements, runs the OpenSpec gate check, routes the plan by scope and writes the plan file skeleton. Then shows the start card. | The plan file skeleton and the routing | no | always |
-| Step 1: Requirements and exploration | agent | Asks the discovery questions and explores the codebase with background explorers. | The recorded requirements and findings | no | always. A lightweight plan (2-3 files) skips the exploration |
+| Step 1: Requirements and exploration | agent | Asks the discovery questions and explores the codebase with background explorers. Records each topic file path and topic name for the Step 7 mark. | The recorded requirements and findings | no | always. A lightweight plan (2-3 files) skips the exploration |
 | Step 2: Decompose into tasks | skill | Splits the requirements into tasks with complexity, risk and dependencies. | The task list in the plan file | no | always |
 | Step 3: Critique the plan | agent | Checks the plan with the gate checks and the review lanes. | A list of issues | no | always |
 | Step 4: Improve and approve | skill | Fixes the issues of Step 3 and shows the plan to the user. | The revised plan | no | always |
@@ -43,7 +43,7 @@ A small change (2-3 files) gets a lightweight plan: no exploration and no review
 | Step 6: Apply review fixes | skill | Fixes each blocking issue of the review. In the OpenSpec Create flow it also authors the change files before Step 6.5. | The fixed plan | no | the review found blocking issues, or the plan uses the OpenSpec Create flow |
 | Step 6.5: Link verification | tool | Checks every URL in the plan with `links_validate`. This is a hard gate. | The link check result | no | always |
 | Step 6.6: Format validation | tool | Checks the plan structure with `validate`. This is a hard gate. | The format check result | no | always |
-| Step 7: Handoff | skill | Marks the run done, prints the timing, dispatch and style reports, shows the end card, and offers to run `/ship` or `/execute`. | The plan file path | no | always |
+| Step 7: Handoff | skill | Marks each topic file `planned` with the plan file path, before the done marker. Marks the run done, prints the timing, dispatch and style reports, shows the end card, and offers to run `/ship` or `/execute`. | The plan file path | no | always |
 
 ### Run facts
 

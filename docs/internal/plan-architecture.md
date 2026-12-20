@@ -238,7 +238,7 @@ nothing is pending writes no file at all.
 
 | Aspect | Detail |
 |--------|--------|
-| **Tools called** | `plan_explore_prepare` (or inline `explorePack` from `plan_prepare`), `plan_support({action: "evidence_record"})` per dimension writer (running, then done), `plan_support({action: "evidence_digest"})` (poll) |
+| **Tools called** | `plan_explore_prepare` (or inline `explorePack` from `plan_prepare`), `plan_support({action: "evidence_record"})` per dimension writer (running, then done), `plan_support({action: "evidence_record"})` once with the `topic-files` item when the requirements are preplan topic files (summary holds the count, body holds one `<path>\t<topic name>` line per file), `plan_support({action: "evidence_digest"})` (poll) |
 | **Subagents** | 3-7 dimension exploration subagents (parallel fan-out, one per dimension), then 1 intake-audit subagent (prompt: `intake-verify-prompt.md`, model from `intakeAuditDispatch`) |
 | **Plan sections written** | None (discovery data feeds Step 2) |
 | **Failure modes** | Intake audit returns CRITICAL findings: pipeline blocks, surfaces to user. Explore pack errors: degraded mode with partial context. Brief has zero `F-DIM-N` findings: falls back to inline exploration. Dimension writer stalled twice, or missing (dispatched but never recorded) twice, in `plan_support({action: "evidence_digest", expectedWriters: [...]})`'s `stalledWriters`/`missingWriters`: skipped with disclosure ("skipped — writer stalled twice" / "skipped — writer never recorded") in the brief's `## Zero-Finding Dimensions` section, and the pipeline force-progresses to CRITIQUE. |
@@ -380,10 +380,10 @@ The `final: true` flag enables PF9 (Verification Scorecard) and PF10
 
 | Aspect | Detail |
 |--------|--------|
-| **Tools called** | `plan_mark({marker: "done", runId})`, which returns the `timing` report that Step 7 prints (see [Step 7 timing report](#step-7-timing-report)); `learnings_log({action: "append"})` (writes one item file) |
+| **Tools called** | `plan_mark({marker: "done", runId})`, which returns the `timing` report that Step 7 prints (see [Step 7 timing report](#step-7-timing-report)); `learnings_log({action: "append"})` (writes one item file); `plan_support({action: "evidence_get", ids: ["topic-files"]})` and then `plan_support({action: "preplan_write", topicStatus: "planned", planFile})` once for each topic file, before `plan_mark` |
 | **Subagents** | None |
 | **Plan sections written** | None (Scorecard already written in Step 5) |
-| **Failure modes** | None |
+| **Failure modes** | A failed `preplan_write` mark prints `Warning: topic <topic> not marked planned` and the run continues. A failed `evidence_get`, or a missing `topic-files` record, prints `Topic files not marked planned: no topic-files record.`, skips the marks and continues to `done`. |
 
 The orchestrator writes one failure log entry and hands off the finalized plan to the user
 or to the `/execute` skill. The next commit in the worktree includes the entry. The Verification Scorecard was already written
