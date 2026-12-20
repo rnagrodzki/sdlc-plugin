@@ -102,15 +102,20 @@ The guardrail check also prunes `Contracts` (see
 ## When a write fails
 
 - When the tool refuses a write, the skill fixes the section and sends it
-  again. The count is per answer, or per guardrail check: on the third
-  refusal for one answer or one guardrail check, the skill stops trying. The
-  count starts at 0 again after a write that succeeds. The rules that the
+  again. Each write call has its own count: one answer, one write of the
+  working notes, or one end-of-pass write of the guardrail check. On the third
+  refusal for one call, the skill stops trying. The count starts at 0 again
+  after a write that succeeds. The rules that the
   tool checks are the [Format rules](./topic-file.md#format-rules).
 - After the topic file exists, the skill sets the status `paused` and ends
-  when you cancel, when the tool refuses the write of one answer, or of
-  one guardrail check, three times, or when a tool call fails after the
-  first question. It then shows the end card with the status `paused`. Run
-  `/sdlc:preplan <topic>` to continue.
+  when you cancel, when the tool refuses one write call three times, or when
+  a tool call fails in the dialogue (Step 3 or Step 4) or in the
+  `ready for plan` write. It then shows the end card with the status
+  `paused`. Run `/sdlc:preplan <topic>` to continue.
+- Two failures do not set `paused`. If the write of the `idea:` note fails in
+  Step 2, the skill prints the error and stops. If the delete of the working
+  notes fails in Step 5, the skill prints the error and stops. In both cases the
+  status stays `in progress`, and the skill shows no end card. Run `/sdlc:preplan <topic>` again to continue.
 - If the `paused` write itself fails, the skill prints the error and still
   shows the end card. The status stays as it was, and the card shows that
   status.
@@ -150,8 +155,11 @@ section asks again.
 - **Any other answer**, for example free text: the skill lists the empty
   sections again and asks again.
 
-When the file is complete, or you chose to go to the handoff, the status
-becomes `ready for plan`. If the `ready for plan` write fails, the skill
+When the file is complete, or you chose to go to the handoff, the skill first
+deletes the working notes. If this delete fails, the skill prints the error and
+stops. The status stays `in progress`, and the skill shows no end card and asks
+no handoff question. Run `/sdlc:preplan <topic>` again to reach this step.
+When the delete succeeds, the status becomes `ready for plan`. If the `ready for plan` write fails, the skill
 prints the error and tries to set `paused`. Then it ends and asks no handoff
 question. Run `/sdlc:preplan <topic>` again after the fix. When the write
 succeeds, the skill shows the end card and asks you to choose:

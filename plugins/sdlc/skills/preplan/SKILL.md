@@ -30,7 +30,7 @@ absolute path as `preplanFile`.
 
 ## Topic file
 
-The tool writes the skeleton once: a `# Preplan: <topic>` heading, a `**Status:** in progress` line, a `**Started:** <UTC time>` line, and the sections below in this order, except `## Open questions`. When the file exists, the tool adds each absent skeleton heading (`## Goal` to `## Decisions`) in this order and returns them as `addedSections`. The skill never writes the skeleton, never creates the file, never adds a skeleton heading, and never changes the Started line. `## Open questions` is the one heading that `preplan_write` adds, when the skill sends it, and only when a question is open.
+The tool writes the skeleton once: a `# Preplan: <topic>` heading, a `**Status:** in progress` line, a `**Started:** <UTC time>` line, and the sections below in this order, except `## Open questions`. When the file exists, the tool adds each absent skeleton heading (`## Goal` to `## Decisions`) in this order and returns them as `addedSections`. The skill never writes the skeleton, never creates the file, never adds a skeleton heading, and never changes the Started line. `## Working notes` and `## Open questions` are the two headings that `preplan_write` adds, when the skill sends them: `## Working notes` only when a note exists (see **Working notes**), and `## Open questions` only when a question is open.
 
 When Step 4 reaches the `preplan_check` call, the tool writes one `**Guardrail check:**` line under the Started line. It shows the guardrail count, the proposal counts and the UTC time of the check. When the guardrails are unavailable, the line ends with `Guardrails unavailable: <warning>.` The skill never writes that line. A cancel in Step 4 and a `preplan_check` error write no line.
 
@@ -44,7 +44,31 @@ When Step 4 reaches the `preplan_check` call, the tool writes one `**Guardrail c
 | `## Flows` | one before/after Mermaid diagram with its text twin for each flow that a proposal changes, or the line `No flow change.` |
 | `## Contracts` | one contract answer for each live proposal: a labelled block for each endpoint, data shape, config key or flag, or message that the proposal adds or changes, or its `#` value in the one line `No contract: #<id>, #<id>.`. See **Contracts rule** |
 | `## Decisions` | a table with the columns `#`, `Decision` and `Reason`, one row for each proposal. A proposal is one row of this table, except a row whose `Decision` cell starts with `Moved:` (see Step 4). The `#` value of a row never changes and is never used again. The skill never deletes a row, so the next unused `#` value is one more than the highest `#` in the table. A Reason cell can end with `Kept with warning: <ids>.` or `Dropped by: <ids>.` (see Step 4). No other check text goes in a Reason cell. Under the table, one line `Smallest cut: #<id>, #<id>.` or `Smallest cut: all.` holds the answer to the cut question (see Step 3). The line is not a row. Write it under the last row, before `## Open questions` |
-| `## Open questions` | only when at least one question has no answer: one bullet for each question. `preplan_write` adds the section after `## Decisions` when the skill sends the first bullet. It deletes the whole section when the skill sends an empty `content` after the last bullet goes |
+| `## Open questions` | only when at least one question has no answer: one bullet for each question. `preplan_write` adds the section after `## Working notes`, else after `## Decisions`, when the skill sends the first bullet. It deletes the whole section when the skill sends an empty `content` after the last bullet goes |
+
+### Working notes
+
+`## Working notes` holds the data of the dialogue that is not in a final section yet. It is a write section, not a skeleton section, so the section table above does not list it, `preplan_check` never counts it in `emptySections`, and `/sdlc:plan` skips it. `preplan_write` adds it after `## Decisions` when the skill sends the first note. An empty `content` deletes it, and on a file with no `## Working notes` the same call changes nothing. Each line is `- <tag> <text>`, with one of the tags below (rule P13). Each body that the skill sends holds all notes that stay: the call replaces the whole body. When no note stays, send an empty `content`, because rule P13 refuses a body with no note.
+
+| Tag | Written in | Holds | Removed |
+|---|---|---|---|
+| `idea:` | Step 2, only when `preplanCreated` is true | the topic argument as the user typed it, on one line: each line end becomes a space | by the Step 3 notes write after the section write that holds the idea |
+| `finding:` | Step 3 | a fact from the code or from an answer that no final section holds yet | by the notes write after the section write that holds it |
+| `draft:` | Step 3 | a draft proposal, flow or contract that no final section holds yet | by the notes write after the section write that holds it |
+| `check in progress:` | Step 4, before the first warning question of a pass | the `#` values of the proposals that get a warning question in this pass, for example `- check in progress: #2, #4` | by the Working notes write at the end of the same pass. The next pass with a warning question replaces a note that an earlier run left. When no pass has a warning question, Step 5 deletes it |
+
+A note is not checked. Never show a note as an accepted proposal, and never read a note as a final section. Step 5 deletes `## Working notes` before the `ready for plan` write, so a ready topic file holds no note.
+
+State after a failure or a stop between two calls:
+
+| Point | Stored record | Next run |
+|---|---|---|
+| idea write fails | file without notes | Step 2 prints the error's `## Do this` text and the "not shown" line of **Topic card**, then stops |
+| stop after a section write, before the notes write | the note stays with its `draft:` or `finding:` tag | Step 2 shows it as not checked. The next notes write or Step 5 removes it |
+| stop after an answer write | `## Decisions` holds the answers given | Step 4 checks every live proposal again. A kept note stops a repeat question |
+| stop with a `check in progress:` note | the note stays | Step 2 shows it as not checked. The next pass with a warning question replaces it. When no pass has a warning question, Step 5 deletes it |
+| Working notes delete fails in Step 5 | status stays `in progress` | Step 5 error route: print the error, then stop. The next run reaches Step 5 again |
+| stop after the delete, before the ready write | no notes, status `in progress` | Step 2 continues, and Step 5 writes `ready for plan` |
 
 ### Topic file status
 
@@ -65,11 +89,11 @@ Each status change in this skill matches one row of this table. The skill makes 
 | Step | Action | Next |
 |---|---|---|
 | 0 | Announce. Take the topic from the argument, or ask one question for it | Step 1. On cancel: print the "not shown" line of **Topic card**, then end. No file exists yet, so nothing changes |
-| 1 | Call `plan_support({ action: "preplan_context", topic: "<topic>" })` | Step 2. On a tool error: print its `## Do this` text, then the "not shown" line of **Topic card**, then stop |
-| 2 | Read `preplanFile`. If `preplanCreated` is false, call `preplan_write` with `topicStatus: "in progress"`, convert an old-form file with `preplan_write`, and list the open questions, if any. Then show the start card (see **Topic card**) | Step 3. On a `plan_support` error: print its `## Do this` text, then the "not shown" line of **Topic card**, then stop. On a `dashboard_card` error: follow **Topic card**, then Step 3 |
-| 3 | Ask one question with AskUserQuestion, from the first gap. Challenge a vague answer with one follow-up question. Record each refused scope option under `## Non-goals`. Call `preplan_write` with the full new body of each changed section. If a proposal changes a flow, send a before/after Mermaid diagram and its text twin as the `## Flows` body. Ask one contract question for the first live proposal with no contract answer, and send the full `## Contracts` body after the Decisions call | Step 3 route table. On a tool error: the error table |
-| 4 | Check every live proposal against each guardrail. Write the kept and drop notes and prune the `Smallest cut:` line in one `preplan_write` call for `## Decisions`. Then send the pruned `## Contracts` body in one call, unless that body is blank or unchanged. Unless the user cancels, call `preplan_check` with the counts, then read `preplanFile` again. Keep `emptySections`, `contractMissing`, `contractStale` and `contractChecked` | Step 4 route table: Step 5, the soft gate, Step 3 or cancel. On a tool error: the error table |
-| 5 | Reached from a Step 4 pass with no empty section, or from the soft gate. Call `plan_support({ action: "preplan_write", topic: "<topic>", topicStatus: "ready for plan" })`. Keep `readyTopicFiles`, `readyLeftOut` and `summary`. Then show the end card (see **Topic card**). Glob `openspec/config.yaml`. Ask with AskUserQuestion: start the plan now, start a new idea, or stop, and `Check against OpenSpec` when the file exists | Step 5 route table |
+| 1 | Call `plan_support({ action: "preplan_context", topic: "<topic>" })`. Print `Topic file: [<base name>](<preplanFile>)` | Step 2. On a tool error: print its `## Do this` text, then the "not shown" line of **Topic card**, then stop |
+| 2 | Read `preplanFile`. If `preplanCreated` is true, write the argument as an `idea:` note. If it is false, call `preplan_write` with `topicStatus: "in progress"` (also on a `planned` file), convert an old-form file with `preplan_write`, list the open questions and the Working notes as not checked. Then show the start card (see **Topic card**) | Step 3. On a `plan_support` error: print its `## Do this` text, then the "not shown" line of **Topic card**, then stop. On a `dashboard_card` error: follow **Topic card**, then Step 3 |
+| 3 | Ask one question with AskUserQuestion, from the first gap. Write each new finding or draft to Working notes before the next code read or question. Challenge a vague answer with one follow-up question. Record each refused scope option under `## Non-goals`. Call `preplan_write` with the full new body of each changed section. If a proposal changes a flow, send a before/after Mermaid diagram and its text twin as the `## Flows` body. Ask one contract question for the first live proposal with no contract answer, and send the full `## Contracts` body after the Decisions call | Step 3 route table. On a tool error: the error table |
+| 4 | Check every live proposal against each guardrail. Write the Decisions body after each warning answer. Write the other kept and drop notes and prune the `Smallest cut:` line in one `preplan_write` call for `## Decisions` at the end of the pass, then remove the `check in progress:` note from Working notes. Then send the pruned `## Contracts` body in one call, unless that body is blank or unchanged. Unless the user cancels, call `preplan_check` with the counts, then read `preplanFile` again. Keep `emptySections`, `contractMissing`, `contractStale` and `contractChecked` | Step 4 route table: Step 5, the soft gate, Step 3 or cancel. On a tool error: the error table |
+| 5 | Reached from a Step 4 pass with no empty section, or from the soft gate. Delete Working notes with `preplan_write`, then call `plan_support({ action: "preplan_write", topic: "<topic>", topicStatus: "ready for plan" })`. Keep `readyTopicFiles`, `readyLeftOut` and `summary`. Then show the end card (see **Topic card**). Glob `openspec/config.yaml`. Ask with AskUserQuestion: start the plan now, start a new idea, or stop, and `Check against OpenSpec` when the file exists | Step 5 route table |
 | cancel | Call `plan_support({ action: "preplan_write", topic: "<topic>", topicStatus: "paused" })`. Then show the end card (see **Topic card**). Keep the file | end |
 
 Every exit state names its next instruction:
@@ -78,7 +102,9 @@ Every exit state names its next instruction:
 |---|---|---|
 | cancelled before the file exists | Step 0 | print the "not shown" line of **Topic card**, then end. Make no tool call |
 | `plan_support` error | Step 1 or Step 2 | print the error's `## Do this` text as it is, then the "not shown" line of **Topic card**, then stop. Do not retry |
-| tool error that is not a rule refusal and not a first `section ... not found` error (see the error table) | Step 3, Step 4 or Step 5 | print the error's `## Do this` text as it is, then go to the cancel step |
+| `idea:` note write fails | Step 2 | the `plan_support` error row above: the status stays `in progress`, and the file holds no note |
+| Working notes delete fails | Step 5 | print the error's `## Do this` text as it is, then stop. Make no `ready for plan` write, no end card call and no cancel-step write. The status stays `in progress`. The next run reaches Step 5 again |
+| tool error that is not a rule refusal and not a first `section ... not found` error (see the error table) | Step 3, Step 4, or the `ready for plan` write of Step 5 | print the error's `## Do this` text as it is, then go to the cancel step |
 | third refusal for one call site | Step 3 or Step 4 | print the error, then go to the cancel step |
 | cancel-step write fails | cancel | print the error's `## Do this` text as it is, then show the end card (see **Topic card**), then end |
 | cancelled during the dialogue | Step 3 or Step 4 | go to the cancel step: set status `paused`, keep the file, end |
@@ -86,8 +112,8 @@ Every exit state names its next instruction:
 | tool error at the soft gate | Step 4 | print the error's `## Do this` text as it is, then go to the cancel step |
 | `contractChecked` is false on the `preplan_check` call after a repair | Step 4 | print `next`, then go to the cancel step |
 | user stops at the handoff | Step 5 | print the **Next-step message**, then end. Status stays `ready for plan` |
-| plan skill ends | Step 5 | end |
-| plan skill stops with an error | Step 5 | print the error. Status stays `ready for plan`. Tell the user to run `/sdlc:plan` with the picked paths. End |
+| plan skill ends | Step 5 | end. The status becomes `planned` when the plan skill marks this file in its Step 7. Otherwise it stays `ready for plan` |
+| plan skill stops with an error | Step 5 | print the error. Status stays `ready for plan`: the plan skill marks no file on an error exit. Tell the user to run `/sdlc:plan` with the picked paths. End |
 | new idea starts | Step 5 | print the **Next-step message**, unless the topic name matches this file. Then the new preplan run continues in this session. This file stays `ready for plan`, unless the topic name matches this file; the new run then sets it to `in progress` (Step 2) |
 | new idea cancelled | Step 5 | print the **Next-step message**, then end. Status stays `ready for plan` |
 
@@ -100,7 +126,7 @@ plan_support({ action: "preplan_write", topic: "<topic>", section: "<section>", 
 plan_support({ action: "preplan_write", topic: "<topic>", topicStatus: "<status>" })
 ```
 
-The tool changes each CR LF in `content` to LF and removes the final line ends before it checks the body. It refuses a body over 65536 bytes (rule P1) or a body that breaks another format rule. An empty `content` deletes the `## Open questions` or the `## Guardrail check` section. When the file has no Status line, a `topicStatus` call inserts one. The error text of each refusal starts with `preplan_write: ` and names the rule id, for example `preplan_write: Section "Decisions" breaks rule P5: ...`. A rule refusal writes nothing. A second call with the same input gives the same file as the first call, so a new run can repeat a call that an earlier run made.
+The tool changes each CR LF in `content` to LF and removes the final line ends before it checks the body. It refuses a body over 65536 bytes (rule P1) or a body that breaks another format rule. An empty `content` deletes the `## Working notes`, the `## Open questions` or the `## Guardrail check` section, and changes nothing when that section is absent. When the file has no Status line, a `topicStatus` call inserts one. The error text of each refusal starts with `preplan_write: ` and names the rule id, for example `preplan_write: Section "Decisions" breaks rule P5: ...`. A rule refusal writes nothing. A second call with the same input gives the same file as the first call, so a new run can repeat a call that an earlier run made.
 
 After each `preplan_write` call and each `preplan_check` call, read `summary`. When it names extra `## ` headings, extra Status lines or extra Guardrail check lines that stay in the file, tell the user which lines stay. Tell the user to delete them by hand: no preplan action removes them. When it says that a code fence is still open, tell the user. The next Step 4 pass repairs the fence (see Step 4). A write to a heading that the fence hides before that pass follows the `section ... not found` row of the error table.
 
@@ -108,12 +134,18 @@ Steps that call `preplan_write`:
 
 | Step | Call | On success |
 |---|---|---|
-| 2 | `topicStatus: "in progress"` when `preplanCreated` is false. Then one old-form call for each old-form condition that holds (1 to 3 calls, see Step 2), only for an old-form file | Step 3 |
-| 3 | `section`, `content` after each answer that changes a section. When one answer changes `## Decisions` and `## Contracts`, the Decisions call goes first | next question |
-| 4, a `Moved:` row in the pass | `section: "Open questions"` with the question of the row, before the Decisions call | the Decisions call |
-| 4 | `section: "Decisions"` for notes and the prune, then `section: "Contracts"` for the contract prune and the new shapes of a rework (none when the new body is blank or unchanged), then `preplan_check` | Step 4 route table |
+| 2 | `section: "Working notes"`, `content: "- idea: <argument>"` when `preplanCreated` is true | the start card |
+| 2 | `topicStatus: "in progress"` when `preplanCreated` is false, also on a `planned` file. Then one old-form call for each old-form condition that holds (1 to 3 calls, see Step 2), only for an old-form file | Step 3 |
+| 3 | `section: "Working notes"` with all notes, when a new finding or draft exists: before the next code read and before the next question | the code read or the question |
+| 3 | `section`, `content` after each answer that changes a section. When one answer changes `## Decisions` and `## Contracts`, the Decisions call goes first | the notes write below, else the next question |
+| 3 | `section: "Working notes"` with the notes that did not move, after the section write that holds a note. An empty `content` when no note stays | next question |
+| 4, a pass with a warning question | `section: "Working notes"` with the notes and `- check in progress: <ids>`, before the first warning question | the first warning question |
+| 4, a rework answer | `section: "Open questions"` with the question of the row, before the answer write | the answer write |
+| 4, a keep or rework answer | `section: "Decisions"` with the body that holds this answer | the next warning question, else the end of the pass |
+| 4, end of the pass | `section: "Decisions"` for the other verdicts and the prune, then `section: "Working notes"` without the `check in progress:` note (only after a pass with a warning question), then `section: "Contracts"` for the contract prune and the new shapes of a rework (none when the new body is blank or unchanged), then `preplan_check` | Step 4 route table |
 | 4, open-fence repair | `section` of the last section with the fence closed, when `preplan_context` names no closing fence line. Then `section: "Open questions"` when the fence hid that heading | read `preplanFile` again, then the Step 4 route table |
 | 4, `contractChecked` false because rule P4 or P5 breaks | `section: "Decisions"` with a body that passes the rules | `preplan_check` again, then the Step 4 route table |
+| 5 | `section: "Working notes"`, `content: ""`, also when the file has no Working notes | the `ready for plan` write |
 | 5 | `topicStatus: "ready for plan"` | Step 5 route table |
 | cancel | `topicStatus: "paused"` | end |
 
@@ -121,17 +153,18 @@ Errors of a `plan_support` call (one outcome for each input):
 
 | Error | Step | Next |
 |---|---|---|
-| a refusal that names a rule P1-P12, the 1st or 2nd for this call site | 3, 4 | fix the body and send the call again |
-| a refusal that names a rule P1-P12, the 3rd for this call site | 3, 4 | print the error, then the cancel step |
+| a refusal that names a rule P1-P13, the 1st or 2nd for this call site | 3, 4 | fix the body and send the call again |
+| a refusal that names a rule P1-P13, the 3rd for this call site | 3, 4 | print the error, then the cancel step |
 | a `section "<name>" not found` error, the 1st for this call site | 3, 4 | follow its `## Do this` text once. The text ends with the call to send again: send it once, and do not send it a second time. Then read `preplanFile` again |
 | a `section "<name>" not found` error, the 2nd for this call site | 3, 4 | print the `## Do this` text, then the cancel step |
 | any other `plan_support` error | 2 | print the `## Do this` text, then the "not shown" line of **Topic card**, then stop |
+| any `plan_support` error of the Working notes delete | 5 | print the `## Do this` text, then stop. Make no `ready for plan` write and no card call. The status stays `in progress` |
 | any other `plan_support` error | 3, 4, 5 | print the `## Do this` text, then the cancel step |
 | any `plan_support` error | cancel | print the `## Do this` text, then the end card, then end. The status stays as the file holds it |
 | the first `dashboard_card` error of this run | 2, 5, cancel | print one warning line (see **Topic card**), then continue with the same step |
 | a later `dashboard_card` error | 2, 5, cancel | print no line, then continue with the same step |
 
-Refusal counter scope: one call site is one answer in Step 3, or one Step 4 pass. The counter starts at 0 again after a success.
+Refusal counter scope: each `preplan_write` call has its own counter. One call site is one call of the write table: one call for one answer in Step 3, one notes write in Step 3, one answer write in Step 4, or one end-of-pass call in Step 4. The counter starts at 0 again after a success. A refusal in Step 2 follows the `any other plan_support error | 2` row.
 
 ### Topic card
 
@@ -173,8 +206,20 @@ Never call `plan_prepare`. It starts a plan run and prunes other runs.
 
 | Result | Next |
 |---|---|
-| success | keep `guardrails`, `preplanFile`, `preplanCreated`, `addedSections` and `summary`. Go to Step 2 |
+| success | keep `guardrails`, `preplanFile`, `preplanCreated`, `addedSections` and `summary`. Print `Topic file: [<base name>](<preplanFile>)`, with the file name of `preplanFile` as `<base name>`. Go to Step 2 |
 | tool error (bad topic, two topic files that match, a folder that cannot be listed or holds too many names, a failed create, a link or another file that is not regular, a file over 8 MiB or a repair that would make it larger, or a failed read or heading write) | print the error's `## Do this` text as it is, then the "not shown" line of **Topic card**, then stop. Make no other call |
+
+The `Topic file:` line is a link, so the user can open the file and watch it change during the dialogue. Print it once in each run:
+
+| Exit or entry mode | `Topic file:` line |
+|---|---|
+| cancelled before the file exists (Step 0) | not shown: no file |
+| `plan_support` error in Step 1 | not shown: no path |
+| Step 1 success, new file (`preplanCreated` is true) | shown once, before Step 2 |
+| Step 1 success, existing file (`in progress`, `ready for plan`, `paused` or `planned`) | shown once, before Step 2 |
+| each later exit (Step 2 to Step 5, cancel) | not shown again: the line is already in the chat |
+| a new idea starts at Step 5 | shown once for the new topic, by the Step 1 of the new run |
+| after a context compaction | not shown again |
 
 When the `summary` holds `Warning: <warning>.`, the guardrails are unavailable. The dialogue continues. At Step 4, `preplan_check` loads the guardrails again and writes its own warning into the check line. If the two loads differ, the check line shows the result of the second load.
 
@@ -184,10 +229,10 @@ Read `preplanFile`. The topic file is the only state of this skill, so a new run
 
 | `preplanCreated` | Action |
 |---|---|
-| `true` | the file holds the skeleton. Status is `in progress`. Go to Step 3 |
-| `false` | call `plan_support({ action: "preplan_write", topic: "<topic>", topicStatus: "in progress" })` (status table row 4 when the status is `paused` or `ready for plan`; when it is `in progress`, the write gives the same status). Convert an old-form file (see below). If `## Open questions` exists, print its bullets to the user. Otherwise print `No open questions.` Go to Step 3 |
+| `true` | the file holds the skeleton. Status is `in progress`. Call `plan_support({ action: "preplan_write", topic: "<topic>", section: "Working notes", content: "- idea: <argument>" })`, with the topic argument as the user typed it, on one line (see **Working notes**). When the topic came from the Step 0 question, use that answer. Go to Step 3 |
+| `false` | call `plan_support({ action: "preplan_write", topic: "<topic>", topicStatus: "in progress" })` (status table row 4 when the status is `paused`, `ready for plan` or `planned`; when it is `in progress`, the write gives the same status). The write keeps a `**Plan:**` line. Convert an old-form file (see below). If `## Open questions` exists, print its bullets to the user. Otherwise print `No open questions.` If `## Working notes` exists, print its lines under the line `Notes of an earlier run (not checked):`. A note is not an accepted proposal. Write no `idea:` note. Go to Step 3 |
 
-On a `plan_support` error in Step 2, print the error's `## Do this` text as it is, then the "not shown" line of **Topic card**, then stop. The user runs `/sdlc:preplan <topic>` again after the fix.
+On a `plan_support` error in Step 2, print the error's `## Do this` text as it is, then the "not shown" line of **Topic card**, then stop. The user runs `/sdlc:preplan <topic>` again after the fix. This covers a failed `idea:` note write: the status stays `in progress`, the file holds no note, and the next run finds an existing file, so it writes no `idea:` note.
 
 An old-form file has a `## Guardrail check` section, or a `## Open questions` section with no bullet. Convert it with these `preplan_write` calls, in this order. Skip a call whose condition does not hold:
 
@@ -222,6 +267,12 @@ After each answer that changes a section, call `preplan_write` with the full new
 - Add a proposal as a new row of `## Decisions`, with the next unused `#` value. The row goes above the `Smallest cut:` line, if the file has one. If that line lists ids, delete it: the cut question did not offer the new proposal, so the Step 3 and Step 4 routes ask it again. Keep a `Smallest cut: all.` line: `all` includes the new proposal.
 - When a proposal changes a flow, add a before/after diagram and its text twin to the `## Flows` body (see **Mermaid rule**). When the user confirms that no flow changes, write the line `No flow change.` under `## Flows`.
 - After a contract answer, send the full new `## Contracts` body. Each call replaces the whole body, so keep each other block and the `No contract:` line. Add the block (see **Contracts rule**), or add the `#` value to the `No contract:` line in ascending order. A `#` value is in one form only, because rule P12 refuses a `#` value in a label line and in the `No contract:` line. When a block now lists the `#` value, remove it from the `No contract:` line, and delete that line when it lists no `#` value. When the `No contract:` line now lists it, remove it from each label line, and delete a block whose label line lists no `#` value. Remove each `#` value that is not live, as the Step 4 prune does. When an answer also changes `## Decisions`, send the Decisions call first.
+
+Working notes writes in Step 3 (see **Working notes**):
+
+- When a new finding or draft exists, send the full `## Working notes` body with each note that stays and the new note: `plan_support({ action: "preplan_write", topic: "<topic>", section: "Working notes", content: "<all notes>" })`. Send it before the next code read and before the next question. A finding from a code read goes into the file before the next code read.
+- After a section write that holds the content of a note, send the `## Working notes` body with the notes that did not move. When no note stays, send an empty `content`: the call deletes the section. Send this call after the section write, never before it, so a stop between the two calls keeps the note.
+- On an error, follow the error table (see **Topic file writes**).
 
 Do not show a new proposal to the user as accepted before Step 4 checks it.
 
@@ -262,9 +313,17 @@ How to write the notes:
 - `<ids>` lists the `id` of each guardrail that the proposal breaks, separated by commas.
 - Write no other check text into the topic file: no basis, no pass list, no table.
 - When the guardrails loaded and `guardrails` is empty, every live proposal is a pass. Delete each kept note.
-- Rework: send a new `## Decisions` body with `preplan_write`, so that the row no longer breaks the guardrail. This body is the one `## Decisions` body of the pass (see below). Tell the user in one line what changed and which guardrails caused it.
+- Rework: send a new `## Decisions` body with `preplan_write`, so that the row no longer breaks the guardrail. This body is the end-of-pass `## Decisions` body (see below). Tell the user in one line what changed and which guardrails caused it.
 - Drop: keep the `## Decisions` row. Start its `Decision` cell with `Dropped:`. End its Reason cell with `Dropped by: <ids>.` Tell the user which guardrails caused the drop.
-- Warning conflict: ask with AskUserQuestion. Restate the proposal, each guardrail `id`, and its `description`. Options: keep the proposal as it is, rework it later, or cancel. On keep, delete an earlier `Kept with warning:` note in the Reason cell, then end the cell with `Kept with warning: <ids>.` The cell holds one kept note at most. On rework, first add the proposal as a bullet to the `## Open questions` body and send that body with `preplan_write` (`section: "Open questions"`). Skip the bullet when the `## Open questions` body already holds it. If the section does not exist, `preplan_write` adds it after `## Decisions`. Then keep the row in `## Decisions` and start its `Decision` cell with `Moved:`. A `Moved:` row is not a proposal: Step 4 does not check it, and the Step 3 and Step 4 routes do not count it. When an answer brings the proposal back, add it as a new row with the next unused `#` value. On cancel, go to the cancel step.
+- Warning conflict: ask with AskUserQuestion. Restate the proposal, each guardrail `id`, and its `description`. Options: keep the proposal as it is, rework it later, or cancel. On keep, delete an earlier `Kept with warning:` note in the Reason cell, then end the cell with `Kept with warning: <ids>.` The cell holds one kept note at most. On rework, first add the proposal as a bullet to the `## Open questions` body and send that body with `preplan_write` (`section: "Open questions"`). Skip the bullet when the `## Open questions` body already holds it. If the section does not exist, `preplan_write` adds it after `## Working notes`, else after `## Decisions`. Then keep the row in `## Decisions` and start its `Decision` cell with `Moved:`. A `Moved:` row is not a proposal: Step 4 does not check it, and the Step 3 and Step 4 routes do not count it. When an answer brings the proposal back, add it as a new row with the next unused `#` value. On cancel, go to the cancel step. Write each keep or rework answer at once (see **Answer writes** below).
+
+Answer writes. A pass that asks a warning question writes the answers before the end of the pass:
+
+1. Before the first warning question of the pass, send the `## Working notes` body with each note that stays and one line `- check in progress: <ids>`. `<ids>` lists the `#` value of each proposal that gets a warning question in this pass, in ascending order, for example `- check in progress: #2, #4`. Replace a `check in progress:` note that an earlier run left. Send no check note in a pass with no warning question.
+2. After each keep or rework answer, before the next warning question, send the full `## Decisions` body with this answer and each earlier answer of the pass. A rework first sends the `## Open questions` body with the bullet, then the Decisions body with the `Moved:` row. When the `Smallest cut:` line lists the `#` value of the moved row, remove the value from the line in the same body, as the prune below does, because rule P7 refuses a cut line with a moved row.
+3. At the end of the pass, send the end-of-pass `## Decisions` body with the other verdicts (the table below). Then send the `## Working notes` body without the `check in progress:` note, or an empty `content` when no note stays.
+
+A stop after an answer write keeps the answers given. The next run checks every live proposal again, and a stored `Kept with warning:` note stops a repeat question (see **Working notes**, state table).
 
 Prune the `Smallest cut:` line after the check and before the count. Remove from the line each `#` value whose row is not live: its `Decision` cell starts with `Dropped:` or `Moved:`. When the prune removes the last id of a line that lists ids, delete the line. With 2 or more live proposals left, the Step 4 route table then asks the cut question again. Keep a `Smallest cut: all.` line as it is. Example: proposal #2 is dropped in this pass:
 
@@ -284,19 +343,21 @@ Prune `## Contracts` after the `Smallest cut:` prune. Remove from each label lin
 | `No contract: #2, #4.` | `No contract: #4.` | #4 stays |
 | only `No contract: #2.` | no Contracts call | `contractStale` lists #2. Readers skip it, and it stays until a Contracts write that keeps another block |
 
-Write the result of the check and the prune before the count. Each Step 4 pass sends one `## Decisions` body:
+Write the result of the check and the prune before the count. Each warning answer has its own write (see **Answer writes**). Then each Step 4 pass sends one end-of-pass `## Decisions` body:
 
 | Step 4 edit | Call |
 |---|---|
-| the question of a `Moved:` row | first, one call with `section: "Open questions"`. A failure of the Decisions call then leaves a live row and its bullet, not a `Moved:` row with no bullet |
-| `Kept with warning:` notes, `Dropped:` and `Moved:` prefixes, rework rows, `Smallest cut:` prune | then one `preplan_write` call with `section: "Decisions"` |
+| the question of a `Moved:` row | first, one call with `section: "Open questions"`, before the answer write of that row. A failure of the Decisions call then leaves a live row and its bullet, not a `Moved:` row with no bullet |
+| a keep or rework answer | one `preplan_write` call with `section: "Decisions"` after each answer (see **Answer writes**) |
+| `Kept with warning:` notes with no answer, `Dropped:` prefixes, error rework rows, `Smallest cut:` prune | then one `preplan_write` call with `section: "Decisions"` at the end of the pass. It keeps each answer that the pass wrote |
+| the `check in progress:` note | then one `preplan_write` call with `section: "Working notes"` without the note, only after a pass with a warning question |
 | contract prune, and new shapes from a rework | then one `preplan_write` call with `section: "Contracts"`, after the Decisions call. Skip it when the new body is blank or unchanged. A failure leaves ids that are not live: `contractStale` lists them, readers skip them, and the next Contracts write that keeps another block removes them |
 
 ```
 plan_support({ action: "preplan_write", topic: "<topic>", section: "Decisions", content: "<full new Decisions body>" })
 ```
 
-A cancel at a warning question skips both calls and goes to the cancel step. The next run checks every live proposal again. On an error, follow the error table (see **Topic file writes**). After a rule refusal, fix the body and send it again before the count.
+A cancel at a warning question skips the calls that are not sent yet and goes to the cancel step. The answers written before the cancel stay, and the `check in progress:` note stays. The next run shows the note as not checked, checks every live proposal again, and replaces the note in the next pass with a warning question. When no pass has a warning question, Step 5 deletes the note. On an error, follow the error table (see **Topic file writes**). After a rule refusal, fix the body and send it again before the count.
 
 After the check, count the rows and make one call:
 
@@ -343,16 +404,16 @@ When Step 4 goes back to Step 3 with `final` set, tell the user what is missing:
 
 ## Step 5: Hand off to plan
 
-Step 5 starts after a Step 4 pass with no empty section, or after the soft gate. Call `plan_support({ action: "preplan_write", topic: "<topic>", topicStatus: "ready for plan" })`. Keep `readyTopicFiles`, `readyLeftOut` and `summary`. Then show the end card (see **Topic card**). Then Glob `openspec/config.yaml` in the project root. Then ask with AskUserQuestion. Restate the topic, the number of live proposals (`passCount + keptCount` of the last check), and the path `preplanFile`. Options:
+Step 5 starts after a Step 4 pass with no empty section, or after the soft gate. First delete the Working notes: call `plan_support({ action: "preplan_write", topic: "<topic>", section: "Working notes", content: "" })`. Send it also when the file has no `## Working notes`: the call then changes nothing. When this call fails, print the error's `## Do this` text as it is, then stop: make no `ready for plan` write, no card call and no cancel-step write, so the status stays `in progress` and the next run reaches Step 5 again. After a success, call `plan_support({ action: "preplan_write", topic: "<topic>", topicStatus: "ready for plan" })`. Keep `readyTopicFiles`, `readyLeftOut` and `summary`. Then show the end card (see **Topic card**). Then Glob `openspec/config.yaml` in the project root. Then ask with AskUserQuestion. Restate the topic, the number of live proposals (`passCount + keptCount` of the last check), and the path `preplanFile`. Options:
 
 - **Start plan now** — runs `/sdlc:plan` in this session with this topic file and the other ready topic files that the user picks. This topic file is always included. The plan skill reads each topic file as a requirements file.
 - **Start a new idea** — asks the next topic name, prints the next step for this file when the name is a different topic, then runs `/sdlc:preplan <topic>` in this session. This topic file stays `ready for plan`, unless the topic name matches this file; the new run then sets it to `in progress` (Step 2).
 - **Stop** — prints the next step for this file, then ends this skill. The topic file stays `ready for plan`.
 - **Check against OpenSpec** — offered only when the Glob finds `openspec/config.yaml`. Runs `Skill(sdlc:verify-requirements, "--topic <topic>")` in this session, prints its report, then asks the handoff question again. With no `openspec/config.yaml`, the question has the 3 options above. With the file, it has these 4. The handoff has no option that goes back to Step 3. To change the topic file after a finding, the user picks **Start a new idea** with this topic name, or stops and runs `/sdlc:preplan <topic>`. The new run sets the status to `in progress` (Step 2) and asks from Step 3.
 
-When this step asks the handoff question again, make no second status write and no second card call: the end card is already in the chat.
+When this step asks the handoff question again, make no second status write and no second card call: the end card is already in the chat. Make no second Working notes delete either.
 
-On a tool error of the status write, follow the error table (see **Topic file writes**): print the error's `## Do this` text, then go to the cancel step. Ask no handoff question.
+On a tool error of the `ready for plan` write, follow the error table (see **Topic file writes**): print the error's `## Do this` text, then go to the cancel step. Ask no handoff question.
 
 `readyTopicFiles` lists this topic file first, then up to 3 other topic files with the status `ready for plan`, the newest first. The tool looks only at the 100 topic files of the preplan folder with the latest change, and reads the Status line from the first 4096 bytes of each. `readyLeftOut` counts the other ready topic files among them that do not fit in the list. A folder that cannot be listed does not fail the call: `summary` names it, and the list holds this topic file only.
 
@@ -370,8 +431,8 @@ Step 5 routes (one row matches each result):
 | Check against OpenSpec | any | `Skill(sdlc:verify-requirements, "--topic <topic>")`. Print its report. The check changes no file | Step 5: ask the handoff question again, with the same options |
 | the OpenSpec check stops with an error | any | print the error | Step 5: ask the handoff question again. Status stays `ready for plan` |
 | any other answer to the handoff question, for example free text or no pick | any | restate the options that the question holds (3, or 4 with `Check against OpenSpec`) | Step 5: ask the handoff question again |
-| plan skill stops with an error | any | the plan skill stops its own explorers first (plan **Error Recovery**). Print the error. Tell the user to run `/sdlc:plan <paths>` | end. Status stays `ready for plan` |
-| plan skill returns without an error | any | none | end. Status stays `ready for plan` |
+| plan skill stops with an error | any | the plan skill stops its own explorers first (plan **Error Recovery**). Print the error. Tell the user to run `/sdlc:plan <paths>` | end. Status stays `ready for plan`: the plan skill marks no file on an error exit |
+| plan skill returns without an error | any | none | end. The status becomes `planned` when the plan skill marks this file in its Step 7. Otherwise it stays `ready for plan` |
 | the new preplan run returns | any | none | end. This file stays `ready for plan`, unless the topic name matches this file; the new run then sets it to `in progress` (Step 2) |
 
 ### Next-step message
@@ -451,9 +512,10 @@ The render forms in the table above are the source for `## Contracts`. The rende
 ## Rules
 
 - Never call `plan_prepare`. This skill starts no plan run.
-- Never write the skeleton, never create the topic file, and never add a skeleton heading (`## Goal` to `## Decisions`) by hand. `preplan_context` creates the file and adds absent skeleton headings. The one heading that `preplan_write` adds, when the skill sends it, is `## Open questions`.
+- Never write the skeleton, never create the topic file, and never add a skeleton heading (`## Goal` to `## Decisions`) by hand. `preplan_context` creates the file and adds absent skeleton headings. The two headings that `preplan_write` adds, when the skill sends them, are `## Working notes` and `## Open questions`.
 - Change the topic file only through `preplan_context`, `preplan_check` and `preplan_write`. Never use the Edit tool or the Write tool on it. Never write a topic file under a `plans/` directory: after each write there, the plan format hook checks the file as a plan and reports plan format findings, because a topic file is not a plan.
-- After each answer that changes a section, call `preplan_write` for each changed section, before the next question.
+- After each answer that changes a section, call `preplan_write` for each changed section, before the next question. This covers `## Working notes` and each answer to a warning question in Step 4.
+- Write each new finding or draft to `## Working notes` before the next code read and before the next question. Delete `## Working notes` in Step 5 before the `ready for plan` write.
 - Check each proposal against the guardrails before the user sees it as accepted.
 - Never write the `**Guardrail check:**` line by hand. Only `preplan_check` writes it.
 - After each `preplan_check` call, read `preplanFile` again before the next edit.

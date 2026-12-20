@@ -211,7 +211,7 @@ func TestPreplanSkillTopicCardRule(t *testing.T) {
 
 		// The card points in the Flow table. Each pin holds the text on both
 		// sides of the card, so a card that moves fails the test.
-		"and list the open questions, if any. Then show the start card (see **Topic card**) | Step 3. On a `plan_support` error: print its `## Do this` text, then the \"not shown\" line of **Topic card**, then stop. On a `dashboard_card` error: follow **Topic card**, then Step 3 |",
+		"list the open questions and the Working notes as not checked. Then show the start card (see **Topic card**) | Step 3. On a `plan_support` error: print its `## Do this` text, then the \"not shown\" line of **Topic card**, then stop. On a `dashboard_card` error: follow **Topic card**, then Step 3 |",
 		"then read `preplanFile` again. Keep `emptySections`,",
 		"`readyLeftOut` and `summary`. Then show the end card (see **Topic card**). Glob `openspec/config.yaml`.",
 		"topicStatus: \"paused\" })`. Then show the end card (see **Topic card**). Keep the file | end |",
@@ -292,7 +292,169 @@ func TestPreplanSkillNextStepMessage(t *testing.T) {
 		"| user stops at the handoff | Step 5 | print the **Next-step message**, then end. Status stays `ready for plan` |",
 		"| new idea starts | Step 5 | print the **Next-step message**, unless the topic name matches this file. Then the new preplan run continues",
 		"| new idea cancelled | Step 5 | print the **Next-step message**, then end. Status stays `ready for plan` |",
+
+		// The plan skill rows name the planned outcome.
+		"| plan skill ends | Step 5 | end. The status becomes `planned` when the plan skill marks this file in its Step 7. Otherwise it stays `ready for plan` |",
+		"| plan skill stops with an error | Step 5 | print the error. Status stays `ready for plan`: the plan skill marks no file on an error exit.",
+		"| plan skill returns without an error | any | none | end. The status becomes `planned` when the plan skill marks this file in its Step 7. Otherwise it stays `ready for plan` |",
+		"Print `<plan file that plan writes>` as it is, because the plan file does not exist yet:",
 	} {
 		hardenSkillsAssertOnce(t, rel, skill, want)
+	}
+}
+
+// preplanSkillsWriteFailureRows lists the rows of the state table of the
+// Working notes subsection: one row for each failure or stop between two
+// topic file writes. Each row names the point, the stored record and what the
+// next run does.
+var preplanSkillsWriteFailureRows = []string{
+	"| idea write fails | file without notes | Step 2 prints the error's `## Do this` text and the \"not shown\" line of **Topic card**, then stops |",
+	"| stop after a section write, before the notes write | the note stays with its `draft:` or `finding:` tag | Step 2 shows it as not checked. The next notes write or Step 5 removes it |",
+	"| stop after an answer write | `## Decisions` holds the answers given | Step 4 checks every live proposal again. A kept note stops a repeat question |",
+	"| stop with a `check in progress:` note | the note stays | Step 2 shows it as not checked. The next pass with a warning question replaces it. When no pass has a warning question, Step 5 deletes it |",
+	"| Working notes delete fails in Step 5 | status stays `in progress` | Step 5 error route: print the error, then stop. The next run reaches Step 5 again |",
+	"| stop after the delete, before the ready write | no notes, status `in progress` | Step 2 continues, and Step 5 writes `ready for plan` |",
+}
+
+// preplanSkillsWriteFailureRoutes maps each row of
+// preplanSkillsWriteFailureRows, by its point, to the route text in the step
+// that makes the call. A row without its route would describe a state that no
+// step produces.
+var preplanSkillsWriteFailureRoutes = map[string][]string{
+	"idea write fails": {
+		"This covers a failed `idea:` note write: the status stays `in progress`, the file holds no note, and the next run finds an existing file, so it writes no `idea:` note.",
+		"| `idea:` note write fails | Step 2 | the `plan_support` error row above: the status stays `in progress`, and the file holds no note |",
+	},
+	"stop after a section write, before the notes write": {
+		"Send this call after the section write, never before it, so a stop between the two calls keeps the note.",
+		"If `## Working notes` exists, print its lines under the line `Notes of an earlier run (not checked):`.",
+	},
+	"stop after an answer write": {
+		"A stop after an answer write keeps the answers given. The next run checks every live proposal again, and a stored `Kept with warning:` note stops a repeat question",
+	},
+	"stop with a `check in progress:` note": {
+		"The answers written before the cancel stay, and the `check in progress:` note stays. The next run shows the note as not checked, checks every live proposal again, and replaces the note in the next pass with a warning question. When no pass has a warning question, Step 5 deletes the note.",
+		"Replace a `check in progress:` note that an earlier run left.",
+	},
+	"Working notes delete fails in Step 5": {
+		"When this call fails, print the error's `## Do this` text as it is, then stop: make no `ready for plan` write, no card call and no cancel-step write, so the status stays `in progress` and the next run reaches Step 5 again.",
+		"| any `plan_support` error of the Working notes delete | 5 | print the `## Do this` text, then stop. Make no `ready for plan` write and no card call. The status stays `in progress` |",
+		"| Working notes delete fails | Step 5 | print the error's `## Do this` text as it is, then stop. Make no `ready for plan` write, no end card call and no cancel-step write. The status stays `in progress`. The next run reaches Step 5 again |",
+	},
+	"stop after the delete, before the ready write": {
+		"Send it also when the file has no `## Working notes`: the call then changes nothing.",
+		"After a success, call `plan_support({ action: \"preplan_write\", topic: \"<topic>\", topicStatus: \"ready for plan\" })`.",
+	},
+}
+
+// TestPreplanSkillWorkingNotes pins the Working notes flow of the preplan
+// skill: the Topic file link of Step 1, the new and changed rows of the Flow
+// table, the write table and the error table, the answer writes of Step 4, the
+// Step 5 delete, and each row of the write-failure state table with its route.
+// It also pins the docs text of the same flow.
+func TestPreplanSkillWorkingNotes(t *testing.T) {
+	const rel = "skills/preplan/SKILL.md"
+	pluginRoot := executeSkillsRepoRoot(t)
+	skill := executeSkillsReadFile(t, filepath.Join(pluginRoot, rel))
+	repoRoot := filepath.Dir(filepath.Dir(pluginRoot))
+
+	for _, want := range []string{
+		// Flow rows 1 to 5.
+		"| 1 | Call `plan_support({ action: \"preplan_context\", topic: \"<topic>\" })`. Print `Topic file: [<base name>](<preplanFile>)` | Step 2.",
+		"| 2 | Read `preplanFile`. If `preplanCreated` is true, write the argument as an `idea:` note. If it is false, call `preplan_write` with `topicStatus: \"in progress\"` (also on a `planned` file), convert an old-form file with `preplan_write`, list the open questions and the Working notes as not checked.",
+		"| 3 | Ask one question with AskUserQuestion, from the first gap. Write each new finding or draft to Working notes before the next code read or question.",
+		"| 4 | Check every live proposal against each guardrail. Write the Decisions body after each warning answer. Write the other kept and drop notes and prune the `Smallest cut:` line in one `preplan_write` call for `## Decisions` at the end of the pass, then remove the `check in progress:` note from Working notes.",
+		"Delete Working notes with `preplan_write`, then call `plan_support({ action: \"preplan_write\", topic: \"<topic>\", topicStatus: \"ready for plan\" })`. Keep `readyTopicFiles`, `readyLeftOut` and `summary`. Then show the end card (see **Topic card**). Glob",
+
+		// The Topic file link and its exit and mode table.
+		"Print `Topic file: [<base name>](<preplanFile>)`, with the file name of `preplanFile` as `<base name>`. Go to Step 2 |",
+		"| cancelled before the file exists (Step 0) | not shown: no file |",
+		"| `plan_support` error in Step 1 | not shown: no path |",
+		"| Step 1 success, new file (`preplanCreated` is true) | shown once, before Step 2 |",
+		"| Step 1 success, existing file (`in progress`, `ready for plan`, `paused` or `planned`) | shown once, before Step 2 |",
+		"| each later exit (Step 2 to Step 5, cancel) | not shown again: the line is already in the chat |",
+		"| a new idea starts at Step 5 | shown once for the new topic, by the Step 1 of the new run |",
+		"| after a context compaction | not shown again |",
+
+		// Step 2.
+		"Call `plan_support({ action: \"preplan_write\", topic: \"<topic>\", section: \"Working notes\", content: \"- idea: <argument>\" })`",
+		"(status table row 4 when the status is `paused`, `ready for plan` or `planned`; when it is `in progress`, the write gives the same status). The write keeps a `**Plan:**` line.",
+
+		// The write table.
+		"| 2 | `section: \"Working notes\"`, `content: \"- idea: <argument>\"` when `preplanCreated` is true | the start card |",
+		"| 3 | `section: \"Working notes\"` with all notes, when a new finding or draft exists: before the next code read and before the next question | the code read or the question |",
+		"| 3 | `section: \"Working notes\"` with the notes that did not move, after the section write that holds a note. An empty `content` when no note stays | next question |",
+		"| 4, a pass with a warning question | `section: \"Working notes\"` with the notes and `- check in progress: <ids>`, before the first warning question | the first warning question |",
+		"| 4, a keep or rework answer | `section: \"Decisions\"` with the body that holds this answer | the next warning question, else the end of the pass |",
+		"| 5 | `section: \"Working notes\"`, `content: \"\"`, also when the file has no Working notes | the `ready for plan` write |",
+
+		// The error table and the refusal counter.
+		"| a refusal that names a rule P1-P13, the 1st or 2nd for this call site | 3, 4 | fix the body and send the call again |",
+		"| a refusal that names a rule P1-P13, the 3rd for this call site | 3, 4 | print the error, then the cancel step |",
+		"Refusal counter scope: each `preplan_write` call has its own counter.",
+
+		// The answer writes of Step 4.
+		"1. Before the first warning question of the pass, send the `## Working notes` body with each note that stays and one line `- check in progress: <ids>`.",
+		"2. After each keep or rework answer, before the next warning question, send the full `## Decisions` body with this answer and each earlier answer of the pass.",
+		"3. At the end of the pass, send the end-of-pass `## Decisions` body with the other verdicts (the table below).",
+
+		// The rules.
+		"- Write each new finding or draft to `## Working notes` before the next code read and before the next question. Delete `## Working notes` in Step 5 before the `ready for plan` write.",
+		"The two headings that `preplan_write` adds, when the skill sends them, are `## Working notes` and `## Open questions`.",
+	} {
+		hardenSkillsAssertOnce(t, rel, skill, want)
+	}
+
+	for _, gone := range []string{
+		"P1-P12",
+		"The one heading that `preplan_write` adds",
+		"is the one heading that `preplan_write` adds",
+		"This body is the one `## Decisions` body of the pass",
+		"skips both calls",
+		"one call site is one answer in Step 3, or one Step 4 pass",
+	} {
+		if strings.Contains(skill, gone) {
+			t.Errorf("%s: must not hold %q", rel, gone)
+		}
+	}
+
+	// Walk each row of the write-failure state table, and the route text of
+	// the step that makes the failed or stopped call.
+	for _, row := range preplanSkillsWriteFailureRows {
+		hardenSkillsAssertOnce(t, rel, skill, row)
+		point := strings.TrimSpace(strings.SplitN(strings.TrimPrefix(row, "|"), "|", 2)[0])
+		routes, ok := preplanSkillsWriteFailureRoutes[point]
+		if !ok {
+			t.Errorf("state table row %q has no route in preplanSkillsWriteFailureRoutes", point)
+			continue
+		}
+		for _, route := range routes {
+			hardenSkillsAssertOnce(t, rel, skill, route)
+		}
+	}
+	if len(preplanSkillsWriteFailureRoutes) != len(preplanSkillsWriteFailureRows) {
+		t.Errorf("preplanSkillsWriteFailureRoutes has %d points, want one for each of the %d state table rows", len(preplanSkillsWriteFailureRoutes), len(preplanSkillsWriteFailureRows))
+	}
+
+	// The docs of the same flow.
+	docs := executeSkillsReadFile(t, filepath.Join(repoRoot, "docs", "skills", "preplan.md"))
+	for _, want := range []string{
+		"Prints a link to the topic file.",
+		"On a new topic file it writes the argument as an `idea:` note. It lists the notes of an earlier run as not checked.",
+		"It writes the Decisions section after each answer to a warning question.",
+		"Deletes the Working notes before it sets the status.",
+		"A failed `idea:` note write in Step 2 stops the run, and the status stays `in progress`. A failed Working notes delete in Step 5 stops before the `ready for plan` write, so the status stays `in progress`.",
+	} {
+		hardenSkillsAssertOnce(t, "docs/skills/preplan.md", docs, want)
+	}
+	topic := executeSkillsReadFile(t, filepath.Join(repoRoot, "docs", "skills", "preplan", "topic-file.md"))
+	for _, want := range []string{
+		"\n### Working notes\n",
+		"An optional section after `Decisions`. Each line is `- <tag>: <text>`, with the\ntag `idea:`, `finding:`, `draft:` or `check in progress:`.",
+		"Step 5 deletes the section. `/sdlc:plan` skips it.",
+		"| `planned` | `/sdlc:plan` used the file. The `**Plan:**` line under the Status line names the plan file. A new preplan run sets `in progress`. |",
+		"| P13 | `Working notes` |",
+	} {
+		hardenSkillsAssertOnce(t, "docs/skills/preplan/topic-file.md", topic, want)
 	}
 }

@@ -38,7 +38,8 @@ you change a proposal later, the skill checks it again.
   it, the proposal moves to `Open questions` until you answer. Its row stays
   in the `Decisions` table, marked `Moved:`. When the
   proposal comes back, it gets a new row with a new number. If you cancel at
-  this question, the skill writes none of the notes of this check: the next
+  this question, the skill sends no more calls of this check. The answers
+  that it already wrote stay, and the `check in progress:` note stays. The next
   run checks every proposal again.
 
 ## Notes in the Decisions table

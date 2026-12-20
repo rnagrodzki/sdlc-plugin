@@ -73,9 +73,11 @@ the same file.
 ## Sections
 
 The skill asks the `plan_support` tool to create the file once, with these
-sections in this order. `Open questions` is not in a new file. The tool adds
-that section, after `Decisions`, when the skill sends the first open question,
-and deletes it with the last one.
+sections in this order. `Working notes` and `Open questions` are not in a new
+file. The tool adds `Working notes` after `Decisions` when the skill sends the
+first note (see [Working notes](#working-notes)). It adds `Open questions` after
+`Working notes`, else after `Decisions`, when the skill sends the first open
+question, and deletes it with the last one.
 
 | Section | Content |
 |---|---|
@@ -88,6 +90,25 @@ and deletes it with the last one.
 | `Contracts` | One answer for each live proposal: a block with a label line such as `**#2 Endpoint: POST /api/topics**` for each endpoint, data shape, config key or message that the proposal adds or changes, or its number in the one line `No contract: #3, #5.`. The block form depends on the kind: `Endpoint` is an `http` code fence (method and URL, request body, each response status with its body), `Data` is a table `Field \| Type \| Change \| Notes`, `Config` is a table `Op \| Key \| Type \| Default \| Values`, and `Message` is a `json` code fence with every field. |
 | `Decisions` | A table with one row for each proposal. The number of a row never changes, and the skill never uses it again. Under the table, one line holds your answer to the cut question (see [The cut question](./dialogue.md#the-cut-question)), for example `Smallest cut: #1, #3.`, `Smallest cut: #2.` or `Smallest cut: all.`. The numbers are in ascending order. The line is not a row. |
 | `Open questions` | One bullet for each question that has no answer yet. After the skill converts an older file, the section exists only when at least one question is open. |
+
+### Working notes
+
+An optional section after `Decisions`. Each line is `- <tag>: <text>`, with the
+tag `idea:`, `finding:`, `draft:` or `check in progress:`. Preplan writes a note
+before it asks or reads more code, and removes the note when its content moves
+to a final section. Step 5 deletes the section. `/sdlc:plan` skips it.
+
+| Tag | Written | Holds |
+|---|---|---|
+| `idea:` | at the start, only in a new topic file | the topic argument as you typed it |
+| `finding:` | during the dialogue | a fact from the code or from an answer that no final section holds yet |
+| `draft:` | during the dialogue | a draft proposal, flow or contract that no final section holds yet |
+| `check in progress:` | before the first warning question of a guardrail check | the numbers of the proposals that get a warning question, for example `- check in progress: #2, #4` |
+
+A note is not checked. When you run the skill again on a file with notes, the
+skill lists them as not checked, and it shows no note as an accepted proposal.
+The guardrail check does not count the section as an empty section. A break
+between two writes keeps the note, so the next run can continue from it.
 
 ### Example of a Flows entry
 
@@ -129,6 +150,7 @@ The file has a status line. It shows where the topic stands:
 | `in progress` | The dialogue is running. This is the status of a new file. |
 | `ready for plan` | You finished the dialogue. The file can go to `/sdlc:plan`. It is not an implementation plan: `/sdlc:ship` and `/sdlc:execute` stop on it. |
 | `paused` | The skill stopped before the end of the dialogue and kept the file. |
+| `planned` | `/sdlc:plan` used the file. The `**Plan:**` line under the Status line names the plan file. A new preplan run sets `in progress`. |
 
 The skill sets `paused` in these cases:
 
@@ -141,12 +163,20 @@ The skill sets `paused` in these cases:
 - A write of the topic file failed after the first question (see
   [When a write fails](./dialogue.md#when-a-write-fails)).
 
-The skill sets a status only at these events. You can also set any of the
-three statuses on the Preplans tab of the dashboard, with no dialogue event
+The skill sets a status only at these events. `/sdlc:plan` sets `planned`
+when it marks a topic file that it used. You can also set any of the
+four statuses on the Preplans tab of the dashboard, with no dialogue event
 (see [Change a preplan status](../../dashboard.md#change-a-preplan-status)).
 For example, a topic can be `paused` with no cancel, or `ready for plan`
 with no finished dialogue. The skill treats such a status the same as its
 own.
+
+When `/sdlc:plan` marks the file `planned`, it writes one `**Plan:**` line
+right after the Status line, for example
+`**Plan:** /path/to/plans/2026-10-13-auth-flow.md`. A new plan of the
+same topic file replaces the line. A later status write, for example the
+`in progress` write of a new preplan run, keeps it, so the line shows the last
+plan.
 
 A new topic file has a `**Started:**` line after the `**Status:**` line.
 It holds the UTC time of the first run in RFC 3339 form, for example
@@ -161,8 +191,9 @@ last check (see [Guardrail check](./guardrail-check.md)).
 ## Continue an existing file
 
 Run `/sdlc:preplan` again with the same topic to continue from the file. The
-skill never replaces an existing file. The status becomes `in progress`, and
-the skill shows you the open questions, if any.
+skill never replaces an existing file. The status becomes `in progress`, also
+for a `planned` file, and the skill shows you the open questions, if any. It
+also lists the Working notes of an earlier run as not checked.
 
 The tool adds each section heading that the file does not have. Each added
 section is empty, so the skill asks for it in the dialogue. That step does not
@@ -212,6 +243,7 @@ The dashboard uses the same check: a section that breaks a rule is unread
 | P10 | `Flows` | The body is `No flow change.`, or it holds a `mermaid` code fence. Each `classDef` line is one of the two `classDef` lines that the skill copies into each diagram (`classDef new ...` and `classDef changed ...`), with no change except leading spaces. |
 | P11 | `Guardrail check` | Only an empty body. It deletes this older section. A body of spaces is not empty. |
 | P12 | `Contracts` | The body is not blank. Each line outside a code fence is one of these: a label line `**#<id>[, #<id>] <Kind>: <name>**` (Kind is `Endpoint`, `Data`, `Config` or `Message`), a table row, a blank line, or the one line `No contract: #<id>, #<id>.`. A code fence or a table comes right below each label line; blank lines can come between them. A code fence or a table with no label line above it is refused. A label line lists each number once. Two blocks with the same kind and the same name, in any letter case, are refused. At most one `No contract:` line, with its numbers in ascending order, each once. No number is in a label line and in the `No contract:` line. Each number is `#` and a positive whole number. P12 does not check the columns of a table or the text of a fence. |
+| P13 | `Working notes` | Each line that is not blank is `- <tag> <text>`, with the tag `idea:`, `finding:`, `draft:` or `check in progress:`. A body with no note, for example only spaces, is refused. An empty body deletes the section. |
 
 A section with no rule of its own, for example `Goal`, has rules P1 to P3
 only.

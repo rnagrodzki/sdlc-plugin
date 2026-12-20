@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/rnagrodzki/sdlc-plugin/internal/telemetry"
 )
@@ -15,19 +16,28 @@ import (
 // DashboardCardTopicOut is the output of the dashboard_card tool for a preplan
 // topic. It has no field of a run.
 type DashboardCardTopicOut struct {
-	Summary       string                  `json:"summary" jsonschema_description:"One line: the topic and its status. When a code fence is open at the end of the topic file, the last sentence is the warning about it."`
-	Kind          string                  `json:"kind" jsonschema_description:"preplan."`
-	Topic         string                  `json:"topic" jsonschema_description:"The topic of the input, without the spaces around it."`
-	TopicFile     string                  `json:"topicFile" jsonschema_description:"File name of the topic file, without its folder."`
-	Status        string                  `json:"status" jsonschema_description:"Topic status: in progress, ready for plan or paused as the topic file stores it, or unknown when the first 4096 bytes of the file hold no such status."`
-	Final         bool                    `json:"final" jsonschema_description:"Copy of the final input: true for the end card."`
-	Snapshot      bool                    `json:"snapshot,omitempty" jsonschema_description:"true for a middle card that the view draws once and does not refresh. Absent unless true: absent when snapshot was not sent, and absent when final is true, because final wins."`
-	StartedAt     string                  `json:"startedAt,omitempty" jsonschema_description:"Start time of the topic, RFC 3339 UTC. Absent when the topic file has no valid Started line."`
-	Sections      []DashboardCardSection  `json:"sections" jsonschema_description:"The 8 skeleton sections of a topic file, in skeleton order."`
-	Proposals     *DashboardCardProposals `json:"proposals,omitempty" jsonschema_description:"Counts of the proposals in the Decisions section. Absent when the section cannot be read."`
-	OpenQuestions *int                    `json:"openQuestions,omitempty" jsonschema_description:"Count of the open questions; 0 when there is none. Absent when the section cannot be read."`
-	Next          string                  `json:"next" jsonschema_description:"What the caller does next."`
-	Text          string                  `json:"text,omitempty" jsonschema_description:"Client with no card only: the topic card as a fixed-width text block. Print it in the chat unchanged, in a code block."`
+	Summary          string                     `json:"summary" jsonschema_description:"One line: the topic and its status. When a code fence is open at the end of the topic file, the last sentence is the warning about it."`
+	Kind             string                     `json:"kind" jsonschema_description:"preplan."`
+	Topic            string                     `json:"topic" jsonschema_description:"The topic of the input, without the spaces around it."`
+	TopicFile        string                     `json:"topicFile" jsonschema_description:"File name of the topic file, without its folder."`
+	Status           string                     `json:"status" jsonschema_description:"Topic status: in progress, ready for plan, paused or planned as the topic file stores it, or unknown when the first 4096 bytes of the file hold no such status."`
+	Final            bool                       `json:"final" jsonschema_description:"Copy of the final input: true for the end card."`
+	Snapshot         bool                       `json:"snapshot,omitempty" jsonschema_description:"true for a middle card that the view draws once and does not refresh. Absent unless true: absent when snapshot was not sent, and absent when final is true, because final wins."`
+	StartedAt        string                     `json:"startedAt,omitempty" jsonschema_description:"Start time of the topic, RFC 3339 UTC. Absent when the topic file has no valid Started line."`
+	PlanFile         string                     `json:"planFile,omitempty" jsonschema_description:"Absolute plan file path from the **Plan:** line of the topic file. Absent when the file has no Plan line."`
+	Sections         []DashboardCardSection     `json:"sections" jsonschema_description:"The 8 skeleton sections of a topic file, in skeleton order."`
+	Proposals        *DashboardCardProposals    `json:"proposals,omitempty" jsonschema_description:"Counts of the proposals in the Decisions section. Absent when the section cannot be read."`
+	OpenQuestions    *int                       `json:"openQuestions,omitempty" jsonschema_description:"Count of the open questions; 0 when there is none. Absent when the section cannot be read."`
+	WorkingNotes     []DashboardCardWorkingNote `json:"workingNotes,omitempty" jsonschema_description:"Up to 20 Working notes of the topic file, in file order. Absent when the file has no Working notes section, the section holds no note line, or an open code fence hides it."`
+	WorkingNotesLeft int                        `json:"workingNotesLeft,omitempty" jsonschema_description:"Count of the Working notes after the first 20. Absent when it is 0: the file has no Working notes section, or the section holds 20 notes or fewer."`
+	Next             string                     `json:"next" jsonschema_description:"What the caller does next."`
+	Text             string                     `json:"text,omitempty" jsonschema_description:"Client with no card only: the topic card as a fixed-width text block. Print it in the chat unchanged, in a code block."`
+}
+
+// DashboardCardWorkingNote is one Working note of a topic file.
+type DashboardCardWorkingNote struct {
+	Tag  string `json:"tag" jsonschema_description:"idea, finding, draft, check in progress, or note for a line with no known tag."`
+	Text string `json:"text" jsonschema_description:"The text of the note after its tag: masked for secrets, then cut at 500 bytes. A cut text ends with the cut marker, which counts toward the 500."`
 }
 
 // DashboardCardSection is one skeleton section of a topic file.
@@ -49,6 +59,22 @@ const dashboardCardKindPreplan = "preplan"
 // dashboardCardTopicUnknown is the status of a topic whose file head holds no
 // status of PreplanStatuses.
 const dashboardCardTopicUnknown = "unknown"
+
+// dashboardCardWorkingNotesMax is the most Working notes that a topic card
+// shows. The notes after it count in WorkingNotesLeft.
+const dashboardCardWorkingNotesMax = 20
+
+// dashboardCardWorkingNoteMaxText is the most bytes of the text of one Working
+// note on a topic card, with the cut marker.
+const dashboardCardWorkingNoteMaxText = 500
+
+// dashboardCardCutMarker ends a text that the card cut. It counts toward the
+// cap of the text.
+const dashboardCardCutMarker = "…"
+
+// dashboardCardWorkingNoteUntagged is the tag of a Working notes line that
+// starts with no tag of preplanWorkingNotesTags.
+const dashboardCardWorkingNoteUntagged = "note"
 
 // The values of DashboardCardSection.Status.
 const (
@@ -94,6 +120,7 @@ func dashboardCardTopic(root string, showsView bool, in DashboardCardIn) (Dashbo
 		Final:     in.Final,
 		Snapshot:  snapshot,
 		StartedAt: startedAt,
+		PlanFile:  dashboardCardTopicPlanFile(file.data),
 		Sections:  dashboardCardTopicSections(file.data, spans, openFence != "", status),
 	}
 	if openFence != "" {
@@ -110,6 +137,10 @@ func dashboardCardTopic(root string, showsView bool, in DashboardCardIn) (Dashbo
 	}
 	if !slices.Contains(row.Unread, dashboardPreplanUnreadOpenQuestions) {
 		out.OpenQuestions = &row.OpenQuestions
+	}
+
+	if body, found := dashboardPreplanSectionBody(file.data, spans, preplanWorkingNotesSection); found {
+		out.WorkingNotes, out.WorkingNotesLeft = dashboardCardWorkingNotes(body)
 	}
 
 	if showsView {
@@ -139,6 +170,60 @@ func dashboardCardTopicHead(data []byte) (status, startedAt string) {
 		}
 	}
 	return status, startedAt
+}
+
+// dashboardCardCut returns s when it has at most limit bytes. A longer s is cut
+// before a byte that starts a rune and ends with dashboardCardCutMarker, so the
+// result has at most limit bytes. A byte of invalid UTF-8 stays as it is in s.
+func dashboardCardCut(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	n := limit - len(dashboardCardCutMarker)
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + dashboardCardCutMarker
+}
+
+// dashboardCardTopicPlanFile returns the path of the Plan line in the head of
+// the topic file data: masked, then cut at preplanPlanFileMaxBytes. It returns
+// "" when the head has no Plan line or the line holds no path.
+func dashboardCardTopicPlanFile(data []byte) string {
+	line := preplanPlanLineRe.Find(preplanHead(data))
+	if line == nil {
+		return ""
+	}
+	path := strings.TrimSpace(strings.TrimPrefix(string(line), preplanPlanPrefix))
+	return dashboardCardCut(telemetry.Redact(path), preplanPlanFileMaxBytes)
+}
+
+// dashboardCardWorkingNotes reads the notes of the body of the Working notes
+// section: one for each line that is not blank, in file order. It returns the
+// first dashboardCardWorkingNotesMax notes and the count of the notes after
+// them. A line with no tag of preplanWorkingNotesTags has the tag
+// dashboardCardWorkingNoteUntagged and its whole text, because the card shows
+// what the file holds. The text is masked, then cut at
+// dashboardCardWorkingNoteMaxText bytes.
+func dashboardCardWorkingNotes(body string) (notes []DashboardCardWorkingNote, left int) {
+	for _, line := range strings.Split(body, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if len(notes) == dashboardCardWorkingNotesMax {
+			left++
+			continue
+		}
+		rest := strings.TrimSpace(strings.TrimPrefix(line, "- "))
+		note := DashboardCardWorkingNote{Tag: dashboardCardWorkingNoteUntagged, Text: rest}
+		if tag, text, ok := preplanWorkingNoteSplit(rest); ok {
+			note.Tag, note.Text = strings.TrimSuffix(tag, ":"), strings.TrimSpace(text)
+		}
+		note.Text = dashboardCardCut(telemetry.Redact(note.Text), dashboardCardWorkingNoteMaxText)
+		notes = append(notes, note)
+	}
+	return notes, left
 }
 
 // dashboardCardTopicSections returns one row for each name of preplanSections.
@@ -175,6 +260,10 @@ var dashboardCardTopicNameWidth = func() int {
 	return longest + 2
 }()
 
+// dashboardCardTopicNoteTagWidth is the width of the tag column of the
+// WORKING NOTES block in the text block.
+const dashboardCardTopicNoteTagWidth = 8
+
 // dashboardCardTextNotRead stands for the proposal counts or the open question
 // count that the card could not read.
 const dashboardCardTextNotRead = "not read"
@@ -202,6 +291,9 @@ func dashboardCardTopicText(out DashboardCardTopicOut) string {
 	l.head(out.Kind, out.Status, out.Topic)
 	l.field("Started", out.StartedAt)
 	l.field("File", out.TopicFile)
+	if out.PlanFile != "" {
+		l.field("Plan", out.PlanFile)
+	}
 	l.add("")
 
 	filled := 0
@@ -232,5 +324,14 @@ func dashboardCardTopicText(out DashboardCardTopicOut) string {
 	}
 	l.add("PROPOSALS        %s", proposals)
 	l.add("OPEN QUESTIONS   %s", questions)
+	if total := len(out.WorkingNotes) + out.WorkingNotesLeft; total > 0 {
+		l.add("WORKING NOTES    %d", total)
+		for _, n := range out.WorkingNotes {
+			l.add("  %-*s %s", dashboardCardTopicNoteTagWidth, n.Tag, n.Text)
+		}
+		if out.WorkingNotesLeft > 0 {
+			l.add("  … %d more", out.WorkingNotesLeft)
+		}
+	}
 	return l.block()
 }

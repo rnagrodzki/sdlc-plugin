@@ -504,12 +504,21 @@ func preplanWorkingNoteLine(line string) bool {
 	if !ok {
 		return false
 	}
+	_, text, ok := preplanWorkingNoteSplit(rest)
+	return ok && strings.HasPrefix(text, " ") && strings.TrimSpace(text) != ""
+}
+
+// preplanWorkingNoteSplit splits rest, a Working notes line after its "- ",
+// into the tag of preplanWorkingNotesTags that it starts with (the colon
+// included) and the text after the tag. The text keeps its spaces. ok is false
+// when rest starts with no such tag.
+func preplanWorkingNoteSplit(rest string) (tag, text string, ok bool) {
 	for _, tag := range preplanWorkingNotesTags {
-		if text, ok := strings.CutPrefix(rest, tag+" "); ok {
-			return strings.TrimSpace(text) != ""
+		if text, ok := strings.CutPrefix(rest, tag); ok {
+			return tag, text, true
 		}
 	}
-	return false
+	return "", "", false
 }
 
 // preplanCheckFlows runs P10: the body is "No flow change.", or it holds a
