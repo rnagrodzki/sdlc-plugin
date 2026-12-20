@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/rnagrodzki/sdlc-plugin/internal/mcpserver"
 )
@@ -49,10 +50,15 @@ const (
 	preplanWriteNextReady = "Go to the Step 5 handoff. Offer readyTopicFiles as the plan files. readyLeftOut more ready files are not in the list."
 	// preplanWriteNextPaused is the next text of topicStatus paused.
 	preplanWriteNextPaused = "The topic file is paused. End the preplan run. Run /sdlc:preplan with the same topic to continue."
+	// preplanWriteNextPlanned is the next text of topicStatus planned.
+	preplanWriteNextPlanned = "The topic file is planned and names the plan file. Continue the current /sdlc:plan step."
 )
 
-// preplanWriteStatusPart is the entry of written for the Status line.
-const preplanWriteStatusPart = "Status"
+// The entries of written for the Status line and the Plan line.
+const (
+	preplanWriteStatusPart = "Status"
+	preplanWritePlanPart   = "Plan"
+)
 
 // preplanTitleRe matches the "# " title line of a topic file.
 var preplanTitleRe = regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(preplanTitlePrefix))
@@ -64,7 +70,7 @@ func preplanWriteDescription() string {
 	head := strconv.Itoa(dashboardPreplanHeadMax)
 	return "- preplan_write: Replace one section body or the Status line of an existing topic file. " +
 		"Requires topic, and section with content, or topicStatus. content is required with section and not allowed without it; an empty string counts as content. " +
-		"section, content and topicStatus sent with another action return DomainError. " +
+		"section, content, topicStatus and planFile sent with another action return DomainError. " +
 		"It finds and reads the file as preplan_check does and never creates one. " +
 		"It checks content against the topic-file format rules and refuses a body that breaks one, with the rule id. " +
 		"Before the check it changes each CR LF in content to LF and removes the final line ends; the rules, the " + strconv.Itoa(preplanWriteContentMax) + "-byte limit of rule P1 included, check that value, and the file stores it with the line ends of the file. " +
@@ -72,7 +78,9 @@ func preplanWriteDescription() string {
 		"When section is the last section and a code fence in its body never closes, the replace or the delete runs to the end of the file: it also removes the text after the fence, each ## heading that the fence hides included. " +
 		"summary gives the line count of the old body. " +
 		"It replaces the first Status line in the first " + head + " bytes, else inserts one before the Started line, else after the title line, else as the first line. " +
-		"summary names each extra heading or Status line that stays. " +
+		"topicStatus planned requires planFile, the absolute plan file path (at most " + strconv.Itoa(preplanPlanFileMaxBytes) + " bytes). It writes **Plan:** <planFile> right after the Status line and replaces the first Plan line in the first " + head + " bytes. " +
+		"A later write that omits planFile keeps the Plan line. planFile with another status, with section or with another action returns DomainError; the message gives a byte count or a position, never the value. " +
+		"summary names each extra heading, Status line or Plan line that stays, and the planFile that a planned write stored. " +
 		"It writes a temp file and renames it, and the file keeps its mode. " +
 		"topicStatus ready for plan also lists the preplan folder and reads the first " + head + " bytes of each other topic file there (the newest " + strconv.Itoa(dashboardPreplanLimit) + "). " +
 		"It returns readyTopicFiles (this file first, then up to " + strconv.Itoa(preplanReadyMax-1) + " other ready files, newest first) and readyLeftOut. " +
@@ -87,9 +95,9 @@ func preplanWriteDescription() string {
 }
 
 // preplanWriteFieldError returns a DomainError when an action other than
-// preplan_write gets section, content or topicStatus, in that order, so that
-// nothing runs. It returns nil for preplan_write and for a call with none of
-// the three fields.
+// preplan_write gets section, content, topicStatus or planFile, in that order,
+// so that nothing runs. It returns nil for preplan_write and for a call with
+// none of the four fields.
 func preplanWriteFieldError(in PlanSupportIn) error {
 	if in.Action == preplanWriteAction {
 		return nil
@@ -102,6 +110,7 @@ func preplanWriteFieldError(in PlanSupportIn) error {
 		{"section", in.Section != ""},
 		{"content", in.Content != nil},
 		{"topicStatus", in.TopicStatus != ""},
+		{"planFile", in.PlanFile != ""},
 	} {
 		if f.sent {
 			return &mcpserver.DomainError{
@@ -125,6 +134,9 @@ func preplanWriteFieldError(in PlanSupportIn) error {
 // and its Suggestion (preplanFormatSuggestion) states the accepted form.
 func preplanWriteInputError(in PlanSupportIn) error {
 	const action = preplanWriteAction
+	if err := preplanPlanFileError(in); err != nil {
+		return err
+	}
 	var msg, suggestion string
 	switch {
 	case in.Section == "" && in.Content != nil:
@@ -141,13 +153,55 @@ func preplanWriteInputError(in PlanSupportIn) error {
 			preplanFlowsSection + " and " + preplanContractsSection + " refuse an empty string (rules P10 and P12)."
 	case in.TopicStatus != "" && !slices.Contains(PreplanStatuses, in.TopicStatus):
 		msg = fmt.Sprintf("topicStatus %q is not a preplan status", in.TopicStatus)
-		suggestion = "Use " + preplanStatusInProgress + ", " + preplanStatusReadyForPlan + " or " + preplanStatusPaused + "."
+		suggestion = "Use " + preplanStatusInProgress + ", " + preplanStatusReadyForPlan + ", " + preplanStatusPaused + " or " + preplanStatusPlanned + "."
 	case in.Section != "":
 		if ferr := preplanCheckSection(in.Section, preplanWriteContent(*in.Content)); ferr != nil {
 			return &mcpserver.DomainError{
 				Msg:        action + ": " + ferr.Error(),
 				Suggestion: preplanFormatSuggestion(ferr),
 				Cause:      ferr,
+			}
+		}
+	}
+	if msg == "" {
+		return nil
+	}
+	return &mcpserver.DomainError{Msg: action + ": " + msg, Suggestion: suggestion}
+}
+
+// preplanPlanFilePathClause is the first clause of the two Suggestions that
+// name the form of planFile (a relative path, a path over the limit).
+const preplanPlanFilePathClause = "Pass the absolute path of the plan file"
+
+// preplanPlanFileError checks the planFile input of a preplan_write call, in
+// this order: planned needs planFile, planFile needs the status planned,
+// planFile is not allowed with section, it is an absolute path, it has at most
+// preplanPlanFileMaxBytes bytes, and it holds no control character. The path
+// is only text: it is never opened. No message holds the value of planFile.
+// Each error is a DomainError whose message starts with "preplan_write:".
+func preplanPlanFileError(in PlanSupportIn) error {
+	const action = preplanWriteAction
+	var msg, suggestion string
+	switch {
+	case in.PlanFile == "" && in.TopicStatus == preplanStatusPlanned:
+		msg, suggestion = "planFile is required with topicStatus planned", "Add planFile with the absolute path of the plan file."
+	case in.PlanFile == "":
+		return nil
+	case in.TopicStatus != preplanStatusPlanned:
+		msg, suggestion = "planFile is allowed only with topicStatus planned", "Remove planFile, or set topicStatus to planned."
+	case in.Section != "":
+		msg, suggestion = "planFile is not allowed with section", "Remove planFile, or send it in a separate call with topicStatus planned."
+	case !filepath.IsAbs(in.PlanFile):
+		msg, suggestion = "planFile must be an absolute path", preplanPlanFilePathClause+"."
+	case len(in.PlanFile) > preplanPlanFileMaxBytes:
+		msg = fmt.Sprintf("planFile has %d bytes. The limit is %d bytes.", len(in.PlanFile), preplanPlanFileMaxBytes)
+		suggestion = preplanPlanFilePathClause + ", at most " + strconv.Itoa(preplanPlanFileMaxBytes) + " bytes."
+	default:
+		for i, r := range in.PlanFile {
+			if unicode.IsControl(r) {
+				msg = fmt.Sprintf("planFile holds a control character at byte %d", i)
+				suggestion = "Remove each control character, such as a line end or a tab, from planFile."
+				break
 			}
 		}
 	}
@@ -173,8 +227,8 @@ type preplanEdit struct {
 //  1. preplanWriteInputError: the fields and the content rules (DomainError).
 //  2. preplanReadTopicFile: the slug, the one topic file, its checks and its
 //     bytes, as for preplan_check.
-//  3. preplanEdit.setSection, then preplanEdit.setStatus, on the bytes in
-//     memory (a section that is not found: DataError).
+//  3. preplanEdit.setSection, then preplanEdit.setStatus, then (for
+//     topicStatus planned) preplanEdit.setPlanLine, on the bytes in memory (a section that is not found: DataError).
 //  4. preplanSaveTopic: the size check (DataError) and one write through
 //     preplanWriteBytes (InfraError; the old file stays as it was). A call
 //     whose written list is empty writes nothing.
@@ -201,6 +255,9 @@ func planPreplanWrite(mainRoot string, in PlanSupportIn) (PlanSupportOut, error)
 	}
 	if in.TopicStatus != "" {
 		edit.setStatus(in.TopicStatus)
+	}
+	if in.TopicStatus == preplanStatusPlanned {
+		edit.setPlanLine(in.PlanFile)
 	}
 	if len(edit.written) > 0 {
 		if err := preplanSaveTopic(action, topic, edit.data, preplanWriteLargeSuggestion(content)); err != nil {
@@ -257,14 +314,16 @@ func preplanWriteLargeSuggestion(content string) string {
 }
 
 // preplanWriteNext returns the next text of a successful preplan_write call.
-// The first match wins: topicStatus ready for plan, topicStatus paused, a
-// written list that is not empty, else the no-op text.
+// The first match wins: topicStatus ready for plan, topicStatus paused,
+// topicStatus planned, a written list that is not empty, else the no-op text.
 func preplanWriteNext(status string, written []string) string {
 	switch {
 	case status == preplanStatusReadyForPlan:
 		return preplanWriteNextReady
 	case status == preplanStatusPaused:
 		return preplanWriteNextPaused
+	case status == preplanStatusPlanned:
+		return preplanWriteNextPlanned
 	case len(written) > 0:
 		return preplanWriteNextWritten
 	}
@@ -454,6 +513,40 @@ func (e *preplanEdit) setStatus(status string) {
 	if extra > 0 {
 		e.notes = append(e.notes, fmt.Sprintf("%d more Status lines stay in the file.", extra))
 	}
+}
+
+// setPlanLine sets the Plan line of e.data to "**Plan:** <planFile>". It
+// replaces the first Plan line in the first dashboardPreplanHeadMax bytes,
+// else inserts one on the line after the Status line, with the line end of
+// the Status line. setStatus runs first, so the Status line exists. An extra
+// Plan line stays, and a note names it. The same planFile as now still counts
+// as written, so a repeated call gives the same file. planFile is only text:
+// the tool never opens it.
+func (e *preplanEdit) setPlanLine(planFile string) {
+	e.written = append(e.written, preplanWritePlanPart)
+	line := preplanPlanPrefix + " " + planFile
+	extra := len(preplanPlanLineRe.FindAllIndex(preplanHead(e.data), -1)) - 1
+	if next, _, found := replacePreplanHeadLine(e.data, preplanPlanLineRe, line); found {
+		e.data = next
+		e.notes = append(e.notes, "Set the Plan line to "+planFile+".")
+		if extra > 0 {
+			e.notes = append(e.notes, fmt.Sprintf("%d more Plan lines stay in the file.", extra))
+		}
+		return
+	}
+	loc := dashboardPreplanStatusRe.FindIndex(preplanHead(e.data))
+	if loc == nil {
+		// setStatus put the Status line outside the head (a title line that
+		// is longer than the head). Place the Plan line after that line.
+		loc = dashboardPreplanStatusRe.FindIndex(e.data)
+	}
+	nl := preplanLineEnd(e.data, loc[0])
+	at, insert := len(e.data), preplanFileEOL(e.data)+line
+	if nl < len(e.data) {
+		at, insert = nl+1, line+preplanEOL(e.data, nl)
+	}
+	e.data = slices.Concat(e.data[:at], []byte(insert), e.data[at:])
+	e.notes = append(e.notes, "Inserted the Plan line "+planFile+" after the Status line.")
 }
 
 // preplanInsertStatus returns data with a new "**Status:** <status>" line and

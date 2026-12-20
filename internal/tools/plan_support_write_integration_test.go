@@ -130,6 +130,40 @@ func TestPlanSupportPreplanWriteIntegrationReady(t *testing.T) {
 		"- readyLeftOut: 0\n", preplanWriteNextReady)
 }
 
+// TestPlanSupportPreplanWriteIntegrationPlanned sends a planned write with
+// planFile through the MCP tool: the Status line and the Plan line change, and
+// the rendered output names both parts, the stored path and the next step.
+func TestPlanSupportPreplanWriteIntegrationPlanned(t *testing.T) {
+	root, file := preplanIntegrationRepo(t)
+	text, isError := preplanIntegrationCall(t, root, map[string]any{
+		"action": "preplan_write", "topic": "auth flow", "topicStatus": "planned", "planFile": preplanPlanFilePath,
+	})
+	if isError {
+		t.Fatalf("preplan_write returned an error:\n%s", text)
+	}
+	wantPreplanIntegrationFile(t, file, strings.Replace(preplanIntegrationSeed, "**Status:** in progress\n", "**Status:** planned\n**Plan:** "+preplanPlanFilePath+"\n", 1))
+	wantPreplanIntegrationText(t, text, "# plan_support — ok", "- preplanFile: "+file, "- written:\n  - Status\n  - Plan\n",
+		"Inserted the Plan line "+preplanPlanFilePath+" after the Status line.", preplanWriteNextPlanned)
+}
+
+// TestPlanSupportPreplanWriteIntegrationPlanFileOtherAction sends planFile
+// with the action preplan_check through the MCP tool: the result is the
+// DomainError of preplanWriteFieldError, and the file bytes stay the same.
+func TestPlanSupportPreplanWriteIntegrationPlanFileOtherAction(t *testing.T) {
+	root, file := preplanIntegrationRepo(t)
+	text, isError := preplanIntegrationCall(t, root, map[string]any{
+		"action": "preplan_check", "topic": "auth flow", "passCount": 1, "keptCount": 0, "droppedCount": 0, "planFile": preplanPlanFilePath,
+	})
+	if !isError {
+		t.Fatalf("preplan_check returned no error for planFile:\n%s", text)
+	}
+	wantPreplanIntegrationFile(t, file, preplanIntegrationSeed)
+	wantPreplanIntegrationText(t, text, "# plan_support — error (domain)", "preplan_check: planFile is a preplan_write field", "Remove planFile, or use action preplan_write.")
+	if strings.Contains(text, preplanPlanFilePath) {
+		t.Errorf("rendered text holds the refused planFile:\n%s", text)
+	}
+}
+
 // TestPlanSupportPreplanWriteIntegrationNoop sends empty content for an
 // absent Open questions section through the MCP tool: nothing is written.
 func TestPlanSupportPreplanWriteIntegrationNoop(t *testing.T) {

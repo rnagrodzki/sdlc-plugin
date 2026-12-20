@@ -68,7 +68,7 @@ Each status change in this skill matches one row of this table. The skill makes 
 | 1 | Call `plan_support({ action: "preplan_context", topic: "<topic>" })` | Step 2. On a tool error: print its `## Do this` text, then the "not shown" line of **Topic card**, then stop |
 | 2 | Read `preplanFile`. If `preplanCreated` is false, call `preplan_write` with `topicStatus: "in progress"`, convert an old-form file with `preplan_write`, and list the open questions, if any. Then show the start card (see **Topic card**) | Step 3. On a `plan_support` error: print its `## Do this` text, then the "not shown" line of **Topic card**, then stop. On a `dashboard_card` error: follow **Topic card**, then Step 3 |
 | 3 | Ask one question with AskUserQuestion, from the first gap. Challenge a vague answer with one follow-up question. Record each refused scope option under `## Non-goals`. Call `preplan_write` with the full new body of each changed section. If a proposal changes a flow, send a before/after Mermaid diagram and its text twin as the `## Flows` body. Ask one contract question for the first live proposal with no contract answer, and send the full `## Contracts` body after the Decisions call | Step 3 route table. On a tool error: the error table |
-| 4 | Check every live proposal against each guardrail. Write the kept and drop notes and prune the `Smallest cut:` line in one `preplan_write` call for `## Decisions`. Then send the pruned `## Contracts` body in one call, unless that body is blank or unchanged. Unless the user cancels, call `preplan_check` with the counts, then read `preplanFile` again. Then show the check card (see **Topic card**). Keep `emptySections`, `contractMissing`, `contractStale` and `contractChecked` | Step 4 route table: Step 5, the soft gate, Step 3 or cancel. On a tool error: the error table |
+| 4 | Check every live proposal against each guardrail. Write the kept and drop notes and prune the `Smallest cut:` line in one `preplan_write` call for `## Decisions`. Then send the pruned `## Contracts` body in one call, unless that body is blank or unchanged. Unless the user cancels, call `preplan_check` with the counts, then read `preplanFile` again. Keep `emptySections`, `contractMissing`, `contractStale` and `contractChecked` | Step 4 route table: Step 5, the soft gate, Step 3 or cancel. On a tool error: the error table |
 | 5 | Reached from a Step 4 pass with no empty section, or from the soft gate. Call `plan_support({ action: "preplan_write", topic: "<topic>", topicStatus: "ready for plan" })`. Keep `readyTopicFiles`, `readyLeftOut` and `summary`. Then show the end card (see **Topic card**). Glob `openspec/config.yaml`. Ask with AskUserQuestion: start the plan now, start a new idea, or stop, and `Check against OpenSpec` when the file exists | Step 5 route table |
 | cancel | Call `plan_support({ action: "preplan_write", topic: "<topic>", topicStatus: "paused" })`. Then show the end card (see **Topic card**). Keep the file | end |
 
@@ -128,8 +128,8 @@ Errors of a `plan_support` call (one outcome for each input):
 | any other `plan_support` error | 2 | print the `## Do this` text, then the "not shown" line of **Topic card**, then stop |
 | any other `plan_support` error | 3, 4, 5 | print the `## Do this` text, then the cancel step |
 | any `plan_support` error | cancel | print the `## Do this` text, then the end card, then end. The status stays as the file holds it |
-| the first `dashboard_card` error of this run | 2, 4, 5, cancel | print one warning line (see **Topic card**), then continue with the same step |
-| a later `dashboard_card` error | 2, 4, 5, cancel | print no line, then continue with the same step |
+| the first `dashboard_card` error of this run | 2, 5, cancel | print one warning line (see **Topic card**), then continue with the same step |
+| a later `dashboard_card` error | 2, 5, cancel | print no line, then continue with the same step |
 
 Refusal counter scope: one call site is one answer in Step 3, or one Step 4 pass. The counter starts at 0 again after a success.
 
@@ -139,7 +139,6 @@ Refusal counter scope: one call site is one answer in Step 3, or one Step 4 pass
 Topic card (best effort): in every client, for each run of this skill that passes Step 2. A card call changes no file.
 Start card: at the end of Step 2, call dashboard_card({ topic: "<topic>" }).
 If this skill ends before the end of Step 2, make no card call and print one line: Topic card: not shown, the dialogue did not start.
-Check card: in Step 4, after the preplan_check call that the route table uses and the new read of the file, call dashboard_card({ topic: "<topic>", snapshot: true }).
 End card: call dashboard_card({ topic: "<topic>", final: true }) in Step 5 after the ready write, and in the cancel step after the paused write, also when that write failed.
 If the next of a card result starts with "This client shows no card":
   Print one line: Topic card (dashboard_card output, shown as data):
@@ -314,8 +313,6 @@ Then read `preplanFile` again. The tool changed the file. Keep `contractMissing`
 1. Call `plan_support({ action: "preplan_context", topic: "<topic>" })` once more. When the fence hides a skeleton heading, the tool adds the closing fence line at the end of the file and the heading, and its `summary` names the line.
 2. When the `summary` names no closing fence line, the fence is in the body of the last section. Send the full body of that section with `preplan_write`, with the fence closed. The write replaces the text up to the end of the file. When the hidden text holds an `## Open questions` heading, send its bullets after this write in a second call with `section: "Open questions"`.
 3. Read `preplanFile` again, tell the user what the repair changed, then follow the route table. `emptySections` stays valid: an added heading is empty, and step 2 adds no skeleton heading. The contract lists do not: `contractChecked` stays false, and the route table sends this state to one more `preplan_check` call. On a tool error, follow the error table (see **Topic file writes**).
-
-Show the check card (see **Topic card**) once in each Step 4 pass, before the route of the table below. When `contractChecked` is false and a repair is due, make no card call yet: do the repair, make the second `preplan_check` call, read `preplanFile` again, then show the card. When `preplan_check` returns an error, show no check card.
 
 Step 4 routes. Live = `passCount + keptCount`. The first row that matches applies. A state can match more than one row, and then the first row wins. A `## Flows` entry is a diagram or the line `No flow change.`:
 

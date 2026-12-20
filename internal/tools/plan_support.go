@@ -45,7 +45,7 @@ const (
 // tool (planSupportActions). Each field is consumed by one or more actions
 // (noted in comments).
 type PlanSupportIn struct {
-	Action string `json:"action" jsonschema:"enum=merge_results,enum=material_snapshot,enum=material_compare,enum=openspec_appendix,enum=openspec_instructions,enum=openspec_stage,enum=evidence_record,enum=evidence_digest,enum=evidence_get,enum=preplan_context,enum=preplan_check,enum=preplan_write,enum=verify_requirements_context" jsonschema_description:"Selects the operation: \"merge_results\", \"material_snapshot\", \"material_compare\", \"openspec_appendix\", \"openspec_instructions\", \"openspec_stage\", \"evidence_record\", \"evidence_digest\", \"evidence_get\", \"preplan_context\", \"preplan_check\", \"preplan_write\", or \"verify_requirements_context\". Each action reads only the subset of fields listed in the tool description; unlisted fields are ignored, except section, content and topicStatus: an action other than preplan_write that gets one of them returns DomainError. An action other than verify_requirements_context that gets verifyKind or verifyValue returns DomainError, and verify_requirements_context with topic returns DomainError."`
+	Action string `json:"action" jsonschema:"enum=merge_results,enum=material_snapshot,enum=material_compare,enum=openspec_appendix,enum=openspec_instructions,enum=openspec_stage,enum=evidence_record,enum=evidence_digest,enum=evidence_get,enum=preplan_context,enum=preplan_check,enum=preplan_write,enum=verify_requirements_context" jsonschema_description:"Selects the operation: \"merge_results\", \"material_snapshot\", \"material_compare\", \"openspec_appendix\", \"openspec_instructions\", \"openspec_stage\", \"evidence_record\", \"evidence_digest\", \"evidence_get\", \"preplan_context\", \"preplan_check\", \"preplan_write\", or \"verify_requirements_context\". Each action reads only the subset of fields listed in the tool description; unlisted fields are ignored, except section, content, topicStatus and planFile: an action other than preplan_write that gets one of them returns DomainError. An action other than verify_requirements_context that gets verifyKind or verifyValue returns DomainError, and verify_requirements_context with topic returns DomainError."`
 
 	// merge_results
 	LaneResults   []LaneResult `json:"laneResults,omitempty" jsonschema_description:"merge_results only: outcomes from each review lane to merge. At least one of laneResults or lensResults is required."`
@@ -93,6 +93,7 @@ type PlanSupportIn struct {
 	Section     string  `json:"section,omitempty" jsonschema:"enum=Goal,enum=Problem and benefit,enum=Users and effect,enum=Risk if wrong,enum=Non-goals,enum=Flows,enum=Contracts,enum=Decisions,enum=Working notes,enum=Open questions,enum=Guardrail check" jsonschema_description:"preplan_write only. One of: Goal, Problem and benefit, Users and effect, Risk if wrong, Non-goals, Flows, Contracts, Decisions, Working notes, Open questions, Guardrail check. Omit it to write only the status. Example: Decisions"`
 	Content     *string `json:"content,omitempty" jsonschema_description:"preplan_write only. Required with section, not allowed without section. The full new body of section, at most 65536 bytes; a larger body is rejected by rule P1; the body is stored without its final line ends and with the line ends of the file. An empty string clears the body, and deletes the Open questions, Guardrail check or Working notes section; Flows and Contracts refuse an empty string (P10, P12). Outside a code fence no line starts with # or ## (P2), and each code fence closes (P3). Decisions is blank, or the two lines | # | Decision | Reason | and |---|---|---|, then rows of 3 cells, then at most one Smallest cut: line (P4-P7). Non-goals is None stated. or - bullets (P8). Working notes is - bullets that start with idea:, finding:, draft: or check in progress: and a text (P13). Open questions is - bullets (P9). Flows is No flow change. or a mermaid fence (P10). Contracts is one or more labelled blocks and at most one line No contract: #<id>, #<id>. A label line is **#<id>[, #<id>] <Kind>: <name>**, Kind is Endpoint, Data, Config or Message, and a code fence or a table follows it. Every other line, and a blank body, is refused (P12). Guardrail check takes only an empty string (P11). Example: Ship the login page first."`
 	TopicStatus string  `json:"topicStatus,omitempty" jsonschema:"enum=in progress,enum=ready for plan,enum=paused,enum=planned" jsonschema_description:"preplan_write only. The new Status line value: in progress, ready for plan, paused or planned. Example: ready for plan"`
+	PlanFile    string  `json:"planFile,omitempty" jsonschema_description:"preplan_write only. Required with topicStatus planned, refused with any other status and with section. The absolute path of the plan file that /sdlc:plan saved, at most 4096 bytes, with no control character. Stored as text on the **Plan:** line under the Status line; never opened. Example: /Users/me/.claude/plans/2026-12-20-login.md"`
 
 	// verify_requirements_context only. Another action that gets one of these
 	// fields returns DomainError (verifyFieldError).
@@ -349,7 +350,7 @@ func RegisterPlanSupportTools(s *mcpserver.Server) {
 	mcpserver.Register(s, "plan_support",
 		`INTERNAL — called by sdlc skills only. Plan support utilities.
 
-Pass "action" to select an operation. Each action uses a subset of the input fields (unlisted fields are ignored, except section, content and topicStatus: an action other than preplan_write that gets one of them returns DomainError; and verifyKind and verifyValue: an action other than verify_requirements_context that gets one of them returns DomainError):
+Pass "action" to select an operation. Each action uses a subset of the input fields (unlisted fields are ignored, except section, content, topicStatus and planFile: an action other than preplan_write that gets one of them returns DomainError; and verifyKind and verifyValue: an action other than verify_requirements_context that gets one of them returns DomainError):
 
 - merge_results: Merge lane/lens review results. Requires at least one of laneResults or lensResults. Optional: expectedGates, isRedispatch. Lane status must be pass or fail, and every issue severity must be blocking or advisory; any other value fails with a DomainError and nothing is merged. Every issue in allIssues carries an "id" field: "f-" plus the first 8 hex chars of sha256(gateId|lower(trim(summary))). The same gate and summary always give the same id. An "id" in the input is ignored.
 - material_snapshot: Snapshot plan material for change detection. Requires filePath. Returns snapshotPath, a file in a new sdlc-plan-snapshot-* folder under .sdlc-v2/scratch/ of the main worktree. Also removes its own sdlc-plan-snapshot-* entries under .sdlc-v2/scratch/ older than 24 hours.
@@ -1857,12 +1858,12 @@ func preplanHasDecisionRow(body []byte) bool {
 }
 
 // preplanHeadEnd returns the offset after the line end of the last head line
-// (Status, Started or Guardrail check) that starts in preplanHead(data), or 0
+// (Status, Plan, Started or Guardrail check) that starts in preplanHead(data), or 0
 // when the head has none. A head line with no line end ends at len(data).
 func preplanHeadEnd(data []byte) int {
 	head := preplanHead(data)
 	end := 0
-	for _, re := range []*regexp.Regexp{dashboardPreplanStatusRe, dashboardPreplanStartedRe, preplanGuardrailCheckRe} {
+	for _, re := range []*regexp.Regexp{dashboardPreplanStatusRe, preplanPlanLineRe, dashboardPreplanStartedRe, preplanGuardrailCheckRe} {
 		for _, loc := range re.FindAllIndex(head, -1) {
 			// The line end comes from the full data: a head line can run past
 			// the end of head.
@@ -2261,6 +2262,17 @@ const preplanGuardrailCheckPrefix = "**Guardrail check:**"
 // preplanGuardrailCheckRe matches the Guardrail check line of a topic file,
 // capturing the text after the prefix.
 var preplanGuardrailCheckRe = regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(preplanGuardrailCheckPrefix) + `[ \t]*(.*)$`)
+
+// preplanPlanLineRe matches the "**Plan:** <plan file>" line of a topic file,
+// which preplan_write sets with topicStatus planned. It sits under the Status
+// line and is a head line, like Status and Started.
+var preplanPlanLineRe = regexp.MustCompile(`(?m)^\*\*Plan:\*\*[^\n]*$`)
+
+// preplanPlanPrefix starts the Plan line.
+const preplanPlanPrefix = "**Plan:**"
+
+// preplanPlanFileMaxBytes is the most bytes of the planFile input.
+const preplanPlanFileMaxBytes = 4096
 
 // preplanCheckAgain ends each preplan_check Suggestion that a second call
 // can fix.
@@ -2678,9 +2690,10 @@ func preplanWarningText(warning string) string {
 // end, in data. Each anchor is found only in the first dashboardPreplanHeadMax
 // bytes. When the head has a Guardrail check line, replacePreplanHeadLine
 // replaces the first one, and prior is that old line with no line end. Else
-// the line goes after the Started line, else after the Status line, with one
-// blank line before it and the anchor's line end after it, and prior is
-// empty. ok is false when the head has none of the three lines. Every other
+// the line goes after the Started line, else after the Plan line, else after
+// the Status line, with one blank line before it and the anchor's line end
+// after it, and prior is empty. ok is false when the head has none of the four
+// lines. Every other
 // byte stays the same, and next is a new slice: data does not change.
 func setGuardrailCheckLine(data []byte, line string) (next []byte, prior string, ok bool) {
 	if next, prior, found := replacePreplanHeadLine(data, preplanGuardrailCheckRe, line); found {
@@ -2689,6 +2702,9 @@ func setGuardrailCheckLine(data []byte, line string) (next []byte, prior string,
 
 	head := preplanHead(data)
 	loc := dashboardPreplanStartedRe.FindIndex(head)
+	if loc == nil {
+		loc = preplanPlanLineRe.FindIndex(head)
+	}
 	if loc == nil {
 		loc = dashboardPreplanStatusRe.FindIndex(head)
 	}

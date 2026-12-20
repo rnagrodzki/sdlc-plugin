@@ -5764,11 +5764,11 @@ func TestPreplanContractGaps(t *testing.T) {
 
 // preplanWriteDescriptionPinned is the preplan_write line of the tool
 // description, word for word.
-const preplanWriteDescriptionPinned = "- preplan_write: Replace one section body or the Status line of an existing topic file. Requires topic, and section with content, or topicStatus. content is required with section and not allowed without it; an empty string counts as content. section, content and topicStatus sent with another action return DomainError. It finds and reads the file as preplan_check does and never creates one. It checks content against the topic-file format rules and refuses a body that breaks one, with the rule id. Before the check it changes each CR LF in content to LF and removes the final line ends; the rules, the 65536-byte limit of rule P1 included, check that value, and the file stores it with the line ends of the file. It replaces the body under the first matching section heading, adds an absent Working notes section after Decisions, adds an absent Open questions section after Working notes (else after Decisions), and deletes the Open questions, Guardrail check or Working notes section when content is empty. When section is the last section and a code fence in its body never closes, the replace or the delete runs to the end of the file: it also removes the text after the fence, each ## heading that the fence hides included. summary gives the line count of the old body. It replaces the first Status line in the first 4096 bytes, else inserts one before the Started line, else after the title line, else as the first line. summary names each extra heading or Status line that stays. It writes a temp file and renames it, and the file keeps its mode. topicStatus ready for plan also lists the preplan folder and reads the first 4096 bytes of each other topic file there (the newest 100). It returns readyTopicFiles (this file first, then up to 3 other ready files, newest first) and readyLeftOut. A failed list or head read of another file does not fail the call: summary names it. Returns preplanFile, written, readyTopicFiles, readyLeftOut, summary, next. A bad input or a broken rule returns DomainError and writes nothing. A missing file, a link or a file that is not regular returns DomainError. Two matching files, a file over 8 MiB, a write that would make it larger than 8 MiB, or a section heading that is absent or hidden by an open fence returns DataError. A list failure of the preplan folder, or a preplan folder that holds more than 10000 names, returns InfraError. An Lstat, read or write failure of the topic file returns InfraError and leaves the file as it was. A dangling link at the preplan folder returns InfraError."
+const preplanWriteDescriptionPinned = "- preplan_write: Replace one section body or the Status line of an existing topic file. Requires topic, and section with content, or topicStatus. content is required with section and not allowed without it; an empty string counts as content. section, content, topicStatus and planFile sent with another action return DomainError. It finds and reads the file as preplan_check does and never creates one. It checks content against the topic-file format rules and refuses a body that breaks one, with the rule id. Before the check it changes each CR LF in content to LF and removes the final line ends; the rules, the 65536-byte limit of rule P1 included, check that value, and the file stores it with the line ends of the file. It replaces the body under the first matching section heading, adds an absent Working notes section after Decisions, adds an absent Open questions section after Working notes (else after Decisions), and deletes the Open questions, Guardrail check or Working notes section when content is empty. When section is the last section and a code fence in its body never closes, the replace or the delete runs to the end of the file: it also removes the text after the fence, each ## heading that the fence hides included. summary gives the line count of the old body. It replaces the first Status line in the first 4096 bytes, else inserts one before the Started line, else after the title line, else as the first line. topicStatus planned requires planFile, the absolute plan file path (at most 4096 bytes). It writes **Plan:** <planFile> right after the Status line and replaces the first Plan line in the first 4096 bytes. A later write that omits planFile keeps the Plan line. planFile with another status, with section or with another action returns DomainError; the message gives a byte count or a position, never the value. summary names each extra heading, Status line or Plan line that stays, and the planFile that a planned write stored. It writes a temp file and renames it, and the file keeps its mode. topicStatus ready for plan also lists the preplan folder and reads the first 4096 bytes of each other topic file there (the newest 100). It returns readyTopicFiles (this file first, then up to 3 other ready files, newest first) and readyLeftOut. A failed list or head read of another file does not fail the call: summary names it. Returns preplanFile, written, readyTopicFiles, readyLeftOut, summary, next. A bad input or a broken rule returns DomainError and writes nothing. A missing file, a link or a file that is not regular returns DomainError. Two matching files, a file over 8 MiB, a write that would make it larger than 8 MiB, or a section heading that is absent or hidden by an open fence returns DataError. A list failure of the preplan folder, or a preplan folder that holds more than 10000 names, returns InfraError. An Lstat, read or write failure of the topic file returns InfraError and leaves the file as it was. A dangling link at the preplan folder returns InfraError."
 
 // verifyRequirementsContextDescriptionPinned is the verify_requirements_context
 // line of the tool description, word for word.
-const verifyRequirementsContextDescriptionPinned = "- verify_requirements_context: Return the fixed facts for one requirements check, and write nothing. Requires verifyKind (topic, file, jira or issue) and verifyValue (at most 4096 bytes). topic, section, content and topicStatus return DomainError; other fields are ignored. topic: finds the topic file as preplan_check does (a topic file that is a link is refused), never creates one (a missing file is a DomainError that points to no create step), and returns structureFindings (rules open-fence, empty-section, decisions-table, cut-not-live, moved-no-question, flow-no-proposal) and openQuestions. file: follows links and checks that the path is a regular file of at most 8 MiB; a relative path starts at the active worktree, and the path is not limited to the worktree; it reads only the first 4096 bytes and returns no file text. jira: checks the key format and returns jiraProject. issue: verifyValue is 1 to 10 digits with no leading zero (stricter than the fromIssue input of prepare_orchestrator, which allows leading zeros); runs gh issue view <n> --json title,body in the active worktree and returns issueTitle and issueBody as data; a blank title with a blank body returns DomainError, and a blank body alone is accepted (fromIssue refuses a blank body). summary holds a status sentence, then the warnings: an open code fence and Open questions lines that are not - bullets (topic), an empty file and a hint when a file is a preplan topic file (file), and guardrails that cannot load. Every kind returns the plan guardrails with guardrailsStatus, and the OpenSpec main specs and active changes of the active worktree, each with its requirement headings (at most 1000 spec paths in total, at most 1048576 bytes read from each spec); each gap (a spec or folder that cannot be read, an open code fence, a spec with no requirement heading, the path limit) is one line in openspecWarnings. A bad input, a missing file, a topic file that is a link or not regular, a file that is not regular, or an issue that does not exist returns DomainError; two matching topic files or a file over 8 MiB returns DataError; a list or read failure, a missing or unauthenticated gh, a gh failure, gh output over the output limit, or bad gh output returns InfraError. Every error has a Suggestion."
+const verifyRequirementsContextDescriptionPinned = "- verify_requirements_context: Return the fixed facts for one requirements check, and write nothing. Requires verifyKind (topic, file, jira or issue) and verifyValue (at most 4096 bytes). topic, section, content, topicStatus and planFile return DomainError; other fields are ignored. topic: finds the topic file as preplan_check does (a topic file that is a link is refused), never creates one (a missing file is a DomainError that points to no create step), and returns structureFindings (rules open-fence, empty-section, decisions-table, cut-not-live, moved-no-question, flow-no-proposal) and openQuestions. file: follows links and checks that the path is a regular file of at most 8 MiB; a relative path starts at the active worktree, and the path is not limited to the worktree; it reads only the first 4096 bytes and returns no file text. jira: checks the key format and returns jiraProject. issue: verifyValue is 1 to 10 digits with no leading zero (stricter than the fromIssue input of prepare_orchestrator, which allows leading zeros); runs gh issue view <n> --json title,body in the active worktree and returns issueTitle and issueBody as data; a blank title with a blank body returns DomainError, and a blank body alone is accepted (fromIssue refuses a blank body). summary holds a status sentence, then the warnings: an open code fence and Open questions lines that are not - bullets (topic), an empty file and a hint when a file is a preplan topic file (file), and guardrails that cannot load. Every kind returns the plan guardrails with guardrailsStatus, and the OpenSpec main specs and active changes of the active worktree, each with its requirement headings (at most 1000 spec paths in total, at most 1048576 bytes read from each spec); each gap (a spec or folder that cannot be read, an open code fence, a spec with no requirement heading, the path limit) is one line in openspecWarnings. A bad input, a missing file, a topic file that is a link or not regular, a file that is not regular, or an issue that does not exist returns DomainError; two matching topic files or a file over 8 MiB returns DataError; a list or read failure, a missing or unauthenticated gh, a gh failure, gh output over the output limit, or bad gh output returns InfraError. Every error has a Suggestion."
 
 // preplanDescriptionIdents are the Go identifiers that the preplan lines of
 // the tool description must not name: the calling model cannot resolve them.
@@ -6343,7 +6343,7 @@ func TestPlanSupportPreplanWriteInputCombinations(t *testing.T) {
 // TestPlanSupportPreplanWriteFieldsOnOtherActions checks that section, content or topicStatus sent with another
 // action is a DomainError that names the field, and nothing runs.
 func TestPlanSupportPreplanWriteFieldsOnOtherActions(t *testing.T) {
-	for _, field := range []string{"section", "content", "topicStatus"} {
+	for _, field := range []string{"section", "content", "topicStatus", "planFile"} {
 		for _, action := range []string{preplanContextAction, preplanCheckAction, "merge_results"} {
 			t.Run(action+" with "+field, func(t *testing.T) {
 				root := t.TempDir()
@@ -6354,6 +6354,8 @@ func TestPlanSupportPreplanWriteFieldsOnOtherActions(t *testing.T) {
 					in.Section = "Goal"
 				case "content":
 					in.Content = preplanContentPtr("Ship it.")
+				case "planFile":
+					in.PlanFile = "/Users/me/.claude/plans/2026-12-20-login.md"
 				default:
 					in.TopicStatus = preplanStatusPaused
 				}
@@ -6406,7 +6408,7 @@ var preplanWriteErrorCases = []preplanWriteErrorCase{
 	{"an empty content with no section", preplanWriteSkeleton, PlanSupportIn{Action: preplanWriteAction, Topic: "auth flow", Content: preplanContentPtr(""), TopicStatus: preplanStatusPaused}, preplanErrWant{"domain",
 		"preplan_write: content needs section", "Add section with the name of the section to write, or remove content."}},
 	{"topicStatus not in the 3 values", preplanWriteSkeleton, preplanWriteIn("", "", "done"), preplanErrWant{"domain",
-		`preplan_write: topicStatus "done" is not a preplan status`, "Use in progress, ready for plan or paused."}},
+		`preplan_write: topicStatus "done" is not a preplan status`, "Use in progress, ready for plan, paused or planned."}},
 	{"a bad topic", preplanWriteSkeleton, PlanSupportIn{Action: preplanWriteAction, Topic: "!!!", TopicStatus: preplanStatusPaused}, preplanErrWant{"domain",
 		`preplan_write: topic "!!!" has no ASCII letter or digit`, preplanTopicASCIISuggestion}},
 	{"skeleton heading absent", preplanParityNoHeadings, preplanWriteIn("Goal", "Ship it.", preplanStatusPaused), preplanErrWant{"data",
@@ -6531,7 +6533,8 @@ func TestPlanSupportPreplanWriteOverMCP(t *testing.T) {
 // TestPreplanWriteFieldDescriptions checks that the section and topicStatus
 // descriptions name each value of preplanWriteSections and PreplanStatuses,
 // that the section and topicStatus enum tags equal those lists, and that the content
-// description states preplanWriteContentMax.
+// description states preplanWriteContentMax and the planFile description
+// states preplanPlanFileMaxBytes.
 func TestPreplanWriteFieldDescriptions(t *testing.T) {
 	typ := reflect.TypeOf(PlanSupportIn{})
 	field := func(name string) reflect.StructField {
@@ -6560,6 +6563,9 @@ func TestPreplanWriteFieldDescriptions(t *testing.T) {
 	}
 	if content := field("Content").Tag.Get("jsonschema_description"); !strings.Contains(content, "at most "+strconv.Itoa(preplanWriteContentMax)+" bytes") {
 		t.Errorf("content description %q does not state %d bytes", content, preplanWriteContentMax)
+	}
+	if planFile := field("PlanFile").Tag.Get("jsonschema_description"); !strings.Contains(planFile, "at most "+strconv.Itoa(preplanPlanFileMaxBytes)+" bytes") {
+		t.Errorf("planFile description %q does not state %d bytes", planFile, preplanPlanFileMaxBytes)
 	}
 	if action := field("Action").Tag.Get("jsonschema"); !strings.Contains(action+",", ",enum="+preplanWriteAction+",") {
 		t.Errorf("action enum tag %q lacks %s", action, preplanWriteAction)
@@ -6830,7 +6836,7 @@ func TestPreplanWriteContractDescriptions(t *testing.T) {
 		return f.Tag.Get("jsonschema_description")
 	}
 	in, out := reflect.TypeOf(PlanSupportIn{}), reflect.TypeOf(PlanSupportOut{})
-	if got, want := tag(in, "Action"), "except section, content and topicStatus: an action other than preplan_write that gets one of them returns DomainError"; !strings.Contains(got, want) {
+	if got, want := tag(in, "Action"), "except section, content, topicStatus and planFile: an action other than preplan_write that gets one of them returns DomainError"; !strings.Contains(got, want) {
 		t.Errorf("action description %q lacks %q", got, want)
 	}
 	if got := tag(in, "Content"); !strings.Contains(got, "Required with section") || strings.Contains(got, "Example: | # |") {
@@ -7155,4 +7161,81 @@ func TestPlanMaterialSnapshot_ScratchFailureSuggestion(t *testing.T) {
 	if strings.Contains(ie.Suggestion, "OS temp") {
 		t.Errorf("Suggestion %q still names the OS temp directory", ie.Suggestion)
 	}
+}
+
+// TestPlanSupportPreplan_PlanFileOtherActions sends planFile with
+// preplan_check and verify_requirements_context: DomainError, no write, and
+// no error text that holds the value.
+func TestPlanSupportPreplan_PlanFileOtherActions(t *testing.T) {
+	const planFile = "/Users/me/.claude/plans/2026-12-20-login.md"
+	for _, tc := range []struct {
+		name string
+		in   PlanSupportIn
+	}{
+		{"preplan_check", preplanCheckIn("auth flow", 1, 0, 0)},
+		{"verify_requirements_context", PlanSupportIn{Action: verifyRequirementsContextAction, VerifyKind: "file", VerifyValue: "x.md"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			noPreplanCheckWrite(t)
+			root := t.TempDir()
+			file := writePreplanTopic(t, root, "auth-flow.md", preplanWriteSkeleton)
+			in := tc.in
+			in.PlanFile = planFile
+			_, err := planSupportCore(root, root, in)
+			wantPreplanErr(t, err, preplanErrWant{"domain", tc.in.Action + ": planFile is a preplan_write field",
+				"Remove planFile, or use action preplan_write."})
+			if strings.Contains(err.Error(), planFile) || strings.Contains(suggestionOf(err), planFile) {
+				t.Errorf("error text holds the refused planFile: %v", err)
+			}
+			wantPreplanBytes(t, file, preplanWriteSkeleton)
+		})
+	}
+}
+
+// TestPlanSupportPreplanCheck_PlanLine pins the Plan line as a head line: the
+// check line goes after Started, else after Plan, else after Status, and
+// preplanHeadEnd ends after the Plan line.
+func TestPlanSupportPreplanCheck_PlanLine(t *testing.T) {
+	setPreplanNow(t, preplanCheckTestNow)
+	const (
+		plan    = "**Plan:** /Users/me/.claude/plans/2026-12-20-login.md\n"
+		started = "**Started:** 2026-10-12T12:00:00Z\n"
+		check   = "**Guardrail check:** 0 guardrails, 2 proposals: 2 pass, 0 kept, 0 dropped. Last check: 2026-10-21T17:05:00Z.\n"
+	)
+	for _, tc := range []struct{ name, before, after string }{
+		{"after Started when the head has Status, Plan and Started",
+			"# Preplan: auth flow\n\n**Status:** planned\n" + plan + "\n" + started,
+			"# Preplan: auth flow\n\n**Status:** planned\n" + plan + "\n" + started + "\n" + check},
+		{"after Plan when the head has no Started line",
+			"# Preplan: auth flow\n\n**Status:** planned\n" + plan,
+			"# Preplan: auth flow\n\n**Status:** planned\n" + plan + "\n" + check},
+		{"after Status when the head has no Plan line",
+			"# Preplan: auth flow\n\n**Status:** planned\n",
+			"# Preplan: auth flow\n\n**Status:** planned\n\n" + check},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			file := writePreplanTopic(t, root, "auth-flow.md", tc.before)
+			if _, err := planSupportCore(root, root, preplanCheckIn("auth flow", 2, 0, 0)); err != nil {
+				t.Fatalf("preplan_check: %v", err)
+			}
+			got, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.HasPrefix(string(got), tc.after) {
+				t.Errorf("file starts with\n%q\nwant prefix\n%q", got, tc.after)
+			}
+		})
+	}
+	t.Run("preplanHeadEnd ends after the Plan line", func(t *testing.T) {
+		data := "# Preplan: auth flow\n\n**Status:** planned\n" + plan + "\n## Goal\n"
+		want := len("# Preplan: auth flow\n\n**Status:** planned\n" + plan)
+		if got := preplanHeadEnd([]byte(data)); got != want {
+			t.Errorf("preplanHeadEnd = %d, want %d", got, want)
+		}
+		if got := preplanHeadEnd([]byte("# Preplan: auth flow\n\n**Plan:** /p")); got != len("# Preplan: auth flow\n\n**Plan:** /p") {
+			t.Errorf("preplanHeadEnd with a Plan line and no line end = %d", got)
+		}
+	})
 }

@@ -27,10 +27,8 @@ A run of `/sdlc:preplan auth flow` on a new topic goes like this:
   fields, config keys and message fields.
 - Before each question, the skill restates the facts that you need to answer.
 - Each question has a "done" option and a "cancel" option.
-- The skill shows a card of the topic when the dialogue starts and once in each
-  guardrail check that ends. When the check needs a repair, the card shows
-  after the second check. When you cancel during the check, no check card
-  shows. The first card error of a run prints one warning line, a later one
+- The skill shows a card of the topic when the dialogue starts and when it
+  ends. The first card error of a run prints one warning line, a later one
   prints nothing, and the dialogue continues.
 - After each answer, the skill sends each changed section to the tool, then
   asks the next question.
