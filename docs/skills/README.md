@@ -6,6 +6,7 @@ This directory contains user-facing documentation for each SDLC plugin skill. Fo
 
 ### Planning
 - [`preplan`](preplan.md) — Shape an idea into a topic file, with each proposal checked against the plan guardrails, before you plan it.
+- [`research`](research.md) — Answer an open question with one research file, where each claim has a source and a quote.
 - [`verify-requirements`](verify-requirements.md) — Check requirements from a topic file, a file, a Jira ticket or a GitHub issue, and report the findings before you plan.
 - [`plan`](plan.md) — Decompose a requirement into an implementation plan with tasks and dependencies.
 - [`openspec-save`](openspec-save.md) — Save the OpenSpec change that plan staged as its own branch, commit, and PR. Merge it first, then ship.
@@ -57,6 +58,7 @@ The role `pipeline` marks a skill that is a stage on the path from an idea to a 
 | Skill | Role | Summary |
 |---|---|---|
 | preplan | pipeline | Shapes an idea into a topic file. |
+| research | around | Answers an open question with checked sources. |
 | verify-requirements | pipeline | Checks requirements and reports the findings before you plan. |
 | plan | pipeline | Turns requirements into a plan with tasks and dependencies. |
 | openspec-save | around | Saves the staged OpenSpec change as its own branch, commit and PR. |
@@ -79,6 +81,8 @@ The role `pipeline` marks a skill that is a stage on the path from an idea to a 
 | From | To | Hands over |
 |---|---|---|
 | preplan | plan | Topic file ready for plan |
+| preplan | research | The question, the topic and the topic file path as context |
+| plan | research | The question and the topic of a requirement that needs outside facts |
 | plan | ship | Plan file |
 | plan | execute | Plan file |
 | harden | plan | Edited plan guardrails, which plan loads on its next run |

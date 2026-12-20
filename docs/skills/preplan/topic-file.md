@@ -93,7 +93,7 @@ question, and deletes it with the last one.
 
 ### Research note and bullets
 
-When a research run supports a proposal (see [Research run](../preplan.md#research-run)), the file holds one note and up to two kinds of bullet:
+When a research run supports a proposal (see [Research run](../preplan.md)), the file holds one note and up to two kinds of bullet:
 
 | Form | Where | Meaning |
 |---|---|---|
