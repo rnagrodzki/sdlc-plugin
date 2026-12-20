@@ -340,6 +340,8 @@ func TestHandler_ServeWriteRepoLengthLimit(t *testing.T) {
 	atLimit := detailLongRepo(maxDetailRepo)
 	routes := []struct{ path, extra string }{
 		{"/api/preplan-delete", `,"slug":"auth-flow"`},
+		{"/api/research-delete", `,"slug":"2026-12-20-x"`},
+		{"/api/research-status", `,"slug":"2026-12-20-x","status":"paused"`},
 		{"/api/wait-dismiss", `,"kind":"question","sessionId":"s1","toolUseId":"t1"`},
 	}
 	for _, rt := range routes {

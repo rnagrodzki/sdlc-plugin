@@ -31,7 +31,7 @@ type annotationPolicy struct {
 // updating this map) and zero-value hazards (a forgotten Destructive:true
 // that defaults to false).
 var toolAnnotations = map[string]annotationPolicy{
-	// READ-ONLY (16 rows)
+	// READ-ONLY (17 rows)
 	"validate": {
 		title:      "Validate SDLC artifacts",
 		readOnly:   true,
@@ -45,6 +45,13 @@ var toolAnnotations = map[string]annotationPolicy{
 		idempotent: true,
 		openWorld:  true,
 		reason:     "os.ReadFile/os.Stat plus scratchMkdirTemp(mainRoot, \"sdlc-plan-snapshot-\") under gitignored .sdlc-v2/scratch/, with os.RemoveAll of its own sdlc-plan-snapshot-* dirs older than 24h, for material_snapshot's snapshotPath output, plus fsx.AtomicWrite* under gitignored .sdlc-v2/runs/<runId>.evidence/ for evidence_record, plus gitignored .sdlc-v2/openspec-staging/<changeName>/ (name and paths checked before any join; written through an O_EXCL lock .sdlc-v2/openspec-staging/<changeName>.lock, a temp dir .tmp-<changeName>-<n>/ and a rename, with the old dir moved aside to .old-<changeName>-<n>/ and deleted) and os.MkdirTemp(\"\", \"sdlc-openspec-*\") for openspec_instructions/openspec_stage, plus one read of at most 10001 names (Readdirnames) of gitignored .sdlc-v2/preplan/ and one O_EXCL create of .sdlc-v2/preplan/YYYY-MM-DD-<slug>.md (slug from branch.Slug, checked before the join) for preplan_context, plus one temp-and-rename rewrite of an existing regular .sdlc-v2/preplan/*.md file that keeps its mode: for preplan_check (each call writes a new Last check time, so two calls give two files), for preplan_context when the file lacks a section heading (additive: it inserts the absent headings and, when a code fence is still open at the end of the file, one closing fence line before them; a second call writes nothing), and for preplan_write (one section body or the Status line: it replaces the body or the first Status line, adds an absent Open questions section or Status line, or deletes the Open questions or Guardrail check section when content is empty; a temp-and-rename rewrite that keeps the mode; two equal calls give the same file). readOnly:true and idempotent:true stay because the plan-tools exception of docs/internal/mcp-tool-annotations.md keeps readOnly:true for the plan skill in plan mode, and idempotent has no meaning under readOnly:true, plus one gh issue view <n> --json title,body for verify_requirements_context with verifyKind issue (GitHub API, so openWorld:true)",
+	},
+	"research": {
+		title:      "Research file store",
+		readOnly:   true,
+		idempotent: true,
+		openWorld:  false,
+		reason:     "the tool writes only git-ignored plugin state: research files and notes under gitignored .sdlc-v2/research/ of the main worktree (context: one O_EXCL create of YYYY-MM-DD-<slug>.md or .<n>.md, slug from branch.Slug checked before the join; write: one temp-and-rename rewrite of the newest research file of the topic that keeps its mode). The caller cannot choose the write path. readOnly:true and idempotent:true copy the decision of plan_support (the plan-tools exception of docs/internal/mcp-tool-annotations.md), whose preplan actions write the same kind of git-ignored topic file. openWorld:false: local files only, no network, git remote or GitHub API",
 	},
 	"verify_pipeline_classify": {
 		title:      "Classify CI failure logs",
@@ -336,6 +343,7 @@ func TestEveryToolMatchesItsAnnotationDecision(t *testing.T) {
 	RegisterInstructionsTools(s)
 	RegisterDashboardTools(s)
 	RegisterDashboardCardTools(s)
+	RegisterResearchTools(s)
 
 	ctx := context.Background()
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
@@ -553,6 +561,22 @@ func TestReadOnlyToolsWriteNothingTracked(t *testing.T) {
 				topic, err = os.ReadFile(filepath.Join(root, ".sdlc-v2", "preplan", "2026-10-12-auth-flow.md"))
 				if err != nil || !strings.Contains(string(topic), "Users sign in once.") {
 					t.Fatalf("preplan_write did not write the Goal body (err %v):\n%s", err, topic)
+				}
+			case "research":
+				stubResearchLayers(t, nil, nil, nil)
+				// context creates the research file and write rewrites it, both
+				// under the gitignored .sdlc-v2/research/: check the writes
+				// stay untracked.
+				out, err := researchCore(root, nil, ResearchIn{Action: "context", Topic: "auth flow"})
+				if err != nil {
+					t.Fatalf("research context: %v", err)
+				}
+				if _, err := researchCore(root, nil, ResearchIn{Action: "write", Topic: "auth flow",
+					Section: "Answer", Content: preplanContentPtr("Users sign in once.")}); err != nil {
+					t.Fatalf("research write: %v", err)
+				}
+				if got, err := os.ReadFile(out.ResearchFile); err != nil || !strings.Contains(string(got), "Users sign in once.") {
+					t.Fatalf("research write did not write the Answer body (err %v):\n%s", err, got)
 				}
 			case "verify_pipeline_classify":
 				_ = ClassifyLogs("error: build failed")

@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"runtime"
@@ -30,6 +31,7 @@ import (
 	"github.com/rnagrodzki/sdlc-plugin/internal/dashboard"
 	"github.com/rnagrodzki/sdlc-plugin/internal/history"
 	"github.com/rnagrodzki/sdlc-plugin/internal/mcpserver"
+	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
 	"github.com/rnagrodzki/sdlc-plugin/internal/tools"
 )
 
@@ -166,8 +168,12 @@ type fakeActions struct {
 	// delOut (statusOut for the status function) with the delete functions.
 	statusArgs [][3]string // root, slug, status
 	statusOut  tools.DashboardPreplanStatusOut
-	runsArgs   []fakeRunsCall
-	waitArgs   [][4]string // root, kind, sessionID, toolUseID
+	// The research delete and research status functions share delErr, delOut and
+	// statusOut with the preplan functions.
+	delResearch    [][2]string // root, slug
+	researchStatus [][3]string // root, slug, status
+	runsArgs       []fakeRunsCall
+	waitArgs       [][4]string // root, kind, sessionID, toolUseID
 
 	// The run and session detail functions share detailErr.
 	runDetailCalls     []fakeDetailCall
@@ -217,6 +223,20 @@ func (f *fakeActions) setPreplanStatus(root, slug, status string) (tools.Dashboa
 	return f.statusOut, f.delErr
 }
 
+// deleteResearch is the DeleteResearch function of the fake: it records the
+// call.
+func (f *fakeActions) deleteResearch(root, slug string) (tools.DashboardDeleteOut, error) {
+	f.delResearch = append(f.delResearch, [2]string{root, slug})
+	return f.delOut, f.delErr
+}
+
+// setResearchStatus is the SetResearchStatus function of the fake: it records
+// the call.
+func (f *fakeActions) setResearchStatus(root, slug, status string) (tools.DashboardPreplanStatusOut, error) {
+	f.researchStatus = append(f.researchStatus, [3]string{root, slug, status})
+	return f.statusOut, f.delErr
+}
+
 // deleteRuns is the DeleteRuns function of the fake: it records the call.
 func (f *fakeActions) deleteRuns(root string, rows []tools.DashboardRunKey) (tools.DashboardDeleteOut, error) {
 	f.runsArgs = append(f.runsArgs, fakeRunsCall{root: root, rows: rows})
@@ -241,10 +261,10 @@ func (f *fakeActions) sessionDetail(root, id string, at time.Time) (tools.Dashbo
 	return f.sessionDetailOut, f.detailErr
 }
 
-// calls returns the number of calls to all eight functions.
+// calls returns the number of calls to all ten functions.
 func (f *fakeActions) calls() int {
 	return len(f.archiveIn) + len(f.clearRoots) +
-		len(f.delPreplan) +
+		len(f.delPreplan) + len(f.delResearch) + len(f.researchStatus) +
 		len(f.statusArgs) + len(f.runsArgs) + len(f.waitArgs) +
 		len(f.runDetailCalls) + len(f.sessionDetailCalls)
 }
@@ -256,6 +276,7 @@ func newActionHandler(t *testing.T, f *fakeActions) *handler {
 	o := testOptions(t, &fakeCollector{repo: "a"})
 	o.Archive, o.ClearCache = f.archive, f.clear
 	o.DeletePreplan = f.deletePreplan
+	o.DeleteResearch, o.SetResearchStatus = f.deleteResearch, f.setResearchStatus
 	o.SetPreplanStatus, o.DeleteRuns, o.DismissWait = f.setPreplanStatus, f.deleteRuns, f.dismissWait
 	return newHandler(context.Background(), o, testToken, 4242, time.Unix(1000, 0).UTC(), func() {})
 }
@@ -443,6 +464,8 @@ func TestHandler_HostCheck(t *testing.T) {
 		{"POST", "/api/cache-clear"},
 		{"POST", "/api/preplan-delete"},
 		{"POST", "/api/preplan-status"},
+		{"POST", "/api/research-delete"},
+		{"POST", "/api/research-status"},
 		{"POST", "/api/history-delete"},
 		{"POST", "/api/wait-dismiss"},
 		{"GET", "/api/setup-fields"},
@@ -510,6 +533,12 @@ func TestHandler_Routes(t *testing.T) {
 		{"GET", "/api/preplan-status", 405},
 		{"PUT", "/api/preplan-status", 405},
 		{"DELETE", "/api/preplan-status", 405},
+		{"GET", "/api/research-delete", 405},
+		{"PUT", "/api/research-delete", 405},
+		{"DELETE", "/api/research-delete", 405},
+		{"GET", "/api/research-status", 405},
+		{"PUT", "/api/research-status", 405},
+		{"DELETE", "/api/research-status", 405},
 		{"GET", "/api/history-delete", 405},
 		{"PUT", "/api/history-delete", 405},
 		{"DELETE", "/api/history-delete", 405},
@@ -606,6 +635,10 @@ func TestHandler_TokenOnlyInIndex(t *testing.T) {
 		{"POST", "/api/preplan-delete", testHost},
 		{"GET", "/api/preplan-status", testHost},
 		{"POST", "/api/preplan-status", testHost},
+		{"GET", "/api/research-delete", testHost},
+		{"POST", "/api/research-delete", testHost},
+		{"GET", "/api/research-status", testHost},
+		{"POST", "/api/research-status", testHost},
 		{"GET", "/api/history-delete", testHost},
 		{"POST", "/api/history-delete", testHost},
 		{"GET", "/api/wait-dismiss", testHost},
@@ -637,12 +670,14 @@ func TestHandler_TokenOnlyInIndex(t *testing.T) {
 		ah := newActionHandler(t, f)
 		captureStderr(t)
 		recs := map[string]*httptest.ResponseRecorder{
-			"POST /api/run-archive":    postJSON(ah, "/api/run-archive", `{"repo":"/repo/a","runId":"r1"}`, mutationHeader()),
-			"POST /api/cache-clear":    postJSON(ah, "/api/cache-clear", `{"repo":"/repo/a"}`, mutationHeader()),
-			"POST /api/preplan-delete": postJSON(ah, "/api/preplan-delete", `{"repo":"/repo/a","slug":"auth-flow"}`, mutationHeader()),
-			"POST /api/preplan-status": postJSON(ah, "/api/preplan-status", `{"repo":"/repo/a","slug":"auth-flow","status":"paused"}`, mutationHeader()),
-			"POST /api/history-delete": postJSON(ah, "/api/history-delete", `{"repo":"/repo/a","rows":[{"kind":"plan","branch":"feat/x","endedAt":"2026-10-01T10:00:00Z"}]}`, mutationHeader()),
-			"POST /api/wait-dismiss":   postJSON(ah, "/api/wait-dismiss", `{"repo":"/repo/a","kind":"question","sessionId":"s1","toolUseId":"t1"}`, mutationHeader()),
+			"POST /api/run-archive":     postJSON(ah, "/api/run-archive", `{"repo":"/repo/a","runId":"r1"}`, mutationHeader()),
+			"POST /api/cache-clear":     postJSON(ah, "/api/cache-clear", `{"repo":"/repo/a"}`, mutationHeader()),
+			"POST /api/preplan-delete":  postJSON(ah, "/api/preplan-delete", `{"repo":"/repo/a","slug":"auth-flow"}`, mutationHeader()),
+			"POST /api/preplan-status":  postJSON(ah, "/api/preplan-status", `{"repo":"/repo/a","slug":"auth-flow","status":"paused"}`, mutationHeader()),
+			"POST /api/research-delete": postJSON(ah, "/api/research-delete", `{"repo":"/repo/a","slug":"2026-12-20-x"}`, mutationHeader()),
+			"POST /api/research-status": postJSON(ah, "/api/research-status", `{"repo":"/repo/a","slug":"2026-12-20-x","status":"paused"}`, mutationHeader()),
+			"POST /api/history-delete":  postJSON(ah, "/api/history-delete", `{"repo":"/repo/a","rows":[{"kind":"plan","branch":"feat/x","endedAt":"2026-10-01T10:00:00Z"}]}`, mutationHeader()),
+			"POST /api/wait-dismiss":    postJSON(ah, "/api/wait-dismiss", `{"repo":"/repo/a","kind":"question","sessionId":"s1","toolUseId":"t1"}`, mutationHeader()),
 		}
 		for name, rec := range recs {
 			if strings.Contains(rec.Body.String(), testToken) {
@@ -833,7 +868,7 @@ func TestHandler_GuardMutation(t *testing.T) {
 	})
 }
 
-// TestHandler_ArchiveClearGuards pins the checks of the six routes that
+// TestHandler_ArchiveClearGuards pins the checks of the eight routes that
 // change files: a request without the Origin or the token of the server, or
 // with a wrong body type or size, is refused and calls nothing.
 func TestHandler_ArchiveClearGuards(t *testing.T) {
@@ -842,6 +877,8 @@ func TestHandler_ArchiveClearGuards(t *testing.T) {
 		{"/api/cache-clear", `{"repo":"/repo/a"}`},
 		{"/api/preplan-delete", `{"repo":"/repo/a","slug":"auth-flow"}`},
 		{"/api/preplan-status", `{"repo":"/repo/a","slug":"auth-flow","status":"paused"}`},
+		{"/api/research-delete", `{"repo":"/repo/a","slug":"2026-12-20-x"}`},
+		{"/api/research-status", `{"repo":"/repo/a","slug":"2026-12-20-x","status":"paused"}`},
 		{"/api/history-delete", `{"repo":"/repo/a","rows":[{"kind":"plan","branch":"feat/x","endedAt":"2026-10-01T10:00:00Z"}]}`},
 		{"/api/wait-dismiss", `{"repo":"/repo/a","kind":"question","sessionId":"s1","toolUseId":"t1"}`},
 	}
@@ -1410,6 +1447,269 @@ func TestHandler_PreplanDelete(t *testing.T) {
 	})
 }
 
+// TestHandler_ResearchDelete pins POST /api/research-delete.
+func TestHandler_ResearchDelete(t *testing.T) {
+	runDeleteRouteTests(t, deleteRoute{
+		path:     "/api/research-delete",
+		okBody:   `{"repo":"/repo/a","slug":"2026-12-20-x"}`,
+		wantArgs: []string{"2026-12-20-x"},
+		emptyKey: map[string]string{
+			"slug missing": `{"repo":"/repo/a"}`,
+			"slug empty":   `{"repo":"/repo/a","slug":""}`,
+		},
+		recorded: func(f *fakeActions) [][]string { return pairCalls(f.delResearch) },
+		bodyWithRepo: func(repo string) string {
+			return fmt.Sprintf(`{"repo":%q,"slug":"2026-12-20-x"}`, repo)
+		},
+		logLabel: "research delete",
+	})
+}
+
+// TestHandler_ResearchStatus pins POST /api/research-status: the shared
+// request parse and status table, then the 200 bodies of the status function.
+func TestHandler_ResearchStatus(t *testing.T) {
+	runDeleteRouteTests(t, deleteRoute{
+		path:     "/api/research-status",
+		okBody:   `{"repo":"/repo/a","slug":"2026-12-20-x","status":"paused"}`,
+		wantArgs: []string{"2026-12-20-x", "paused"},
+		emptyKey: map[string]string{
+			"slug missing":   `{"repo":"/repo/a","status":"paused"}`,
+			"slug empty":     `{"repo":"/repo/a","slug":"","status":"paused"}`,
+			"status missing": `{"repo":"/repo/a","slug":"2026-12-20-x"}`,
+			"status empty":   `{"repo":"/repo/a","slug":"2026-12-20-x","status":""}`,
+		},
+		recorded: func(f *fakeActions) [][]string {
+			var out [][]string
+			for _, c := range f.researchStatus {
+				out = append(out, c[:])
+			}
+			return out
+		},
+		bodyWithRepo: func(repo string) string {
+			return fmt.Sprintf(`{"repo":%q,"slug":"2026-12-20-x","status":"paused"}`, repo)
+		},
+		logLabel:  "research status",
+		ownOutput: true,
+	})
+
+	body := `{"repo":"/repo/a","slug":"2026-12-20-x","status":"paused"}`
+	for _, tc := range []struct {
+		name string
+		out  tools.DashboardPreplanStatusOut
+		want string
+	}{
+		{"changed", tools.DashboardPreplanStatusOut{Changed: true, Status: "paused", Message: "Set the research file 2026-12-20-x to paused."},
+			`{"changed":true,"status":"paused","message":"Set the research file 2026-12-20-x to paused."}`},
+		{"unchanged is a 200", tools.DashboardPreplanStatusOut{Changed: false, Status: "paused", Message: "The research file 2026-12-20-x already has the status paused."},
+			`{"changed":false,"status":"paused","message":"The research file 2026-12-20-x already has the status paused."}`},
+	} {
+		t.Run("success "+tc.name, func(t *testing.T) {
+			f := &fakeActions{statusOut: tc.out}
+			logged := captureStderr(t)
+			rec := postJSON(newActionHandler(t, f), "/api/research-status", body, mutationHeader())
+			if rec.Code != 200 {
+				t.Fatalf("status = %d; want 200 (body %q)", rec.Code, rec.Body.String())
+			}
+			if got := strings.TrimSpace(rec.Body.String()); got != tc.want {
+				t.Errorf("body = %q; want %q", got, tc.want)
+			}
+			if want := [][3]string{{"/repo/a", "2026-12-20-x", "paused"}}; !reflect.DeepEqual(f.researchStatus, want) {
+				t.Errorf("calls = %v; want %v", f.researchStatus, want)
+			}
+			if logged.Len() != 0 {
+				t.Errorf("a 200 was logged: %q", logged.String())
+			}
+		})
+	}
+}
+
+// researchParityHandler builds a handler with the real preplan and research
+// functions and one registered repo, root.
+func researchParityHandler(t *testing.T, root string) *handler {
+	t.Helper()
+	o := testOptions(t, &fakeCollector{})
+	o.Roots = func(time.Time) ([]dashboard.Root, error) {
+		return []dashboard.Root{{Root: root, LastSeen: e2eFixedNow}}, nil
+	}
+	o.DeletePreplan, o.SetPreplanStatus = tools.DashboardDeletePreplan, tools.DashboardSetPreplanStatus
+	o.DeleteResearch, o.SetResearchStatus = tools.DashboardDeleteResearch, tools.DashboardSetResearchStatus
+	return newHandler(context.Background(), o, testToken, 4242, e2eFixedNow, func() {})
+}
+
+// TestDashboardResearchRoutesPreplanParity sends each state that the preplan
+// routes and the research routes share to both routes and asserts the same HTTP
+// status and error code.
+func TestDashboardResearchRoutesPreplanParity(t *testing.T) {
+	const slug = "2026-12-20-x"
+	// seed writes the state in dir, the preplan or the research folder. It
+	// returns the repo field and the slug that the request sends.
+	type state struct {
+		name   string
+		slug   string
+		status string
+		long   bool // a repo of more than maxDetailRepo bytes
+		repo   string
+		big    bool // a body over maxMutationBody
+		seed   func(t *testing.T, dir string)
+	}
+	write := func(content string) func(t *testing.T, dir string) {
+		return func(t *testing.T, dir string) {
+			t.Helper()
+			e2eWriteFile(t, filepath.Join(dir, slug+".md"), content)
+		}
+	}
+	states := []state{
+		{name: "body over 8 KiB", slug: slug, status: "paused", big: true, seed: write("# T\n\n**Status:** in progress\n")},
+		{name: "long repo", slug: slug, status: "paused", long: true, seed: write("# T\n\n**Status:** in progress\n")},
+		{name: "repo not registered", slug: slug, status: "paused", repo: "/not/registered", seed: write("# T\n\n**Status:** in progress\n")},
+		{name: "empty slug", slug: "", status: "paused"},
+		{name: "dot slug", slug: ".", status: "paused"},
+		{name: "dot dot slug", slug: "..", status: "paused"},
+		{name: "slug with a separator", slug: "a/b", status: "paused"},
+		{name: "slug ending in .md", slug: slug + ".md", status: "paused"},
+		{name: "no file", slug: slug, status: "paused"},
+		{name: "path is a folder", slug: slug, status: "paused", seed: func(t *testing.T, dir string) {
+			t.Helper()
+			if err := os.MkdirAll(filepath.Join(dir, slug+".md"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "file is a link", slug: slug, status: "paused", seed: func(t *testing.T, dir string) {
+			t.Helper()
+			target := filepath.Join(t.TempDir(), "target.md")
+			e2eWriteFile(t, target, "# T\n\n**Status:** in progress\n")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, filepath.Join(dir, slug+".md")); err != nil {
+				t.Skip("symlinks not available: ", err)
+			}
+		}},
+		{name: "status not in the list", slug: slug, status: "complete", seed: write("# T\n\n**Status:** in progress\n")},
+		{name: "no Status line", slug: slug, status: "paused", seed: write("# T\n\nBody only.\n")},
+		{name: "good file", slug: slug, status: "paused", seed: write("# T\n\n**Status:** in progress\n")},
+	}
+
+	type result struct {
+		status int
+		code   string
+		out    map[string]any
+	}
+	send := func(t *testing.T, h http.Handler, path string, st state, root string) result {
+		t.Helper()
+		repo := root
+		switch {
+		case st.long:
+			repo = strings.Repeat("r", maxDetailRepo+1)
+		case st.repo != "":
+			repo = st.repo
+		}
+		body := map[string]any{"repo": repo, "slug": st.slug}
+		if strings.HasSuffix(path, "-status") {
+			body["status"] = st.status
+		}
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := string(raw)
+		if st.big {
+			text += strings.Repeat(" ", maxMutationBody+1)
+		}
+		rec := postJSON(h, path, text, mutationHeader())
+		res := result{status: rec.Code}
+		var decoded map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &decoded); err != nil {
+			t.Fatalf("POST %s: body %q is not JSON: %v", path, rec.Body.String(), err)
+		}
+		if rec.Code == http.StatusOK {
+			delete(decoded, "message") // the text names the topic or the file
+			res.out = decoded
+			return res
+		}
+		errObj, _ := decoded["error"].(map[string]any)
+		res.code, _ = errObj["code"].(string)
+		return res
+	}
+
+	for _, kind := range []string{"status", "delete"} {
+		for _, st := range states {
+			t.Run(kind+" "+st.name, func(t *testing.T) {
+				captureStderr(t)
+				root := t.TempDir()
+				if st.seed != nil {
+					st.seed(t, filepath.Join(root, paths.DataDir, paths.PreplanSubdir))
+					st.seed(t, filepath.Join(root, paths.DataDir, paths.ResearchSubdir))
+				}
+				h := researchParityHandler(t, root)
+				preplan := send(t, h, "/api/preplan-"+kind, st, root)
+				research := send(t, h, "/api/research-"+kind, st, root)
+				if preplan.status != research.status || preplan.code != research.code {
+					t.Errorf("preplan route = %d %q; research route = %d %q; want the same", preplan.status, preplan.code, research.status, research.code)
+				}
+				if !reflect.DeepEqual(preplan.out, research.out) {
+					t.Errorf("preplan 200 body = %v; research 200 body = %v; want the same", preplan.out, research.out)
+				}
+			})
+		}
+	}
+}
+
+// TestDashboardResearchRoutesResearchOnly pins the states that only the research
+// routes know: a slug over 240 bytes, a notes folder, and a status of the
+// research list that the menu does not set.
+func TestDashboardResearchRoutesResearchOnly(t *testing.T) {
+	const slug = "2026-12-20-x"
+	root := t.TempDir()
+	dir := filepath.Join(root, paths.DataDir, paths.ResearchSubdir)
+	e2eWriteFile(t, filepath.Join(dir, slug+".md"), "# Research: x\n\n**Status:** in progress\n")
+	e2eWriteFile(t, filepath.Join(dir, slug+".notes", "w1.jsonl"), "{}\n")
+	h := researchParityHandler(t, root)
+	captureStderr(t)
+
+	t.Run("slug over 240 bytes", func(t *testing.T) {
+		got := e2ePost(t, h, "/api/research-status", map[string]string{"repo": root, "slug": strings.Repeat("a", 241), "status": "paused"}, http.StatusBadRequest, nil)
+		if got.Error.Message != "The slug field is longer than 240 bytes" || got.Error.Suggestion != "Send the slug of a research file of the list." {
+			t.Errorf("error = %+v", got.Error)
+		}
+	})
+	t.Run("status complete", func(t *testing.T) {
+		got := e2ePost(t, h, "/api/research-status", map[string]string{"repo": root, "slug": slug, "status": "complete"}, http.StatusBadRequest, nil)
+		if got.Error.Message != "Status complete is set only by the research check action" || got.Error.Suggestion != "Pick in progress or paused." {
+			t.Errorf("error = %+v", got.Error)
+		}
+	})
+	t.Run("status change", func(t *testing.T) {
+		var out tools.DashboardPreplanStatusOut
+		e2ePost(t, h, "/api/research-status", map[string]string{"repo": root, "slug": slug, "status": "paused"}, http.StatusOK, &out)
+		want := tools.DashboardPreplanStatusOut{Changed: true, Status: "paused", Message: "Set the research file " + slug + " to paused."}
+		if out != want {
+			t.Errorf("out = %+v; want %+v", out, want)
+		}
+	})
+	t.Run("delete removes the file and the notes folder", func(t *testing.T) {
+		var out tools.DashboardDeleteOut
+		e2ePost(t, h, "/api/research-delete", map[string]string{"repo": root, "slug": slug}, http.StatusOK, &out)
+		want := tools.DashboardDeleteOut{Deleted: true, Message: "Deleted the research file " + slug + " and its notes folder."}
+		if out != want {
+			t.Errorf("out = %+v; want %+v", out, want)
+		}
+		for _, p := range []string{slug + ".md", slug + ".notes"} {
+			if _, err := os.Lstat(filepath.Join(dir, p)); err == nil {
+				t.Errorf("%s is still there", p)
+			}
+		}
+	})
+	t.Run("delete again is already gone", func(t *testing.T) {
+		var out tools.DashboardDeleteOut
+		e2ePost(t, h, "/api/research-delete", map[string]string{"repo": root, "slug": slug}, http.StatusOK, &out)
+		want := tools.DashboardDeleteOut{AlreadyGone: true, Message: "The research file " + slug + " is already gone."}
+		if out != want {
+			t.Errorf("out = %+v; want %+v", out, want)
+		}
+	})
+}
+
 // runKeyText turns one History row key into the text that the tests of the
 // History delete route compare.
 func runKeyText(k tools.DashboardRunKey) string {
@@ -1594,6 +1894,8 @@ func TestHandler_DeleteDecodesWireShape(t *testing.T) {
 	for _, c := range []struct{ path, body string }{
 		{"/api/preplan-delete", `{"repo":"/repo/a","slug":"auth-flow","extra":1}`},
 		{"/api/preplan-status", `{"repo":"/repo/a","slug":"auth-flow","status":"paused","extra":1}`},
+		{"/api/research-delete", `{"repo":"/repo/a","slug":"2026-12-20-x","extra":1}`},
+		{"/api/research-status", `{"repo":"/repo/a","slug":"2026-12-20-x","status":"paused","extra":1}`},
 		{"/api/history-delete", `{"repo":"/repo/a","rows":[{"kind":"plan","branch":"b","endedAt":"t","extra":1}],"extra":1}`},
 		{"/api/wait-dismiss", `{"repo":"/repo/a","kind":"question","sessionId":"s1","toolUseId":"t1","extra":1}`},
 	} {
@@ -1601,8 +1903,8 @@ func TestHandler_DeleteDecodesWireShape(t *testing.T) {
 			t.Errorf("POST %s = %d; want 200 (body %q)", c.path, rec.Code, rec.Body.String())
 		}
 	}
-	if f.calls() != 4 {
-		t.Errorf("calls = %d; want 4", f.calls())
+	if f.calls() != 6 {
+		t.Errorf("calls = %d; want 6", f.calls())
 	}
 }
 
@@ -2022,6 +2324,8 @@ func TestHandler_WriteRoutesLogTheirName(t *testing.T) {
 	}{
 		{"preplan delete", "/api/preplan-delete", `{"repo":"/repo/a","slug":"x"}`},
 		{"preplan status", "/api/preplan-status", `{"repo":"/repo/a","slug":"x","status":"paused"}`},
+		{"research delete", "/api/research-delete", `{"repo":"/repo/a","slug":"x"}`},
+		{"research status", "/api/research-status", `{"repo":"/repo/a","slug":"x","status":"paused"}`},
 		{"history delete", "/api/history-delete", `{"repo":"/repo/a","rows":[{"kind":"plan","endedAt":"t"}]}`},
 		{"wait dismiss", "/api/wait-dismiss", `{"repo":"/repo/a","kind":"permission","sessionId":"s1"}`},
 	}
@@ -2055,6 +2359,8 @@ func TestHandler_NilActionFields(t *testing.T) {
 		{"cache clear", postJSON(h, "/api/cache-clear", `{"repo":"/repo/a"}`, mutationHeader()), "Cache clear is not available on this server"},
 		{"preplan delete", postJSON(h, "/api/preplan-delete", `{"repo":"/repo/a","slug":"x"}`, mutationHeader()), "Preplan delete is not available on this server"},
 		{"preplan status", postJSON(h, "/api/preplan-status", `{"repo":"/repo/a","slug":"x","status":"paused"}`, mutationHeader()), "Preplan status is not available on this server"},
+		{"research delete", postJSON(h, "/api/research-delete", `{"repo":"/repo/a","slug":"x"}`, mutationHeader()), "Research delete is not available on this server"},
+		{"research status", postJSON(h, "/api/research-status", `{"repo":"/repo/a","slug":"x","status":"paused"}`, mutationHeader()), "Research status is not available on this server"},
 		{"history delete", postJSON(h, "/api/history-delete", `{"repo":"/repo/a","rows":[]}`, mutationHeader()), "History delete is not available on this server"},
 		{"wait dismiss", postJSON(h, "/api/wait-dismiss", `{"repo":"/repo/a","kind":"permission","sessionId":"s1"}`, mutationHeader()), "Wait dismiss is not available on this server"},
 		{"setup fields", do(h, "GET", "/api/setup-fields", testHost, nil), "Setup fields is not available on this server"},

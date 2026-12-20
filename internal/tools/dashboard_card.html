@@ -301,7 +301,7 @@ button:disabled, #card.busy button { cursor: progress; opacity: .6; }
   var root = document.getElementById('card');
 
   // Kinds with their own texts. Each other kind (ship, execute) uses the
-  // texts of a run. live is the status that polls. states maps a status to
+  // texts of a run. live is the status that polls, or the list of them. states maps a status to
   // its label and class; ended does the same for a final card and comes first.
   var KINDS = {
     plan: {
@@ -322,6 +322,19 @@ button:disabled, #card.busy button { cursor: progress; opacity: .6; }
       },
       ended: { 'in progress': ['In progress', 'stopped'] },
       hints: { paused: 'Run preplan again to continue', planned: 'A plan uses this topic' }
+    },
+    research: {
+      live: ['in progress', 'polishing'],
+      end: 'End of research',
+      states: {
+        'in progress': ['In progress', 'running'],
+        polishing: ['Polishing', 'running'],
+        complete: ['Complete', 'completed'],
+        partial: ['Partial', 'stopped'],
+        paused: ['Paused', 'stopped'],
+        unknown: ['Unknown', 'unknown']
+      },
+      hints: { paused: 'Run research again to continue' }
     }
   };
   var SECTION_CLASS = { filled: 'completed', next: 'in_progress', empty: 'pending', 'not read': 'pending' };
@@ -404,7 +417,7 @@ button:disabled, #card.busy button { cursor: progress; opacity: .6; }
   function cardOf(res) {
     var out = res && res.structuredContent;
     if (!out || typeof out !== 'object') { return null; }
-    if (out.kind === 'preplan') { return typeof out.topic === 'string' ? out : null; }
+    if (out.kind === 'preplan' || out.kind === 'research') { return typeof out.topic === 'string' ? out : null; }
     return typeof out.runId === 'string' ? out : null;
   }
 
@@ -423,7 +436,7 @@ button:disabled, #card.busy button { cursor: progress; opacity: .6; }
   // isLive is true while the status of the card can change without a user action.
   function isLive(out) {
     var kind = own(KINDS, out.kind);
-    return out.status === (kind ? kind.live : 'running');
+    return [].concat(kind ? kind.live : 'running').indexOf(out.status) !== -1;
   }
 
   // stoppedRun is true for an end card whose run state still says running.
@@ -550,7 +563,7 @@ button:disabled, #card.busy button { cursor: progress; opacity: .6; }
     return '<div class="meta">' + pairs.map(function (p) { return '<span>' + p[0] + ': ' + esc(p[1]) + '</span>'; }).join('') + '</div>';
   }
 
-  // runBody, planBody and topicBody give the card below the name line.
+  // runBody, planBody, topicBody and researchBody give the card below the name line.
   function runBody(out) {
     var ended = out.completedAt ? out.completedAt : (stoppedRun(out) ? STOPPED : 'Running');
     return metaHTML([['Branch', out.branch], ['Started', out.startedAt], ['Completed', ended]]) +
@@ -589,6 +602,18 @@ button:disabled, #card.busy button { cursor: progress; opacity: .6; }
       chipsHTML('Open questions', open != null ? [open ? open + ' open' : 'none'] : null, NOT_READ);
   }
 
+  function researchBody(out) {
+    var q = out.subQuestions;
+    var started = out.startedAt ? String(out.startedAt).slice(0, 16).replace('T', ' ') : NOT_READ;
+    var pairs = [['Started', started], ['File', out.researchFile || NOT_READ]];
+    // The command is plain text: this view refuses a link.
+    if (out.resume) { pairs.push(['Resume', out.resume]); }
+    return metaHTML(pairs) +
+      chipsHTML('Sub-questions', q ? ['answered ' + q.answered, 'gap ' + q.gap, 'open ' + q.open] : null, NOT_READ) +
+      chipsHTML('Sources', out.sources != null ? [String(out.sources)] : null, NOT_READ) +
+      chipsHTML('Validation', out.validation ? [out.validation] : null, NOT_RECORDED);
+  }
+
   // footText gives the footer text of a card.
   function footText(out) {
     var kind = own(KINDS, out.kind);
@@ -613,7 +638,7 @@ button:disabled, #card.busy button { cursor: progress; opacity: .6; }
   }
 
   function draw(out, note) {
-    var topic = out.kind === 'preplan';
+    var topic = out.kind === 'preplan' || out.kind === 'research';
     var name = topic ? out.topic : out.runId;
     var dur = topic ? '' : duration(out);
     var html = '<div class="head">' +
@@ -622,7 +647,7 @@ button:disabled, #card.busy button { cursor: progress; opacity: .6; }
       (dur ? '<span class="dur" title="Run time">' + CLOCK + esc(dur) + '</span>' : '') +
       '</div>' +
       '<span class="run" title="' + esc(name) + '">' + esc(name) + '</span>' +
-      (topic ? topicBody(out) : out.kind === 'plan' ? planBody(out) : runBody(out));
+      (out.kind === 'preplan' ? topicBody(out) : out.kind === 'research' ? researchBody(out) : out.kind === 'plan' ? planBody(out) : runBody(out));
     if (note) { html += '<p class="note">' + esc(note) + '</p>'; }
     html += '<div class="foot"><span class="hint">' + footText(out) + '</span>' +
       '<button type="button" data-action="refresh">' + REFRESH_ICON + 'Refresh</button></div>';
@@ -646,7 +671,7 @@ button:disabled, #card.busy button { cursor: progress; opacity: .6; }
   // apply draws a card and moves to polling or stopped by the refresh rules.
   function apply(out) {
     view.last = out;
-    view.subject = out.kind === 'preplan' ? { topic: out.topic } : { runId: out.runId };
+    view.subject = out.kind === 'preplan' ? { topic: out.topic } : out.kind === 'research' ? { research: out.topic } : { runId: out.runId };
     view.final = !!out.final;
     // final wins over snapshot: an end card is never a snapshot card.
     view.snapshot = !!out.snapshot && !out.final;

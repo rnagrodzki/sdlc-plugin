@@ -86,8 +86,8 @@ var (
 )
 
 // Options configures Serve. Every function field is required except Stop,
-// Archive, ClearCache, DeletePreplan, SetPreplanStatus, DeleteRuns,
-// DismissWait, RunDetail, SessionDetail, ItemGet, ItemSave and ItemDelete. A route whose function field is nil answers 500 with a
+// Archive, ClearCache, DeletePreplan, SetPreplanStatus, DeleteResearch,
+// SetResearchStatus, DeleteRuns, DismissWait, RunDetail, SessionDetail, ItemGet, ItemSave and ItemDelete. A route whose function field is nil answers 500 with a
 // suggestion instead of failing at start.
 type Options struct {
 	Port    int
@@ -122,6 +122,13 @@ type Options struct {
 	// (production: tools.DashboardSetPreplanStatus). POST /api/preplan-status
 	// calls it.
 	SetPreplanStatus func(root, slug, status string) (tools.DashboardPreplanStatusOut, error)
+	// DeleteResearch deletes one research file and its notes folder
+	// (production: tools.DashboardDeleteResearch). POST /api/research-delete
+	// calls it.
+	DeleteResearch func(root, slug string) (tools.DashboardDeleteOut, error)
+	// SetResearchStatus sets the Status line of one research file (production:
+	// tools.DashboardSetResearchStatus). POST /api/research-status calls it.
+	SetResearchStatus func(root, slug, status string) (tools.DashboardPreplanStatusOut, error)
 	// DeleteRuns deletes History rows of runs.jsonl (production:
 	// tools.DashboardDeleteRuns). POST /api/history-delete calls it.
 	DeleteRuns func(root string, rows []tools.DashboardRunKey) (tools.DashboardDeleteOut, error)
@@ -173,6 +180,8 @@ func WithToolRoutes(o Options, clearCache func(root, serverLog string, now time.
 	}
 	o.DeletePreplan = tools.DashboardDeletePreplan
 	o.SetPreplanStatus = tools.DashboardSetPreplanStatus
+	o.DeleteResearch = tools.DashboardDeleteResearch
+	o.SetResearchStatus = tools.DashboardSetResearchStatus
 	o.DeleteRuns = tools.DashboardDeleteRuns
 	o.DismissWait = tools.DashboardDismissWait
 	o.RunDetail = tools.DashboardRunDetail
@@ -361,6 +370,8 @@ func newHandler(ctx context.Context, o Options, token string, pid int, startedAt
 	h.mux.HandleFunc("POST /api/cache-clear", h.serveCacheClear)
 	h.mux.HandleFunc("POST /api/preplan-delete", h.servePreplanDelete)
 	h.mux.HandleFunc("POST /api/preplan-status", h.servePreplanStatus)
+	h.mux.HandleFunc("POST /api/research-delete", h.serveResearchDelete)
+	h.mux.HandleFunc("POST /api/research-status", h.serveResearchStatus)
 	h.mux.HandleFunc("POST /api/history-delete", h.serveHistoryDelete)
 	h.mux.HandleFunc("POST /api/wait-dismiss", h.serveWaitDismiss)
 	h.mux.HandleFunc("POST /api/setup-save", h.serveSetupSave)
@@ -592,6 +603,19 @@ type preplanStatusRequest struct {
 	Status string `json:"status"`
 }
 
+// researchDeleteRequest is the JSON body of POST /api/research-delete.
+type researchDeleteRequest struct {
+	Repo string `json:"repo"`
+	Slug string `json:"slug"`
+}
+
+// researchStatusRequest is the JSON body of POST /api/research-status.
+type researchStatusRequest struct {
+	Repo   string `json:"repo"`
+	Slug   string `json:"slug"`
+	Status string `json:"status"`
+}
+
 // historyDeleteRequest is the JSON body of POST /api/history-delete. Rows
 // names the History rows to delete.
 type historyDeleteRequest struct {
@@ -742,6 +766,25 @@ func (h *handler) servePreplanStatus(w http.ResponseWriter, r *http.Request) {
 		func(req preplanStatusRequest) string { return req.Repo },
 		func(root string, req preplanStatusRequest) (any, error) {
 			return h.o.SetPreplanStatus(root, req.Slug, req.Status)
+		})
+}
+
+// serveResearchDelete deletes one research file and its notes folder of a
+// registered repo (serveWrite). A file that is already gone is a 200 with
+// alreadyGone.
+func (h *handler) serveResearchDelete(w http.ResponseWriter, r *http.Request) {
+	serveWrite(h, w, r, "Research delete", h.o.DeleteResearch != nil,
+		func(req researchDeleteRequest) string { return req.Repo },
+		func(root string, req researchDeleteRequest) (any, error) { return h.o.DeleteResearch(root, req.Slug) })
+}
+
+// serveResearchStatus sets the Status line of one research file of a
+// registered repo (serveWrite).
+func (h *handler) serveResearchStatus(w http.ResponseWriter, r *http.Request) {
+	serveWrite(h, w, r, "Research status", h.o.SetResearchStatus != nil,
+		func(req researchStatusRequest) string { return req.Repo },
+		func(root string, req researchStatusRequest) (any, error) {
+			return h.o.SetResearchStatus(root, req.Slug, req.Status)
 		})
 }
 
@@ -907,7 +950,7 @@ func writeArchiveError(w http.ResponseWriter, err error) {
 }
 
 // writeDeleteError maps an error of Options.DeletePreplan,
-// SetPreplanStatus, DeleteRuns or DismissWait to a status and
+// SetPreplanStatus, DeleteResearch, SetResearchStatus, DeleteRuns or DismissWait to a status and
 // a code. A DomainError is a 400 with code BAD_REQUEST. A DataError, an
 // InfraError and any other error is a 500 with code DELETE_FAILED; it is also
 // written to the server log, and a missing Suggestion becomes suggestReadLog.

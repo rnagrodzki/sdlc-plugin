@@ -28,7 +28,7 @@ const (
 const cardTopicStarted = "**Started:** 2026-12-12T09:02:00Z\n"
 
 // cardSubjectSuggestion is the Suggestion of the both-set and none-set errors.
-const cardSubjectSuggestion = "Send runId for a ship, execute or plan run, or topic for a preplan topic."
+const cardSubjectSuggestion = "Send runId for a ship, execute or plan run, topic for a preplan topic, or research for a research file."
 
 // cardTopicNext is the Next text of a topic card for a client that shows no
 // card view.
@@ -102,15 +102,15 @@ func wantCardText(t *testing.T, out DashboardCardTopicOut, lines ...string) {
 }
 
 // TestDashboardCard_Subject covers the rows of the input table over the
-// registered tool: exactly one of runId and topic, where a blank or whitespace
+// registered tool: exactly one of runId, topic and research, where a blank or whitespace
 // value counts as not sent.
 func TestDashboardCard_Subject(t *testing.T) {
 	root := cardRepo(t)
 	t.Setenv(t3.EnvThreadID, "")
 	writeCardRun(t, root, cardShipID, cardShipState())
 	writePreplanTopic(t, root, cardTopicFileName, cardTopicBody(preplanStatusInProgress, nil))
-	both := cardErrText("domain", `use runId or topic, not both: runId "`+cardShipID+`", topic "login code"`, cardSubjectSuggestion)
-	none := cardErrText("domain", "runId or topic is required", cardSubjectSuggestion)
+	both := cardErrText("domain", `use exactly one of runId, topic, research: runId, topic`, cardSubjectSuggestion)
+	none := cardErrText("domain", "runId, topic or research is required", cardSubjectSuggestion)
 	for _, tc := range []struct {
 		name string
 		args map[string]any

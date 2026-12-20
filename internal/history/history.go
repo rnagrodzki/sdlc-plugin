@@ -37,6 +37,9 @@ import (
 // shipHistoryPlanFields): the linked plan file, its start time and its start
 // to done duration. PlanStartedAt and PlanDurationMs are omitempty for the
 // same reason as the three fields above.
+//
+// Phases and Issues are omitempty too: a row written before they existed
+// decodes with both nil.
 type RunRecord struct {
 	Timestamp      string   `json:"ts"`
 	Skill          string   `json:"skill"`
@@ -52,6 +55,24 @@ type RunRecord struct {
 	PlanDurationMs int64    `json:"plan_duration_ms,omitempty"` // ship rows: plan start to plan done
 	StartedAt      string   `json:"started_at,omitempty"`
 	LastModifiedAt string   `json:"last_modified_at,omitempty"`
+	Phases         []Phase  `json:"phases,omitempty"` // one entry for each phase; a plan row has one
+	Issues         *Issues  `json:"issues,omitempty"` // ship rows with a review only
+}
+
+// Phase is the time of one phase of a run. WaitMs is the part of DurationMs
+// that the run spent waiting for the user. It is nil when no split was saved,
+// so a row then shows only its total time.
+type Phase struct {
+	Name       string `json:"name"`
+	DurationMs int64  `json:"duration_ms"`
+	WaitMs     *int64 `json:"wait_ms,omitempty"`
+}
+
+// Issues counts the review findings of a ship run.
+type Issues struct {
+	Found    int `json:"found"`
+	Fixed    int `json:"fixed"`
+	LeftOpen int `json:"left_open"`
 }
 
 // DeferredIssue is a problem deferred from a pipeline run for later triage.

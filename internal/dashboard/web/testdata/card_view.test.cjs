@@ -462,6 +462,21 @@ function topicCard(changes) {
   }, changes);
 }
 
+// researchCard returns a card of a research file.
+function researchCard(changes) {
+  return Object.assign({
+    kind: 'research',
+    topic: 'vector databases',
+    researchFile: '2026-12-20-vector-databases.md',
+    status: 'in progress',
+    final: false,
+    startedAt: '2026-12-20T13:57:00Z',
+    subQuestions: { answered: 4, gap: 1, open: 0 },
+    sources: 23,
+    validation: 'not checked',
+  }, changes);
+}
+
 // drawn returns a host that shows the card out.
 async function drawn(out) {
   const h = await start();
@@ -525,9 +540,88 @@ describe('labels of plan and topic cards', () => {
   });
 });
 
+describe('labels of research cards', () => {
+  const live = {};
+  const snapshot = { snapshot: true };
+  const final = { final: true };
+  const end = 'End of research';
+  const rows = [
+    // [status, state, footer, timers, label, class]
+    ...[['in progress', 'In progress', 'running'], ['polishing', 'Polishing', 'running']].flatMap(([status, label, cls]) => [
+      [status, live, 'Updates every 15 s', 1, label, cls],
+      [status, snapshot, 'Snapshot — does not update', 0, label, cls],
+      [status, final, end, 0, label, cls],
+    ]),
+    ...[['complete', 'Complete', 'completed', end], ['partial', 'Partial', 'stopped', end], ['paused', 'Paused', 'stopped', 'Run research again to continue'], ['unknown', 'Unknown', 'unknown', end]]
+      .flatMap(([status, label, cls, finalFooter]) => [
+        [status, live, 'Updates stopped', 0, label, cls],
+        [status, snapshot, 'Snapshot — does not update', 0, label, cls],
+        [status, final, finalFooter, 0, label, cls],
+      ]),
+  ];
+  for (const [status, state, footer, timers, label, cls] of rows) {
+    test(`research, ${status}, ${Object.keys(state)[0] || 'live'}: ${label}, ${footer}`, async () => {
+      const h = await drawn(researchCard(Object.assign({ status }, state)));
+      assert.ok(h.root.innerHTML.includes(`<span class="status ${cls}">${label}</span>`));
+      assert.ok(h.root.innerHTML.includes(`<span class="hint">${footer}</span>`));
+      assert.equal(h.root.className, 'st-' + cls);
+      assert.equal(h.timers.size, timers);
+      assert.ok(!h.root.innerHTML.includes(STOPPED), 'the ship text is not for this kind');
+    });
+  }
+
+  test('a live research stops to poll when its status changes', async () => {
+    const h = await drawn(researchCard());
+    h.fireTimer();
+    await reply(h, { result: result(researchCard({ status: 'complete' })) });
+    assert.match(h.root.innerHTML, /Complete/);
+    assert.equal(h.timers.size, 0);
+  });
+
+  test('a research result with no topic is a card error', async () => {
+    const h = await drawn(researchCard({ topic: undefined, runId: RUN_ID }));
+    assert.match(h.root.innerHTML, /^<p class="note">Card error: /);
+  });
+});
+
+describe('research card body', () => {
+  test('name, meta, counts, sources and validation', async () => {
+    const out = (await drawn(researchCard())).root.innerHTML;
+    assert.ok(out.includes('<span class="run" title="vector databases">vector databases</span>'));
+    assert.ok(out.includes('<span>Started: 2026-12-20 13:57</span>'));
+    assert.ok(out.includes('<span>File: 2026-12-20-vector-databases.md</span>'));
+    assert.ok(!out.includes('Resume:'));
+    const h = await drawn(researchCard());
+    assert.match(section(h, 'Sub-questions'), /answered 4.*gap 1.*open 0/);
+    assert.match(section(h, 'Sources'), /<span class="chip">23<\/span>/);
+    assert.match(section(h, 'Validation'), /not checked/);
+  });
+
+  test('a paused file shows the resume command as plain text', async () => {
+    const out = (await drawn(researchCard({ status: 'paused', resume: '/sdlc:research --topic "vector databases"' }))).root.innerHTML;
+    assert.ok(out.includes('<span>Resume: /sdlc:research --topic &quot;vector databases&quot;</span>'));
+    assert.ok(!out.includes('<a '));
+  });
+
+  test('a research with no new field renders the markers', async () => {
+    const h = await drawn(researchCard({ startedAt: undefined, subQuestions: undefined, sources: undefined, validation: undefined }));
+    assert.ok(h.root.innerHTML.includes('<span>Started: Not read.</span>'));
+    assert.match(section(h, 'Sub-questions'), /Not read\./);
+    assert.match(section(h, 'Sources'), /Not read\./);
+    assert.match(section(h, 'Validation'), /Not recorded\./);
+  });
+
+  test('the research text is escaped', async () => {
+    const out = (await drawn(researchCard({ topic: '<b>x</b>', validation: '<i>y</i>' }))).root.innerHTML;
+    assert.ok(!out.includes('<b>x</b>') && !out.includes('<i>y</i>'));
+    assert.ok(out.includes('&lt;b&gt;x&lt;/b&gt;') && out.includes('&lt;i&gt;y&lt;/i&gt;'));
+  });
+});
+
 describe('refresh of plan and topic cards', () => {
   const cases = [
     ['topic', topicCard, { topic: 'login code' }],
+    ['research', researchCard, { research: 'vector databases' }],
     ['plan run', planCard, { runId: PLAN_ID }],
   ];
   for (const [name, make, subject] of cases) {
