@@ -1,4 +1,4 @@
-// The 5 workflow changes of the Home page and their product pages.
+// The workflow changes of the Home page and their product pages.
 // The slugs are final: routes and links use them. The titles are draft copy.
 // Tasks 15 and 24 fill `claims` and `media`. An entry gets a product page only
 // when it has 1 or more claims (isRoutable in src/lib/assets.mjs).
@@ -38,23 +38,40 @@ export const features = [
       { text: 'Each client that supports MCP Apps shows a run card in the chat at the start and at the end of a run, and in a ship run also after execute, review and pr', doc: 'docs/dashboard.md#the-dashboard_card-tool' },
       { text: 'A plan run shows a card with the steps setup, explore, draft, review and finalize, its review rounds and its guardrail counts', doc: 'docs/dashboard.md#the-dashboard_card-tool' },
       { text: 'A preplan topic shows a card with its filled sections, its proposals, its open questions, its working notes and the plan that used it', doc: 'docs/dashboard.md#the-dashboard_card-tool' },
+      { text: 'A research file shows a card with its status, its sub-question counts and its source count', doc: 'docs/dashboard.md#the-dashboard_card-tool' },
       { text: 'The ship card lists each wave of the execute step with its task count', doc: 'docs/dashboard.md#the-dashboard_card-tool' },
       { text: 'A client with no card support gets the same card as text, with a link to the run on the dashboard page', doc: 'docs/dashboard.md#the-dashboard_card-tool' },
       { text: 'Filter, select, edit and delete deferred items and failure log entries in the Activity tab', doc: 'docs/dashboard.md#activity-tab-items' },
+      { text: 'The Research tab lists the research files of every repo, with their status', doc: 'docs/dashboard.md#what-it-shows' },
+      { text: 'The Stats tab counts items, pipelines, skill starts, phase times and issues for every repo', doc: 'docs/dashboard.md#stats-tab' },
       { text: 'Opens in a T3 Code preview tab', doc: 'docs/dashboard.md#t3-code' },
       { text: 'Open it with one command', doc: 'docs/skills/dashboard.md' },
     ],
   },
   {
     slug: 'stats',
-    title: 'Know what each run cost',
-    summary: 'Each run records how long every step took.',
-    description: 'Near the end of a run, ship writes a run report from the ship state, the execute state and the learnings of the run.',
+    title: 'Know where the time goes',
+    summary: 'The Stats tab counts items, skill starts, phase times and issues for every repo.',
+    description: 'The Stats tab of the dashboard reads the run history, the usage log and the item files of each registered repo. Near the end of a run, ship also writes a run report from the ship state, the execute state and the learnings of the run.',
     media: ['dashboard-stats'],
     claims: [
       { text: 'The dashboard lists the duration of each finished run, with the plan and ship time', doc: 'docs/dashboard.md#what-it-shows' },
       { text: 'A run report records the step timings, the review waves and the self-healing changes of a run', doc: 'docs/skills/ship/state-and-trace.md#run-report' },
       { text: 'Learnings stats count the recorded lessons by category and by skill', doc: 'docs/skills/harden/learnings.md#learnings-stats' },
+      { text: 'The Stats tab shows the open and closed deferred items of the last 12 weeks, and the oldest open items of severity high or critical', doc: 'docs/dashboard.md#stats-tab' },
+      { text: 'The Stats tab splits the time of each plan and ship phase into work and wait', doc: 'docs/dashboard.md#stats-tab' },
+      { text: 'The stats skill opens the Stats tab, then offers to triage the open deferred items', doc: 'docs/skills/stats.md' },
+    ],
+  },
+  {
+    slug: 'research',
+    title: 'Research with checked sources',
+    summary: 'Each claim carries a quote from its source.',
+    description: 'The research skill stores one research file, checks each quote, and lists each gap.',
+    media: [],
+    claims: [
+      { text: 'Each claim has a source id and a quote', doc: 'docs/skills/research/validation.md' },
+      { text: 'Preplan and plan call research for outside facts', doc: 'docs/skills/research/caller-call.md' },
     ],
   },
   {

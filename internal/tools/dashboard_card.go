@@ -24,10 +24,11 @@ import (
 // ---------------------------------------------------------------------------
 
 // DashboardCardIn is the input for the dashboard_card tool. Exactly one of
-// RunID and Topic is set (dashboardCardCheckSubject).
+// RunID, Topic and Research is set (dashboardCardSubject).
 type DashboardCardIn struct {
-	RunID    string `json:"runId,omitempty" jsonschema_description:"Plain text: the state file name of a ship, execute or plan run, without .json: ship-, execute- or plan-, then 1 to 200 characters of A-Z a-z 0-9 . _ -. Send runId or topic, not both: a blank value counts as not sent. Example: ship-feat-x-20261116T175538Z"`
-	Topic    string `json:"topic,omitempty" jsonschema_description:"Plain text: the name of a preplan topic, one line, 1 to 50 characters, with at least one ASCII letter or digit. The topic file must exist. Send runId or topic, not both: a blank value counts as not sent. Example: login code"`
+	RunID    string `json:"runId,omitempty" jsonschema_description:"Plain text: the state file name of a ship, execute or plan run, without .json: ship-, execute- or plan-, then 1 to 200 characters of A-Z a-z 0-9 . _ -. Send exactly one of runId, topic, research: a blank value counts as not sent. Example: ship-feat-x-20261116T175538Z"`
+	Topic    string `json:"topic,omitempty" jsonschema_description:"Plain text: the name of a preplan topic, one line, 1 to 50 characters, with at least one ASCII letter or digit. The topic file must exist. Send exactly one of runId, topic, research: a blank value counts as not sent. Example: login code"`
+	Research string `json:"research,omitempty" jsonschema_description:"Plain text, the topic of a research file, one line, 1 to 50 characters, with at least one ASCII letter or digit. Send exactly one of runId, topic, research. A blank value counts as not sent. Example: vector databases"`
 	Final    bool   `json:"final,omitempty" jsonschema_description:"Plain JSON bool. true for the end card of a run or a topic: the view does not refresh. A ship or execute run whose state still says running then shows as stopped, resumable, and such a plan run shows as not finished. Omitted: the start card, which refreshes while the run runs or the topic is in progress. Example: true"`
 	Snapshot bool   `json:"snapshot,omitempty" jsonschema_description:"Plain JSON bool. true for a middle card: the view draws the run or the topic once and does not refresh. final wins when both are true. Omitted: a live card. Example: true"`
 }
@@ -116,9 +117,10 @@ var dashboardCardHTML string
 var dashboardCardNetworkRe = regexp.MustCompile(`(?i)\bsrc\s*=|\bhref\s*=\s*["']?\s*(https?:|//)|\bfetch\s*\(|XMLHttpRequest`)
 
 // dashboardCardDescription is the MCP description of dashboard_card.
-const dashboardCardDescription = "Show one ship, execute or plan run, or one preplan topic, as an MCP App card (view ui://sdlc/dashboard-card) in a client that supports MCP Apps. A process in a T3 Code thread (T3CODE_THREAD_ID set) also counts as such a client, whatever capabilities the client announces. Other clients get the card as a text block. Requires: exactly one of runId, topic; a blank value counts as not sent. Optional: final (end card), snapshot (middle card, no refresh). Call it at the start and at the end of a preplan dialogue, a plan run or a standalone execute run, and of a top-level ship run also after the execute, review and pr steps. Writes nothing. A bearer token, JWT, cookie, cloud id or email address in a branch, a plan file name, a summary, a text card or an error is masked." +
+const dashboardCardDescription = "Show one ship, execute or plan run, one preplan topic, or one research file, as an MCP App card (view ui://sdlc/dashboard-card) in a client that supports MCP Apps. A process in a T3 Code thread (T3CODE_THREAD_ID set) also counts as such a client, whatever capabilities the client announces. Other clients get the card as a text block. Requires: exactly one of runId, topic, research; a blank value counts as not sent. Optional: final (end card), snapshot (middle card, no refresh). Call it at the start and at the end of a preplan dialogue, a plan run or a standalone execute run, and of a top-level ship run also after the execute, review and pr steps. Writes nothing. A bearer token, JWT, cookie, cloud id or email address in a branch, a plan file name, a summary, a text card or an error is masked." +
 	"\n\nFor a run: reads the run state files in <main-worktree>/.sdlc-v2/runs, the evidence folder of a plan run and the dashboard server record, and probes that server over loopback HTTP. Returns summary, runId, kind, branch, status, startedAt, completedAt, steps and issues. A plan run also gives planFile (the file name only, without its folder), guardrails and findings, durationMs on each finished step, and rounds on the review step. A client with no card also gets the dashboard link of the run when the dashboard runs. Errors for a run: DomainError for a bad runId, a missing run, or a run of another T3 thread. DataError when the run is not found and some run files could not be read, or, in a T3 Code thread, when the run stores a t3ThreadId that is not a string. InfraError when the runs folder cannot be listed. A dashboard server record that cannot be read is not an error: the text card says that the link is unavailable." +
-	"\n\nFor a topic: reads the one topic file in <main-worktree>/.sdlc-v2/preplan, at most " + dashboardDeleteReadMaxText + ", and never creates one. Reads no server record and gives no dashboard link. Returns summary, kind (preplan), topic, topicFile, status (in progress, ready for plan, paused, planned or unknown), planFile (the absolute path from the Plan line, masked, then cut at 4096 bytes with a cut marker: not the file name that a run card gives), workingNotes (at most 20 notes; each text masked, then cut at 500 bytes with a cut marker) and workingNotesLeft, startedAt, sections (the name and the status of each one), proposals (pass, kept and dropped counts) and openQuestions. A file that plan_support preplan_check refuses for a missing Status and Started line still gives a card, with status unknown. Errors for a topic: DomainError for a bad name, no file, or a file that is not regular. DataError for two matching files or a file over " + dashboardDeleteReadMaxText + ". InfraError when the folder or the file cannot be read, or the folder holds too many names. A code fence that is open at the end of the topic file is not an error: the last sentence of summary is the warning, and the sections after the fence have the status not read."
+	"\n\nFor a topic: reads the one topic file in <main-worktree>/.sdlc-v2/preplan, at most " + dashboardDeleteReadMaxText + ", and never creates one. Reads no server record and gives no dashboard link. Returns summary, kind (preplan), topic, topicFile, status (in progress, ready for plan, paused, planned or unknown), planFile (the absolute path from the Plan line, masked, then cut at 4096 bytes with a cut marker: not the file name that a run card gives), workingNotes (at most 20 notes; each text masked, then cut at 500 bytes with a cut marker) and workingNotesLeft, startedAt, sections (the name and the status of each one), proposals (pass, kept and dropped counts) and openQuestions. A file that plan_support preplan_check refuses for a missing Status and Started line still gives a card, with status unknown. Errors for a topic: DomainError for a bad name, no file, or a file that is not regular. DataError for two matching files or a file over " + dashboardDeleteReadMaxText + ". InfraError when the folder or the file cannot be read, or the folder holds too many names. A code fence that is open at the end of the topic file is not an error: the last sentence of summary is the warning, and the sections after the fence have the status not read." +
+	"\n\nFor a research file: reads the newest research file of the topic in <main-worktree>/.sdlc-v2/research, at most " + dashboardCardResearchMaxText + ", and never creates one. A topic with more than one file gives the newest: a fresh run of the research skill adds a suffix on purpose. Reads no server record and gives no dashboard link. Returns summary, kind (research), topic, researchFile, status, startedAt, subQuestions (answered, gap and open counts), sources, validation and, for a paused file, resume. Errors for a research file: DomainError for a bad name, no file, or a file that is not regular. DataError for a file over " + dashboardCardResearchMaxText + ". InfraError when the folder or the file cannot be read. A code fence that is open at the end of the file is not an error: the last sentence of summary is the warning."
 
 // dashboardCardCheckView returns an error when html is larger than
 // dashboardCardMaxHTML or has text that dashboardCardNetworkRe matches.
@@ -284,22 +286,41 @@ func dashboardCardShowsView(ctx mcpserver.Ctx, threadID string) bool {
 	return ctx.SupportsMCPApps() || threadID != ""
 }
 
-// dashboardCardIsTopic reports whether in asks for a topic card. It returns a
-// DomainError unless exactly one of runId and topic is set. A blank or
-// whitespace value counts as not sent.
-func dashboardCardIsTopic(in DashboardCardIn) (bool, error) {
-	const suggestion = "Send runId for a ship, execute or plan run, or topic for a preplan topic."
-	hasRun, hasTopic := strings.TrimSpace(in.RunID) != "", strings.TrimSpace(in.Topic) != ""
-	switch {
-	case hasRun && hasTopic:
-		return false, &mcpserver.DomainError{
-			Msg:        fmt.Sprintf("use runId or topic, not both: runId %q, topic %q", in.RunID, in.Topic),
-			Suggestion: suggestion,
+// The values of dashboardCardSubject.
+const (
+	dashboardCardSubjectRun      = "run"
+	dashboardCardSubjectTopic    = "topic"
+	dashboardCardSubjectResearch = "research"
+)
+
+// dashboardCardSubject returns the subject that in asks for: run, topic or
+// research. It returns a DomainError unless exactly one of runId, topic and
+// research is set. A blank or whitespace value counts as not sent. The error
+// of two or three fields names the fields, never their values.
+func dashboardCardSubject(in DashboardCardIn) (string, error) {
+	const suggestion = "Send runId for a ship, execute or plan run, topic for a preplan topic, or research for a research file."
+	var sent []string
+	subject := ""
+	for _, f := range []struct{ name, value, subject string }{
+		{"runId", in.RunID, dashboardCardSubjectRun},
+		{"topic", in.Topic, dashboardCardSubjectTopic},
+		{"research", in.Research, dashboardCardSubjectResearch},
+	} {
+		if strings.TrimSpace(f.value) != "" {
+			sent = append(sent, f.name)
+			subject = f.subject
 		}
-	case !hasRun && !hasTopic:
-		return false, &mcpserver.DomainError{Msg: "runId or topic is required", Suggestion: suggestion}
 	}
-	return hasTopic, nil
+	switch len(sent) {
+	case 0:
+		return "", &mcpserver.DomainError{Msg: "runId, topic or research is required", Suggestion: suggestion}
+	case 1:
+		return subject, nil
+	}
+	return "", &mcpserver.DomainError{
+		Msg:        "use exactly one of runId, topic, research: " + strings.Join(sent, ", "),
+		Suggestion: suggestion,
+	}
 }
 
 // dashboardCardMaskError returns err with the secrets in its message and its
@@ -318,18 +339,22 @@ func dashboardCardMaskError(err error) error {
 }
 
 // dashboardCardCall checks the subject of in and returns the card of that
-// subject: a DashboardCardOut for a run (dashboardCard) or a
-// DashboardCardTopicOut for a topic (dashboardCardTopic). threadID and
+// subject: a DashboardCardOut for a run (dashboardCard), a
+// DashboardCardTopicOut for a topic (dashboardCardTopic) or a
+// DashboardCardResearchOut for a research file (dashboardCardResearch). threadID and
 // showsView are the same as in dashboardCard. Secrets in an error are masked.
 func dashboardCardCall(root, threadID string, showsView bool, in DashboardCardIn) (any, error) {
-	isTopic, err := dashboardCardIsTopic(in)
+	subject, err := dashboardCardSubject(in)
 	if err != nil {
 		return nil, dashboardCardMaskError(err)
 	}
 	var out any
-	if isTopic {
+	switch subject {
+	case dashboardCardSubjectTopic:
 		out, err = dashboardCardTopic(root, showsView, in)
-	} else {
+	case dashboardCardSubjectResearch:
+		out, err = dashboardCardResearch(root, showsView, in)
+	default:
 		out, err = dashboardCard(root, threadID, showsView, in)
 	}
 	if err != nil {
@@ -880,7 +905,7 @@ func RegisterDashboardCardTools(s *mcpserver.Server) {
 			OpenWorld:   false, // the only HTTP call is the loopback health probe of the local dashboard server
 		},
 		mcpserver.UIResource{URI: dashboardCardViewURI, Name: "dashboard-card", HTML: dashboardCardHTML},
-		// The output type is any: a run and a topic have two shapes, and each
+		// The output type is any: a run, a topic and a research file have three shapes, and each
 		// result has only the fields of its own type.
 		func(ctx mcpserver.Ctx, in DashboardCardIn) (any, error) {
 			// Same root as the dashboard tool: the main worktree, so a

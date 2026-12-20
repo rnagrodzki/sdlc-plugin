@@ -94,6 +94,9 @@ var tabs = {
   activity: { tab: byId('tab-activity'), panel: byId('panel-activity'), count: byId('n-activity') },
   history: { tab: byId('tab-history'), panel: byId('panel-history'), count: byId('n-history') },
   preplans: { tab: byId('tab-preplans'), panel: byId('panel-preplans'), count: byId('n-preplans') },
+  research: { tab: byId('tab-research'), panel: byId('panel-research'), count: byId('n-research') },
+  // The Stats tab has no count. The count loop skips it.
+  stats: { tab: byId('tab-stats'), panel: byId('panel-stats'), count: null },
   // The count of the Setup tab is the number of unsaved changes. setup.js writes it.
   setup: { tab: byId('tab-setup'), panel: byId('panel-setup'), count: byId('n-setup') },
 };
@@ -199,6 +202,7 @@ function focusKeyOf(node) {
   if (node.hasAttribute('data-hist-pick-all')) return 'hist-pick-all';
   if (node.hasAttribute('data-hist-delete')) return 'hist-delete';
   if (node.hasAttribute('data-pp-set')) return 'pp-set\n' + node.getAttribute('data-repo') + '\n' + node.getAttribute('data-pp-set');
+  if (node.hasAttribute('data-rs-set')) return 'rs-set\n' + node.getAttribute('data-repo') + '\n' + node.getAttribute('data-rs-set');
   if (node.hasAttribute('data-kind')) {
     // Two items can have the same label, so the id of an item goes first.
     return 'delete\n' + node.getAttribute('data-kind') + '\n' + node.getAttribute('data-repo') + '\n' +
@@ -221,7 +225,7 @@ function restoreFocus() {
   if (active && active !== document.body && document.contains(active)) return;
   var candidates = document.querySelectorAll(
     '[data-root], [data-station], .fold-btn, [data-section] > summary, [data-detail], [data-archive], ' +
-      '[data-wait-dismiss], [data-hist-outcome], [data-hist-sort], [data-act-priority], [data-act-severity], [data-item-pick], [data-item-pick-all], [data-item-delete], [data-pp-status], [data-pp-sort], [data-pp-set], [data-q-pipe], [data-hist-pick], [data-hist-pick-all], [data-hist-delete], [data-kind]'
+      '[data-wait-dismiss], [data-hist-outcome], [data-hist-sort], [data-act-priority], [data-act-severity], [data-item-pick], [data-item-pick-all], [data-item-delete], [data-pp-status], [data-pp-sort], [data-pp-set], [data-rs-set], [data-q-pipe], [data-hist-pick], [data-hist-pick-all], [data-hist-delete], [data-kind]'
   );
   for (var i = 0; i < candidates.length; i++) {
     if (focusKeyOf(candidates[i]) === ui.focusKey) {
@@ -490,7 +494,7 @@ function render(snapshot, reason) {
 
   var counts = view.scopedCounts(repos, scope);
   view.TAB_NAMES.forEach(function (name) {
-    if (name !== 'setup') tabs[name].count.textContent = String(counts[name]);
+    if (name !== 'setup' && name !== 'stats') tabs[name].count.textContent = String(counts[name]);
   });
   // The pipeline warning of the Setup tab follows each snapshot.
   setup.live(repos);
@@ -504,6 +508,8 @@ function render(snapshot, reason) {
     if (name === 'activity') replaceChildren(tabs.activity.panel, [draw.activityPanel(document, view, repos, scope, ui)]);
     if (name === 'history') replaceChildren(tabs.history.panel, [draw.historyTable(document, view, repos, scope, now, tz, ui)]);
     if (name === 'setup') setup.draw(tabs.setup.panel, repos, scope);
+    if (name === 'research') replaceChildren(tabs.research.panel, [draw.researchPanel(document, view, repos, scope, ui)]);
+    // The Stats tab is not drawn from a snapshot. selectTab loads it from the stats route.
     ui.panelSig[name] = sigs[name];
   });
   syncToggleAll();
@@ -532,11 +538,13 @@ function selectTab(name, focus) {
     tabs[t].panel.hidden = !on;
   });
   ui.tab = name;
-  // The Setup tab edits one repo, so it has its own repo bar.
-  document.querySelector('.filter-bar').hidden = name === 'setup';
+  // The Setup tab edits one repo, so it has its own repo bar. The Stats tab shows every repo.
+  document.querySelector('.filter-bar').hidden = name === 'setup' || name === 'stats';
   view.saveTab(storage(), name);
   // A snapshot event draws only the active panel tab, so the newly selected one draws now.
   if (changed && ui.lastSnapshot) render(ui.lastSnapshot, 'select');
+  // A stored Stats tab, a repeat hash and a tab click all load the stats again.
+  if (name === 'stats') window.sdlcStats.loadStats(document, tabs.stats.panel, window.fetch.bind(window));
   syncToggleAll();
   if (changed) stage.scrollTop = 0;
   if (focus) tabs[name].tab.focus();
@@ -631,7 +639,7 @@ function selectStation(key, index, reveal) {
   tile.scrollIntoView({ block: 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' });
 }
 
-// '#activity', '#history', '#preplans' and '#setup' pick a tab. '#<pipeline id>[/<n>]'
+// '#activity', '#history', '#preplans', '#research', '#stats' and '#setup' pick a tab. '#<pipeline id>[/<n>]'
 // scrolls to the first block with that id and selects station n. A '?thread=<id>'
 // part sets the thread filter of the Pipelines tab; a hash with no such part clears it.
 // A pipeline hash whose block is not drawn yet stays in ui.hash. render() applies it
@@ -1397,6 +1405,25 @@ function init() {
     var menu = event.target.closest('[data-pp-set]');
     if (!menu) return;
     var request = view.preplanStatusRequest(pageToken(), menu.getAttribute('data-repo'), menu.getAttribute('data-pp-set'), menu.value);
+    post(request).then(function (result) {
+      var outcome = view.deleteResultText(result.status, result.body);
+      if (outcome.ok) return;
+      showWriteError(outcome.text);
+      render(ui.lastSnapshot);
+    });
+  });
+
+  // A bin button deletes one research file through deleteItem (kind 'research').
+  tabs.research.panel.addEventListener('click', function (event) {
+    var del = event.target.closest('[data-kind]');
+    if (del) return deleteItem(del);
+  });
+  // A status menu sets the status of its research file with one POST. On an error,
+  // the dialog shows the error and the menu goes back to the status of the last snapshot.
+  tabs.research.panel.addEventListener('change', function (event) {
+    var menu = event.target.closest('[data-rs-set]');
+    if (!menu) return;
+    var request = view.researchStatusRequest(pageToken(), menu.getAttribute('data-repo'), menu.getAttribute('data-rs-set'), menu.value);
     post(request).then(function (result) {
       var outcome = view.deleteResultText(result.status, result.body);
       if (outcome.ok) return;

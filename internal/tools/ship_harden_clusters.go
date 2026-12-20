@@ -462,7 +462,9 @@ func hardenAnyTriggerMatches(triggers []string, failure string) bool {
 // branchIn, across both phases (started and done) — either one means
 // harden already targeted that exact failure.
 // No ship state for the branch is not an error: it returns an empty list, so
-// AlreadyHardened comes back false for every cluster.
+// AlreadyHardened comes back false for every cluster. A healing or
+// healing.hardened value of the wrong JSON type is a DataError: the ship state
+// is damaged, as healingObject and healingList also refuse it.
 func hardenLiveTriggers(root, workDir, branchIn string) ([]string, error) {
 	st, err := shipResolveAndFind(branchIn, workDir, root)
 	if errors.Is(err, errNoShipState) {
@@ -471,8 +473,17 @@ func hardenLiveTriggers(root, workDir, branchIn string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	healing, _ := st.Data["healing"].(map[string]any)
-	hardened, _ := healing["hardened"].([]any)
+	healing, err := shipDataHealing(st.Data)
+	var hardened []any
+	if err == nil {
+		hardened, err = shipDataList(healing, "hardened", "healing.hardened")
+	}
+	if err != nil {
+		return nil, &mcpserver.DataError{
+			Msg:        fmt.Sprintf("harden_clusters: %s in %s — the ship state is damaged", err.Error(), st.Path),
+			Suggestion: fmt.Sprintf("Do not retry. Tell the user to repair the ship state file %s: set data.healing to {} or data.healing.hardened to [], or remove the key.", st.Path),
+		}
+	}
 	triggers := make([]string, 0, len(hardened))
 	for _, h := range hardened {
 		m, ok := h.(map[string]any)

@@ -536,6 +536,10 @@ func TestClearCache_KeepsEverythingElse(t *testing.T) {
 	ccWrite(t, env.data(paths.EvidenceSubdir, "cli-executions.jsonl"), 35, old)
 	ccWrite(t, env.data(paths.ReportsSubdir, "ship-20261009T081534-report.md"), 36, old)
 	ccWrite(t, env.data(paths.ConfigFile), 37, old)
+	// research files and notes folders stay after Clear
+	ccWrite(t, env.data(paths.ResearchSubdir, "2026-12-20-x.md"), 42, old)
+	ccWrite(t, env.data(paths.ResearchSubdir, "2026-12-20-x.notes", "w1.jsonl"), 43, old)
+	ccWrite(t, env.data(paths.ResearchSubdir, "2026-12-20-x.notes", "check.jsonl"), 44, old)
 	ccWrite(t, filepath.Join(cache, "bin", "sdlc-mcp"), 38, old)
 	ccWrite(t, filepath.Join(cache, "dashboard", "roots", "a.json"), 39, old)
 	// a rotation that Clear deletes, so the test also proves that it ran

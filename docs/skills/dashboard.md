@@ -6,7 +6,7 @@ See the pipelines of every registered repo on one local web page, with one comma
 
 You run pipelines in more than one repo and in more than one session.
 To see their progress, you switch between sessions and terminals.
-This skill opens one local web page that shows every registered repo: pipeline state, session activity, issues and preplan topic files.
+This skill opens one local web page that shows every registered repo: pipeline state, session activity, issues, preplan topic files, research files and stats.
 The same command, with one flag, reports on the server or stops it.
 
 ## Example
@@ -28,7 +28,7 @@ In a T3 Code thread, the skill opens the page in a T3 preview tab instead, and p
 
 ## What you get
 
-- See every registered repo on one page: pipeline state with the status of each follow-up instruction, session activity, issues and preplan topic files, without a switch of session or terminal.
+- See every registered repo on one page: pipeline state with the status of each follow-up instruction, session activity, issues, preplan topic files, research files and stats, without a switch of session or terminal.
 - Run the command again at no risk: when a server of the current version is active, you get the same address and no second server.
 - Check or stop the server with one flag: `--status` reports the address, the pid and the version, and `--stop` ends the server.
 - Work over SSH: `--no-open` starts the server and prints the address, and opens no browser.
@@ -82,4 +82,6 @@ The skill starts the server when it is not active and prints `Dashboard: <url>`.
 
 - [/sdlc:ship](./ship.md): runs the pipeline that the dashboard shows.
 - [/sdlc:preplan](./preplan.md): writes the preplan topic files that the Preplans tab shows.
+- [/sdlc:research](./research.md): writes the research files that the Research tab shows.
+- [/sdlc:stats](./stats.md): opens the Stats tab of this page.
 - [/sdlc:deferred](./deferred.md): triages the deferred items that you can also delete on the Activity tab.

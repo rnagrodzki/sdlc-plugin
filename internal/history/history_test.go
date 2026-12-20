@@ -503,3 +503,44 @@ func TestFileWriter_RunsPath_MatchesWrittenFile(t *testing.T) {
 		t.Errorf("file at %q is empty, want the written record", w.RunsPath())
 	}
 }
+
+func TestRunRecordOldRows(t *testing.T) {
+	old := `{"ts":"2026-01-01T00:00:00Z","skill":"ship","branch":"b","outcome":"success","duration_ms":10}`
+	var r RunRecord
+	if err := json.Unmarshal([]byte(old), &r); err != nil {
+		t.Fatal(err)
+	}
+	if r.Phases != nil || r.Issues != nil {
+		t.Errorf("old row: Phases=%v Issues=%v, want nil, nil", r.Phases, r.Issues)
+	}
+	b, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "phases") || strings.Contains(string(b), "issues") {
+		t.Errorf("old row serializes new fields: %s", b)
+	}
+}
+
+func TestRunRecordPhasesIssuesRoundTrip(t *testing.T) {
+	wait := int64(5)
+	in := RunRecord{
+		Timestamp: "2026-01-01T00:00:00Z", Skill: "ship", Outcome: "success", DurationMs: 100,
+		Phases: []Phase{{Name: "execute", DurationMs: 60, WaitMs: &wait}, {Name: "review", DurationMs: 40}},
+		Issues: &Issues{Found: 3, Fixed: 2, LeftOpen: 1},
+	}
+	b, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), `"review","duration_ms":40,"wait_ms"`) {
+		t.Errorf("nil WaitMs must be omitted: %s", b)
+	}
+	var out RunRecord
+	if err := json.Unmarshal(b, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(in, out) {
+		t.Errorf("round trip: got %+v, want %+v", out, in)
+	}
+}

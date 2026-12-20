@@ -60,6 +60,7 @@ var inputTypes = map[string]reflect.Type{
 	"ship_verify_side_effect":        reflect.TypeOf(ShipVerifySideEffectIn{}),
 	"validate":                       reflect.TypeOf(ValidateIn{}),
 	"ship_state":                     reflect.TypeOf(ShipStateIn{}),
+	"research":                       reflect.TypeOf(ResearchIn{}),
 }
 
 // taggedFieldsFor builds a JSON-property-name -> sdlcconfig-key map for a
@@ -120,6 +121,7 @@ func TestMCPToolParameterDescriptions(t *testing.T) {
 	RegisterPlanSupportTools(s)
 	RegisterLearningsTools(s)
 	RegisterInstructionsTools(s)
+	RegisterResearchTools(s)
 
 	ctx := context.Background()
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()

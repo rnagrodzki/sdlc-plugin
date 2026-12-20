@@ -3148,9 +3148,35 @@ const browserNarrowThread = "t3-narrow-a"
 // browserNarrowWidth is the window width of TestBrowserE2E_Narrow.
 const browserNarrowWidth = 600
 
-// TestBrowserE2E_Narrow opens the dashboard in a 600 px window. Each of the five
+// browserWideWidth is the second window of TestBrowserE2E_Narrow: the first width
+// above the 1240 px breakpoint of the tab row, where the tabs share the header row.
+const browserWideWidth = 1250
+
+// browserHeaderSelectors are the header controls that must stay inside the window.
+var browserHeaderSelectors = []string{"#tab-pipelines", "#tab-activity", "#tab-history", "#tab-preplans", "#tab-research", "#tab-stats", "#tab-setup", ".conn", "#clear-btn", "#stop-btn"}
+
+// browserCheckHeaderBoxes fails the test for each header control that is missing, has
+// no height, or ends right of the window of the page.
+func browserCheckHeaderBoxes(t *testing.T, page *browserPage, width int) {
+	t.Helper()
+	for _, sel := range browserHeaderSelectors {
+		bad := browserMust[string](page, "the box of "+sel, `(function () {
+			var n = document.querySelector(`+browserJSON(sel)+`);
+			if (!n) return 'missing';
+			var r = n.getBoundingClientRect();
+			if (r.height <= 0) return 'height ' + r.height;
+			return r.right <= window.innerWidth ? '' : 'right ' + r.right + ' > innerWidth ' + window.innerWidth;
+		})()`)
+		if bad != "" {
+			t.Errorf("%s at %d px: %s", sel, width, bad)
+		}
+	}
+}
+
+// TestBrowserE2E_Narrow opens the dashboard in a 600 px window. Each of the seven
 // tabs must not scroll sideways, and the header controls must stay inside the
-// window. A thread filter in the hash must show run A only.
+// window. A thread filter in the hash must show run A only. A second window of
+// 1250 px, above the breakpoint of the tab row, checks the header controls again.
 //
 // With no Chrome the test fails when CI is set, else it skips.
 func TestBrowserE2E_Narrow(t *testing.T) {
@@ -3187,9 +3213,11 @@ func TestBrowserE2E_Narrow(t *testing.T) {
 		"activity":  `#panel-activity .list-panel`,
 		"history":   `#panel-history .hist tbody tr`,
 		"preplans":  `#panel-preplans > *`,
+		"research":  `#panel-research > *`,
+		"stats":     `#panel-stats > *`,
 		"setup":     browserSetupForm,
 	}
-	for _, tab := range []string{"pipelines", "activity", "history", "preplans", "setup"} {
+	for _, tab := range []string{"pipelines", "activity", "history", "preplans", "research", "stats", "setup"} {
 		page.click("the "+tab+" tab", "#tab-"+tab)
 		page.wait("the "+tab+" tab to be selected", `document.getElementById('tab-`+tab+`').getAttribute('aria-selected') === 'true'`)
 		page.wait("content in the "+tab+" tab", `document.querySelectorAll(`+browserJSON(panelContent[tab])+`).length > 0`)
@@ -3203,23 +3231,23 @@ func TestBrowserE2E_Narrow(t *testing.T) {
 	}
 
 	// The header controls stay inside the window and have a size.
-	for _, sel := range []string{"#tab-pipelines", "#tab-activity", "#tab-history", "#tab-preplans", "#tab-setup", ".conn", "#clear-btn", "#stop-btn"} {
-		bad := browserMust[string](page, "the box of "+sel, `(function () {
-			var n = document.querySelector(`+browserJSON(sel)+`);
-			if (!n) return 'missing';
-			var r = n.getBoundingClientRect();
-			if (r.height <= 0) return 'height ' + r.height;
-			return r.right <= window.innerWidth ? '' : 'right ' + r.right + ' > innerWidth ' + window.innerWidth;
-		})()`)
-		if bad != "" {
-			t.Errorf("%s at %d px: %s", sel, browserNarrowWidth, bad)
-		}
-	}
+	browserCheckHeaderBoxes(t, page, browserNarrowWidth)
 
 	// The thread filter shows run A only.
 	page.do("open the thread filter", chromedp.Navigate(base+"/#pipelines?thread="+browserNarrowThread))
 	page.wait("run A", `document.querySelectorAll(`+browserJSON(browserBlock(idA))+`).length === 1`)
 	page.wait("the thread filter to hide run B", `document.querySelectorAll(`+browserJSON(browserBlock(idB))+`).length === 0`)
+
+	// Above the breakpoint the tabs share the header row with the other controls.
+	t.Run("wide", func(t *testing.T) {
+		base, page := browserLaunchSize(t, chrome, []string{root}, browserWideWidth, 900)
+		page.do("open the dashboard", chromedp.Navigate(base+"/"))
+		page.wait("the first snapshot", `document.getElementById('conn').getAttribute('data-state') === 'snapshot'`)
+		if w := browserMust[int](page, "the window width", `window.innerWidth`); w < browserWideWidth-50 {
+			t.Fatalf("window.innerWidth = %d; want a window of about %d", w, browserWideWidth)
+		}
+		browserCheckHeaderBoxes(t, page, browserWideWidth)
+	})
 }
 
 // browserStateThread returns the t3ThreadId of a state file, or "" when it has none.
@@ -3367,9 +3395,11 @@ func TestBrowserE2E_Vertical(t *testing.T) {
 		"activity":  `#panel-activity .list-panel`,
 		"history":   `#panel-history .hist tbody tr`,
 		"preplans":  `#panel-preplans > *`,
+		"research":  `#panel-research > *`,
+		"stats":     `#panel-stats > *`,
 		"setup":     browserSetupForm,
 	}
-	for _, tab := range []string{"pipelines", "activity", "history", "preplans", "setup"} {
+	for _, tab := range []string{"pipelines", "activity", "history", "preplans", "research", "stats", "setup"} {
 		t.Run("tab "+tab, func(t *testing.T) {
 			page.click("the "+tab+" tab", "#tab-"+tab)
 			page.wait("the "+tab+" tab to be selected", `document.getElementById('tab-`+tab+`').getAttribute('aria-selected') === 'true'`)

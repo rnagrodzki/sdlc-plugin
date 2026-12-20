@@ -484,12 +484,19 @@ func TestDashboardHarden_HealingNotAnObject(t *testing.T) {
 	}
 
 	// With no harden decision the step has no detail, but the issue stays.
+	// The ship detail adds its own issue for the review totals and fixes.
 	p = dashHardenShip(t, func(d map[string]any) { d["healing"] = "x" })
 	if s := dashJoinStep(t, p, "harden"); s.Detail != nil {
 		t.Errorf("harden detail = %+v, want none", s.Detail)
 	}
-	if issues := dashRRStateIssues(p); len(issues) != 1 || !strings.HasPrefix(issues[0].Text, "healing of the ship state is not an object (found string)") {
-		t.Errorf("state issues = %+v, want one healing issue", issues)
+	issues := dashRRStateIssues(p)
+	if len(issues) != 2 || !strings.HasSuffix(issues[1].Text, "the harden step does not show its run records and funnel") {
+		t.Errorf("state issues = %+v, want the ship detail issue, then the harden issue", issues)
+	}
+	for _, is := range issues {
+		if !strings.HasPrefix(is.Text, "healing of the ship state is not an object (found string)") {
+			t.Errorf("state issue = %q, want the healing cause", is.Text)
+		}
 	}
 
 	h2, issues := dashHardenBuild(map[string]any{"healing": nil, "decisions": decision}, StepInProgress, false)

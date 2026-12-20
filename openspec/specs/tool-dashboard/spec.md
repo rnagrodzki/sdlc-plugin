@@ -12,7 +12,7 @@ The tool SHALL select its operation from `action`, one of `ensure`, `status`, `s
 |---|---|---|
 | `action` | plain text, `ensure`, `status`, or `stop` | `ensure` |
 | `open` | JSON bool, `ensure` only | `true` |
-| `tab` | plain text, `ensure` only, one of `pipelines`, `activity`, `history`, `preplans`, `setup` | `setup` |
+| `tab` | plain text, `ensure` only, one of `pipelines`, `activity`, `history`, `preplans`, `research`, `stats`, `setup` | `setup` |
 
 #### Scenario: Unknown action
 - **WHEN** the call passes `action:"restart"`
@@ -21,7 +21,7 @@ The tool SHALL select its operation from `action`, one of `ensure`, `status`, `s
 
 #### Scenario: Unknown tab
 - **WHEN** the call passes `action:"ensure"` and `tab:"bogus"`
-- **THEN** the result is a `DomainError` that lists `pipelines, activity, history, preplans, setup`
+- **THEN** the result is a `DomainError` that lists `pipelines, activity, history, preplans, research, stats, setup`
 - **AND** the error has a Suggestion
 - **AND** no server starts
 
@@ -29,6 +29,10 @@ The tool SHALL select its operation from `action`, one of `ensure`, `status`, `s
 - **WHEN** the call passes `action:"status"` or `action:"stop"` with a `tab` that is not empty
 - **THEN** the result is a `DomainError` with the message `dashboard: tab is for action ensure only, got action "<action>"`
 - **AND** no server starts or stops
+
+#### Scenario: Open the Stats tab
+- **WHEN** the call passes `action:"ensure"`, `open:true` and `tab:"stats"`
+- **THEN** the tool opens `http://127.0.0.1:<port>#stats`
 
 ### Requirement: Ensure
 The `ensure` action SHALL register the main worktree root of the repo, SHALL use the `port` of the `[dashboard]` settings, SHALL reuse an active server of the same version and port, SHALL replace a server of another version or port, and SHALL wait up to 3 s for the health answer of a new server.

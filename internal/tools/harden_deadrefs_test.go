@@ -692,9 +692,9 @@ func TestLoadDeadRefSkillNames_ListsOnlyDirectories(t *testing.T) {
 	root := newDeadRefPlugin(t, map[string]string{"ship": deadRefShipSkill, "pr": deadRefShipSkill})
 	writeFile(t, filepath.Join(root, "skills", "NOTES"), "not a skill")
 
-	dir, known, note := loadDeadRefSkillNames()
-	if note != "" {
-		t.Fatalf("note = %q, want none", note)
+	dir, known, err := loadDeadRefSkillNames()
+	if err != nil {
+		t.Fatalf("err = %v, want none", err)
 	}
 	if want := filepath.Join(root, "skills"); dir != want {
 		t.Errorf("dir = %q, want %q", dir, want)

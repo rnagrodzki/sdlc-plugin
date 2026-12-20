@@ -18,6 +18,7 @@ import (
 	"github.com/rnagrodzki/sdlc-plugin/internal/execx"
 	"github.com/rnagrodzki/sdlc-plugin/internal/frontmatter"
 	"github.com/rnagrodzki/sdlc-plugin/internal/gitx"
+	"github.com/rnagrodzki/sdlc-plugin/internal/history"
 	"github.com/rnagrodzki/sdlc-plugin/internal/items"
 	"github.com/rnagrodzki/sdlc-plugin/internal/openspec"
 	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
@@ -87,13 +88,16 @@ func sessionStart(ctx HookCtx, event Event) (Output, error) {
 	resume = append(resume, safeStringsPhase("git", gitContextPhase)...)
 	resume = append(resume, safeStringsPhase("jira-cache", jiraCachePhase)...)
 	resume = append(resume, safeStringsPhase("ship-config", shipConfigPhase)...)
+	// waitLogPhase returns no lines. safeRunPhase recovers a panic, so a log or
+	// prune failure never changes this output.
+	safeRunPhase("wait-log", func() { waitLogPhase(event.Source, ctx.SessionID) })
 
 	// Fires on every compaction, independent of pipeline/sidecar state: a
 	// compacted SKILL.md body loses its deferred-tool references, so any
 	// skill relying on ToolSearch (plan, execute, ...) needs a reliably
 	// injected reminder to re-fetch them, not one gated on ship/execute
 	// pipeline recovery data existing.
-	if event.Source == "compact" {
+	if event.Source == sourceCompact {
 		resume = append(resume, "After compaction, re-fetch deferred tool schemas via ToolSearch (plan_mark, plan_support, etc.).")
 	}
 
@@ -102,6 +106,28 @@ func sessionStart(ctx HookCtx, event Event) (Output, error) {
 	lines = append(lines, resume...)
 
 	return Output{PlainText: strings.Join(lines, "\n") + "\n", ExitCode: 0}, nil
+}
+
+// waitLogPhase logs the session start and prunes the history logs by source:
+// startup logs and prunes, clear logs only, compact does nothing. Every error
+// is ignored.
+func waitLogPhase(source, sid string) {
+	if source == sourceCompact || sid == "" {
+		return
+	}
+	mainRoot, err := mainRootFunc()
+	if err != nil {
+		return
+	}
+	now := time.Now().UTC()
+	ts := now.Format(time.RFC3339)
+	_ = appendSessionWait(mainRoot, history.WaitRecord{Timestamp: ts, Kind: history.WaitKindSessionStart, Session: sid, Start: ts})
+	if source != sourceStartup {
+		return
+	}
+	cutoff := now.AddDate(0, -history.RetentionMonths, 0)
+	_, _ = history.PruneOlderThan(history.UsagePath(mainRoot), cutoff)
+	_, _ = history.PruneOlderThan(history.WaitsPath(mainRoot), cutoff)
 }
 
 // safeStringsPhase runs fn and recovers any panic, logging it to stderr and
@@ -116,6 +142,11 @@ func safeStringsPhase(name string, fn func() []string) (lines []string) {
 		}
 	}()
 	return fn()
+}
+
+// safeRunPhase is safeStringsPhase for a phase that returns no lines.
+func safeRunPhase(name string, fn func()) {
+	_ = safeStringsPhase(name, func() []string { fn(); return nil })
 }
 
 func safeResolvePluginRoot() (root string, ok bool) {
@@ -780,7 +811,7 @@ func executeResumeLines(root, branch, source string) []string {
 	}
 
 	var line string
-	if source == "compact" {
+	if source == sourceCompact {
 		line = fmt.Sprintf("Active execution (post-compact): execute on %s (wave %d of %d complete)", branch, completed, total)
 	} else {
 		line = fmt.Sprintf("Active execution: execute on %s (wave %d of %d complete)", branch, completed, total)
@@ -803,7 +834,7 @@ func executeResumeLines(root, branch, source string) []string {
 // same as "no active run" — this phase must degrade silently, not fail the
 // hook.
 func planResumeLines(root, branch, source, sessionID string) []string {
-	if source != "compact" {
+	if source != sourceCompact {
 		return nil
 	}
 	st, err := state.PlanRunForSession(root, branch, sessionID, true)

@@ -27,6 +27,7 @@ import (
 	"github.com/rnagrodzki/sdlc-plugin/internal/fsx"
 	"github.com/rnagrodzki/sdlc-plugin/internal/gitx"
 	"github.com/rnagrodzki/sdlc-plugin/internal/history"
+	"github.com/rnagrodzki/sdlc-plugin/internal/items"
 	"github.com/rnagrodzki/sdlc-plugin/internal/mcpserver"
 	"github.com/rnagrodzki/sdlc-plugin/internal/openspec"
 	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
@@ -2761,22 +2762,43 @@ func planTimingInt64(timing map[string]any, key string) int64 {
 //
 // Returns nil without writing when there is nothing meaningful to record:
 // planFilePath was never set, or planTiming was never successfully computed
-// (the plan file was never stat-able during this run). Otherwise, any
-// AppendRun error is returned to the caller, which reports it as a
-// non-fatal warning — the marker write itself already succeeded.
-func appendPlanRunRecord(mainRoot, branch string, st *state.State) error {
-	planFilePath, _ := st.Data["planFilePath"].(string)
+// (the plan file was never stat-able during this run). A run state value of
+// the wrong JSON type (planFilePath, planTiming, planTiming.startedAt,
+// planTiming.lastModifiedAt) writes nothing and is returned as err, as is any
+// AppendRun error. The caller reports err as a non-fatal warning: the marker
+// write itself already succeeded.
+//
+// The row holds one "plan" phase over the same window as the row. Its wait_ms
+// comes from the wait log (phaseWaitMs) for the run's session id. A session id
+// that is not text, a window time that is not RFC 3339, or a wait log that
+// cannot be read leaves wait_ms out and adds a warning that names the cause; a
+// wait log read in part adds a warning and keeps wait_ms. The row is still
+// written.
+func appendPlanRunRecord(mainRoot, branch string, st *state.State) (warnings []string, err error) {
+	planFilePath, err := runStateText(st.Data, "planFilePath", "planFilePath")
+	if err != nil {
+		return nil, err
+	}
 	if strings.TrimSpace(planFilePath) == "" {
-		return nil
+		return nil, nil
 	}
 	timing, ok := st.Data["planTiming"].(map[string]any)
 	if !ok {
-		return nil
+		if raw := st.Data["planTiming"]; raw != nil {
+			return nil, fmt.Errorf("planTiming of the run state is not an object (found %s)", jsonTypeName(raw))
+		}
+		return nil, nil
 	}
-	startedAt, _ := timing["startedAt"].(string)
-	lastModifiedAt, _ := timing["lastModifiedAt"].(string)
+	startedAt, err := runStateText(timing, "startedAt", "planTiming.startedAt")
+	if err != nil {
+		return nil, err
+	}
+	lastModifiedAt, err := runStateText(timing, "lastModifiedAt", "planTiming.lastModifiedAt")
+	if err != nil {
+		return nil, err
+	}
 	if startedAt == "" || lastModifiedAt == "" {
-		return nil
+		return nil, nil
 	}
 
 	rec := history.RunRecord{
@@ -2790,9 +2812,61 @@ func appendPlanRunRecord(mainRoot, branch string, st *state.State) error {
 		LastModifiedAt: lastModifiedAt,
 	}
 
+	phase := history.Phase{Name: "plan", DurationMs: rec.DurationMs}
+	sid, sidErr := runStateText(st.Data, "sessionId", "sessionId") // state.Init stores an empty id as nil
+	if sidErr != nil {
+		warnings = append(warnings, planWaitNotSaved+sidErr.Error()+".")
+	}
+	if sid != "" {
+		start, errS := time.Parse(time.RFC3339, startedAt)
+		end, errE := time.Parse(time.RFC3339, lastModifiedAt)
+		switch {
+		case errS != nil:
+			warnings = append(warnings, planWaitNotSaved+"planTiming.startedAt of the run state is not an RFC 3339 time (example: "+rfc3339Example+").")
+		case errE != nil:
+			warnings = append(warnings, planWaitNotSaved+"planTiming.lastModifiedAt of the run state is not an RFC 3339 time (example: "+rfc3339Example+").")
+		default:
+			ms, waitWarnings, werr := phaseWaitMs(mainRoot, []string{sid}, start, end)
+			if werr != nil {
+				warnings = append(warnings, planWaitNotSaved+items.MaskLine(werr.Error())+".")
+				break
+			}
+			phase.WaitMs = &ms
+			for _, w := range waitWarnings {
+				warnings = append(warnings, "Plan wait time is partial: "+w+".")
+			}
+		}
+	}
+	rec.Phases = []history.Phase{phase}
+
 	w := history.NewFileWriter(historyDir(mainRoot))
-	return w.AppendRun(rec)
+	return warnings, w.AppendRun(rec)
 }
+
+// planWaitNotSaved starts the warning of a plan phase saved without wait_ms.
+const planWaitNotSaved = "Plan wait time not saved: "
+
+// rfc3339Example is the example time of the warnings that ask for RFC 3339.
+const rfc3339Example = "2026-12-20T10:00:00Z"
+
+// runStateText returns the text value m[key] of a run state. An absent or
+// null value is "". A value of another JSON type is an error that names field
+// and the type found. Callers: appendPlanRunRecord and the ship history row.
+func runStateText(m map[string]any, key, field string) (string, error) {
+	raw := m[key]
+	if raw == nil {
+		return "", nil
+	}
+	s, ok := raw.(string)
+	if !ok {
+		return "", fmt.Errorf("%s of the run state is not text (found %s)", field, jsonTypeName(raw))
+	}
+	return s, nil
+}
+
+// phaseWaitMs is a test seam for history.PhaseWaitMs, shared with the ship
+// history row.
+var phaseWaitMs = history.PhaseWaitMs
 
 // PlanMarkIn is the input for the plan_mark tool.
 type PlanMarkIn struct {
@@ -2862,8 +2936,10 @@ func planMark(mainRoot, contentRoot string, in PlanMarkIn) (PlanMarkOut, error) 
 	}
 
 	if in.Marker == "done" {
-		if herr := appendPlanRunRecord(mainRoot, branch, st); herr != nil {
-			out.Warnings = append(out.Warnings, "plan timing not saved to history: "+herr.Error())
+		warns, herr := appendPlanRunRecord(mainRoot, branch, st)
+		out.Warnings = append(out.Warnings, warns...)
+		if herr != nil {
+			out.Warnings = append(out.Warnings, "Plan timing not saved to history: "+herr.Error()+".")
 		}
 		attachPlanDoneTiming(&out, st)
 	}

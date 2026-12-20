@@ -91,6 +91,18 @@ question, and deletes it with the last one.
 | `Decisions` | A table with one row for each proposal. The number of a row never changes, and the skill never uses it again. Under the table, one line holds your answer to the cut question (see [The cut question](./dialogue.md#the-cut-question)), for example `Smallest cut: #1, #3.`, `Smallest cut: #2.` or `Smallest cut: all.`. The numbers are in ascending order. The line is not a row. |
 | `Open questions` | One bullet for each question that has no answer yet. After the skill converts an older file, the section exists only when at least one question is open. |
 
+### Research note and bullets
+
+When a research run supports a proposal (see [Research run](../preplan.md)), the file holds one note and up to two kinds of bullet:
+
+| Form | Where | Meaning |
+|---|---|---|
+| `Research: <research file path>.` | End of the `Reason` cell of the supported `Decisions` row, once for each supporting run, before any `Kept with warning:` or `Dropped by:` note | The research file is a source of the row. `/sdlc:plan` reads it as a source, not as a requirement. |
+| `Research paused: <research file path>, topic "<topic>".` | A bullet of `Open questions` | The run stopped before it finished. The next offer for the same answer reuses the topic. A complete or partial run on the same file removes it. Your answer to the bullet removes it. |
+| `Research gaps: <n> in <research file path>.` | A bullet of `Open questions`, one for each research file | A complete or partial run ended with `n` sub-questions that have no answer. A later complete or partial run on the same file replaces the number, or removes the bullet when it has no gaps. A paused run leaves it as it is. Your answer to the bullet removes it. |
+
+A file with no `Research:` note and no `Research paused:` bullet is valid as before. The note sits inside the `Reason` cell, so format rules P4 to P6 and P9 accept all three forms with no change.
+
 ### Working notes
 
 An optional section after `Decisions`. Each line is `- <tag>: <text>`, with the

@@ -24,6 +24,17 @@
             "timeout": 3000
           }
         ]
+      },
+      {
+        "matcher": "Skill",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/sdlc-launcher.sh",
+            "args": ["hook", "record-skill-usage"],
+            "timeout": 10
+          }
+        ]
       }
     ],
     "PostToolUse": [
@@ -140,6 +151,12 @@
             "command": "${CLAUDE_PLUGIN_ROOT}/bin/sdlc-launcher.sh",
             "args": ["hook", "record-user-input"],
             "timeout": 3000
+          },
+          {
+            "type": "command",
+            "command": "${CLAUDE_PLUGIN_ROOT}/bin/sdlc-launcher.sh",
+            "args": ["hook", "record-skill-usage"],
+            "timeout": 10
           }
         ]
       }

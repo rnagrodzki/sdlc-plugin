@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/rnagrodzki/sdlc-plugin/internal/history"
+	"github.com/rnagrodzki/sdlc-plugin/internal/mcpserver"
 )
 
 // ---------------------------------------------------------------------------
@@ -485,6 +486,33 @@ func TestShipStateHardenClusters_AlreadyHardenedNoShipState(t *testing.T) {
 	}
 	if len(hc.Clusters) != 1 || hc.Clusters[0].AlreadyHardened {
 		t.Fatalf("clusters = %+v, want 1 cluster with alreadyHardened false", hc.Clusters)
+	}
+}
+
+// TestShipStateHardenClusters_DamagedHealing checks that a healing or
+// healing.hardened value of the wrong JSON type is a DataError that names the
+// key, instead of reading as no trigger.
+func TestShipStateHardenClusters_DamagedHealing(t *testing.T) {
+	cases := map[string]struct {
+		healing any
+		want    string
+	}{
+		"healing":  {healing: []any{}, want: "healing of the ship state is not an object (found list)"},
+		"hardened": {healing: map[string]any{"hardened": "x"}, want: "healing.hardened of the ship state is not a list (found string)"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			stubCleanSurfaceStatus(t)
+			branch := "feat/hc-damaged-" + name
+			dir, path := hardenClustersFixture(t, branch)
+			setShipStateKeys(t, path, map[string]any{"healing": tc.healing})
+
+			_, err := hardenClustersCall(t, dir, branch, []any{hcFinding("a.go", "high", "t", "b", "agree-will-fix")})
+			var de *mcpserver.DataError
+			if !errors.As(err, &de) || !strings.Contains(de.Msg, tc.want) {
+				t.Fatalf("err = %v, want a DataError naming %q", err, tc.want)
+			}
+		})
 	}
 }
 

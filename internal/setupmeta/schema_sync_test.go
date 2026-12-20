@@ -423,6 +423,7 @@ var uncoveredSchemaKeys = map[string]string{
 	"local:planStyle.tone":                            "Do not set it; the deprecated key moved to [style], which the communication-style section owns.",
 	"local:planStyle.verbosity":                       "Do not set it; the deprecated key is unused and visualDensity in [style] replaces it.",
 	"local:planStyle.writingStandard":                 "Do not set it; the deprecated key moved to [style], which the communication-style section owns.",
+	"local:research.maxParallelWorkers":               "Set it by hand in .sdlc-v2/local.toml or ~/.sdlc/local.toml.",
 	"local:version":                                   "Do not set it; the tools write the schema version marker in .sdlc-v2/local.toml.",
 	"local:workspace.branch.slugMaxLength":            "Set it by hand in .sdlc-v2/local.toml or ~/.sdlc/local.toml.",
 	"local:workspace.branch.template":                 "Set it by hand in .sdlc-v2/local.toml or ~/.sdlc/local.toml.",

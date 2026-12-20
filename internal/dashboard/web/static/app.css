@@ -209,17 +209,17 @@ button { font-family: inherit; }
 @media (max-width: 1000px) {
   .counts { display: none; }
 }
-/* Five tabs need the room of the header counts on a narrow window. */
+/* Seven tabs need the room of the header counts on a narrow window. */
 @media (max-width: 1420px) {
   .counts { display: none; }
 }
-/* Below 1000 px the header does not fit one row. The tabs take a row of their own
+/* Below 1240 px the header does not fit one row. The tabs take a row of their own
    and the header grows to its content. The shell row is auto, not 56 px, so the
-   tabs are not clipped. The tabs scroll sideways when five do not fit. */
-@media (max-width: 1000px) {
+   tabs are not clipped. The tabs wrap to a second row when seven do not fit. */
+@media (max-width: 1240px) {
   .shell  { grid-template-rows: auto minmax(0, 1fr); }
   .topbar { flex-wrap: wrap; overflow: visible; height: auto; row-gap: 8px; padding-top: 8px; }
-  .tabs   { order: 10; flex: 1 0 100%; min-width: 0; overflow-x: auto; }
+  .tabs   { order: 10; flex: 1 0 100%; min-width: 0; flex-wrap: wrap; }
   .tab    { min-height: 40px; flex: 0 0 auto; }
   /* The sheen slides out to the right of an overflow-visible header. It would widen the page. */
   .topbar::after { display: none; }
@@ -1239,6 +1239,27 @@ details[open] > summary .chev { transform: rotate(90deg); }
   -webkit-mask-image: var(--icon-trash);
   mask-image: var(--icon-trash);
 }
+
+/* ---------- Stats tab ---------- */
+
+.stats-block { margin-bottom: 16px; }
+.stats-weeks { display: flex; align-items: flex-end; gap: 4px; height: 120px; margin: 8px 0; }
+/* Two bars side by side (opened, closed) over the week label. */
+.stats-week {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: minmax(0, 1fr) auto;
+  align-items: end;
+  column-gap: 2px;
+  flex: 1 1 0;
+  height: 100%;
+  min-width: 0;
+}
+.bar-opened { display: block; background: var(--scan-cyan); }
+.bar-closed { display: block; background: var(--signal-green); }
+.week-label { grid-column: 1 / -1; margin-top: 4px; font-family: var(--font-mono); font-size: 11px; color: var(--rail); text-align: center; }
+.stats-group td { padding-top: 14px; font-family: var(--font-sign); font-weight: 600; color: var(--ivory); }
+.stats-old { margin-top: 4px; font-family: var(--font-mono); font-size: 12px; color: var(--ivory); }
 
 /* ---------- Preplans tab ---------- */
 

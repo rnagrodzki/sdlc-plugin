@@ -3,8 +3,10 @@ package hooks
 import (
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/rnagrodzki/sdlc-plugin/internal/attention"
+	"github.com/rnagrodzki/sdlc-plugin/internal/history"
 	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
 )
 
@@ -68,9 +70,22 @@ func closePermissionWait(ctx HookCtx, _ Event) (Output, error) {
 // that has ended cannot answer a question or a permission prompt. It returns a
 // delete error, so Run reports it on stderr; the exit code stays 0 and stdout
 // stays empty on every path.
+//
+// Each delete logs its closed wait; then one session-end record is logged. A
+// log failure never changes the result.
 func closeSessionWaits(ctx HookCtx, _ Event) (Output, error) {
-	return deleteWaits(ctx, attention.DeleteSession)
+	out, err := deleteWaits(ctx, attention.DeleteSession)
+	if ctx.SessionID != "" {
+		if root, rootErr := mainRootFunc(); rootErr == nil {
+			now := time.Now().UTC().Format(time.RFC3339)
+			_ = appendSessionWait(root, history.WaitRecord{Timestamp: now, Kind: history.WaitKindSessionEnd, Session: ctx.SessionID, Start: now})
+		}
+	}
+	return out, err
 }
+
+// appendSessionWait is the wait log writer of package hooks. Tests replace it.
+var appendSessionWait = history.AppendWait
 
 // deleteWaits resolves the main worktree root and calls del for the session of
 // ctx. It does nothing when the session ID is empty or the root does not

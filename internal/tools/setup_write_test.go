@@ -266,6 +266,25 @@ func TestSetupWriteSections_KnownLocalKeyWritten(t *testing.T) {
 	}
 }
 
+// TestSetupWriteSections_ResearchKeyWritten verifies that the research
+// section routes to .sdlc-v2/local.toml and writes no config.toml.
+func TestSetupWriteSections_ResearchKeyWritten(t *testing.T) {
+	res, text, dir := callRegisteredSetupWriteSections(t, `{"research":{"maxParallelWorkers":4}}`)
+	if res.IsError {
+		t.Fatalf("expected success, got tool error:\n%s", text)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, ".sdlc-v2", "local.toml"))
+	if err != nil {
+		t.Fatalf("read local.toml: %v", err)
+	}
+	if !strings.Contains(string(data), "[research]") {
+		t.Errorf("local.toml has no [research] table:\n%s", data)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".sdlc-v2", "config.toml")); !os.IsNotExist(err) {
+		t.Errorf("config.toml was written for a local key (stat err: %v)", err)
+	}
+}
+
 // TestSetupWriteSections_VersionTriggersScaffold verifies that writing a
 // "version" section auto-triggers scaffold_ci and reports the resulting
 // file actions on the output.

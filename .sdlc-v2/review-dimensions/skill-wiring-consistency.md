@@ -49,8 +49,9 @@ struct's `json:"..."` tag.
 
 ## What NOT to flag
 
-- Parameter values (this dimension checks names, not values), except a literal
-  value for a guard-overriding argument (see Dispatch args notation clarity)
+- Parameter values (this dimension checks names and the form of a value, not
+  its content), except a literal value for a guard-overriding argument (see
+  Dispatch args notation clarity) and the form checks of Dispatch value form
 - Skill prose that mentions a parameter name in explanatory text rather
   than in a dispatch instruction
 - Parameters documented with `omitempty` that are intentionally absent in
@@ -101,8 +102,20 @@ A dispatch block must also not hard-code a literal value for an argument that
 overrides a guard (for example `overwrite: true` or `force: true`) on the
 default path that every run takes. The default block must omit the argument or
 pass false. A block that passes true must sit under the flag, mode or user
-choice that the prose names as its condition. This is the one exception to the
-'Parameter values' exclusion in What NOT to flag.
+choice that the prose names as its condition. This rule and Dispatch value form
+are the two exceptions to the 'Parameter values' exclusion in What NOT to flag.
+
+### Dispatch value form
+
+When a dispatch sets a field to a value that the step builds or copies (a
+question, a title, a summary, a note, text from a reply), read the
+jsonschema_description and the handler check of that field for its limits: a
+cap in bytes, runes or entries, one line only, a closed set, a required prefix
+or shape. Confirm that the value meets each limit on every route that reaches
+the dispatch. A value that can be longer than the cap, or can hold a line break
+where the field takes one line, is a finding unless the step cuts or reshapes
+it and says how. A placeholder that stands for a whole question or body text,
+set into a capped one-line field, is a finding.
 
 ### wave-start / task-done field name and encoding wiring
 

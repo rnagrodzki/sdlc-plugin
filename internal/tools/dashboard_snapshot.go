@@ -87,6 +87,7 @@ type DashboardRepo struct {
 	Error     string              `json:"error"`
 	Warnings  []string            `json:"warnings"` // [] until filled, never null
 	Preplans  []DashboardPreplan  `json:"preplans"` // [] until filled, never null
+	Research  []DashboardResearch `json:"research"` // [] until filled, never null
 	Pipelines []DashboardPipeline `json:"pipelines"`
 	LoneWaits []DashboardWait     `json:"loneWaits"` // [] until filled, never null
 	Sessions  []DashboardSession  `json:"sessions"`
@@ -710,6 +711,7 @@ func collectDashboardRepo(root string, now time.Time) DashboardRepo {
 		Name:      filepath.Base(root),
 		Warnings:  []string{},
 		Preplans:  []DashboardPreplan{},
+		Research:  []DashboardResearch{},
 		Pipelines: []DashboardPipeline{},
 		LoneWaits: []DashboardWait{},
 		Sessions:  []DashboardSession{},
@@ -811,6 +813,11 @@ func collectDashboardRepo(root string, now time.Time) DashboardRepo {
 	warnings = append(warnings, summaryWarnings...)
 	repo.Preplans = preplans
 	repo.Warnings = append(repo.Warnings, warnings...)
+
+	// A research read problem is a warning too, for the same reason.
+	research, researchWarnings := dashboardResearch(root)
+	repo.Research = research
+	repo.Warnings = append(repo.Warnings, researchWarnings...)
 	return repo
 }
 

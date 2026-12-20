@@ -1,5 +1,5 @@
 // The recommended workflow of Home: 4 skills take an idea to a pull request,
-// and each skill offers the next one. `result` is what the step hands to the
+// and each skill offers the next one. The research step is optional. `result` is what the step hands to the
 // user. `runs` names the skills that a step runs for the user.
 // src/lib/home-data.test.mjs checks each skill name against the skill map of
 // the docs.
@@ -10,6 +10,14 @@ export const workflow = [
     title: 'Shape the idea',
     does: 'Answer one question at a time.',
     result: 'topic file',
+  },
+  {
+    skill: 'research',
+    command: '/sdlc:research <question>',
+    title: 'Research the open facts',
+    does: 'Each claim gets a source and a quote.',
+    result: 'research file',
+    optional: true,
   },
   {
     skill: 'plan',

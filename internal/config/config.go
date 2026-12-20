@@ -84,6 +84,7 @@ var LocalSections = map[string]bool{
 	"workspace":      true,
 	"automation":     true,
 	"dashboard":      true,
+	"research":       true,
 	// instructions is also in AllowedProjectKeys, never in ProjectSections:
 	// ReadInstructions reads and merges it from all three config files.
 	"instructions": true,

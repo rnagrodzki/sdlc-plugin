@@ -425,6 +425,20 @@
       },
       "additionalProperties": false
     },
+    "researchSection": {
+      "type": "object",
+      "description": "Controls the research skill.",
+      "properties": {
+        "maxParallelWorkers": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8,
+          "default": 4,
+          "description": "Most research workers that run at the same time."
+        }
+      },
+      "additionalProperties": false
+    },
     "instructionsSection": {
       "type": "object",
       "description": "Follow-up instructions that ship, and the standalone skills, run after a step. Each key is a ship step name, or \"ship\" for the end of a ship run. The section merges over 3 files: the team list (.sdlc-v2/config.toml) comes first. The project local list (.sdlc-v2/local.toml) follows when that file sets the key, else the user-level list. An empty project local list hides the user-level list. At most 50 instructions for each key in each file after text expansion, and at most 4000 characters for each text. See docs/instructions.md.",
@@ -510,6 +524,9 @@
     },
     "dashboard": {
       "$ref": "#/$defs/dashboardSection"
+    },
+    "research": {
+      "$ref": "#/$defs/researchSection"
     },
     "instructions": {
       "$ref": "#/$defs/instructionsSection"

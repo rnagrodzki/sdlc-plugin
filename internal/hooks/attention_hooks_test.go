@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/rnagrodzki/sdlc-plugin/internal/attention"
+	"github.com/rnagrodzki/sdlc-plugin/internal/history"
 	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
 )
 
@@ -607,6 +608,135 @@ func TestHooksJSON_WiresRegistryHooks(t *testing.T) {
 		h := catchAll[0].Hooks[0]
 		if h.Args[1] != "close-permission-wait" || !h.Async || h.Timeout != 10 {
 			t.Errorf("hook = %v async %v timeout %d, want async close-permission-wait timeout 10", h.Args, h.Async, h.Timeout)
+		}
+	})
+}
+
+// stubSessionWait replaces appendSessionWait for the test and returns the
+// records it receives.
+func stubSessionWait(t *testing.T, err error) *[]history.WaitRecord {
+	t.Helper()
+	var got []history.WaitRecord
+	old := appendSessionWait
+	appendSessionWait = func(_ string, r history.WaitRecord) error {
+		got = append(got, r)
+		return err
+	}
+	t.Cleanup(func() { appendSessionWait = old })
+	return &got
+}
+
+// TestCloseSessionWaits_LogsSessionEnd: SessionEnd logs one session-end. A
+// prompt hook logs none.
+func TestCloseSessionWaits_LogsSessionEnd(t *testing.T) {
+	root := dataRoot(t)
+	withAttentionSeams(t, root, "feat/pw", nil)
+	seedAttention(t, root,
+		attention.Record{Kind: attention.KindPermission, SessionID: "s1", Branch: "b"},
+		attention.Record{Kind: attention.KindQuestion, SessionID: "s1", ToolUseID: "tu1", Branch: "b"},
+	)
+	got := stubSessionWait(t, nil)
+
+	if _, err := closePermissionWait(HookCtx{SessionID: "s1"}, Event{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(*got) != 0 {
+		t.Fatalf("a permission close logged a session record: %+v", *got)
+	}
+
+	if _, err := closeSessionWaits(HookCtx{SessionID: "s1"}, Event{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(*got) != 1 {
+		t.Fatalf("session end logged %d records, want 1: %+v", len(*got), *got)
+	}
+	r := (*got)[0]
+	if r.Kind != history.WaitKindSessionEnd || r.Session != "s1" || r.Start == "" || r.End != "" {
+		t.Errorf("record = %+v, want a session-end for s1 with a start and no end", r)
+	}
+
+	// The closed permission and question went to the real log writer under the
+	// temp root, each with an end.
+	waits, _, err := history.ReadWaits(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds := map[string]bool{}
+	for _, w := range waits {
+		if w.End == "" {
+			t.Errorf("wait %+v has no end", w)
+		}
+		kinds[w.Kind] = true
+	}
+	if len(waits) != 2 || !kinds[history.WaitKindPermission] || !kinds[history.WaitKindQuestion] {
+		t.Errorf("waits = %+v, want one closed permission and one closed question", waits)
+	}
+}
+
+// TestCloseSessionWaits_EmptySessionLogsNothing: no session ID, no record.
+func TestCloseSessionWaits_EmptySessionLogsNothing(t *testing.T) {
+	root := dataRoot(t)
+	withAttentionSeams(t, root, "feat/pw", nil)
+	got := stubSessionWait(t, nil)
+	if _, err := closeSessionWaits(HookCtx{}, Event{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(*got) != 0 {
+		t.Errorf("logged %+v, want nothing", *got)
+	}
+}
+
+// TestCloseSessionWaits_LogPaths: the result of closeSessionWaits never depends
+// on the session-end log, and a delete error does not stop the log.
+func TestCloseSessionWaits_LogPaths(t *testing.T) {
+	t.Run("root does not resolve: nothing logged", func(t *testing.T) {
+		got := stubSessionWait(t, nil)
+		old := mainRootFunc
+		mainRootFunc = func() (string, error) { return "", errors.New("not a git repo") }
+		t.Cleanup(func() { mainRootFunc = old })
+
+		out, err := closeSessionWaits(HookCtx{SessionID: "s1"}, Event{})
+		if err != nil {
+			t.Fatalf("err = %v, want nil", err)
+		}
+		assertSilent(t, out)
+		if len(*got) != 0 {
+			t.Errorf("logged %+v, want nothing", *got)
+		}
+	})
+
+	t.Run("log failure keeps the result", func(t *testing.T) {
+		root := dataRoot(t)
+		withAttentionSeams(t, root, "feat/pw", nil)
+		seedAttention(t, root, attention.Record{Kind: attention.KindPermission, SessionID: "s1", Branch: "b"})
+		got := stubSessionWait(t, errors.New("disk full"))
+
+		out, err := closeSessionWaits(HookCtx{SessionID: "s1"}, Event{})
+		if err != nil {
+			t.Fatalf("err = %v, want nil", err)
+		}
+		assertSilent(t, out)
+		if len(*got) != 1 {
+			t.Errorf("log calls = %d, want 1", len(*got))
+		}
+		if files := attentionFiles(t, root); len(files) != 0 {
+			t.Errorf("attention files = %v, want none", files)
+		}
+	})
+
+	t.Run("delete error is returned and the session end is still logged", func(t *testing.T) {
+		root := dataRoot(t)
+		withAttentionSeams(t, root, "feat/pw", nil)
+		breakAttentionDir(t, root)
+		got := stubSessionWait(t, errors.New("disk full"))
+
+		out, err := closeSessionWaits(HookCtx{SessionID: "s1"}, Event{})
+		if err == nil || strings.Contains(err.Error(), "disk full") {
+			t.Fatalf("err = %v, want the delete error, not the log error", err)
+		}
+		assertSilent(t, out)
+		if len(*got) != 1 || (*got)[0].Kind != history.WaitKindSessionEnd {
+			t.Errorf("logged %+v, want one session-end", *got)
 		}
 	})
 }

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/rnagrodzki/sdlc-plugin/internal/fsx"
+	"github.com/rnagrodzki/sdlc-plugin/internal/history"
 	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
 	"github.com/rnagrodzki/sdlc-plugin/internal/telemetry"
 )
@@ -132,16 +133,40 @@ func Write(mainRoot string, r Record) error {
 	return fsx.AtomicWriteJSON(filepath.Join(dir, name), r)
 }
 
+// removeFile is the file remove of remove. Tests replace it to fail a remove
+// of a readable record without chmod.
+var removeFile = os.Remove
+
 // remove deletes one file. removed is false when no file existed, and then
 // err is nil: a missing file is not an error.
 func remove(path string) (removed bool, err error) {
-	if err := os.Remove(path); err != nil {
+	if err := removeFile(path); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return false, nil
 		}
 		return false, fmt.Errorf("attention: remove %s: %w", path, err)
 	}
 	return true, nil
+}
+
+// appendWait is the wait log writer of package attention. Tests replace it.
+var appendWait = history.AppendWait
+
+// removeLogged reads the record at path, deletes the file, then logs the
+// closed wait. A log failure never blocks the delete. A record file that does
+// not parse is deleted and logs nothing.
+func removeLogged(mainRoot, path string) (removed bool, err error) {
+	var r Record
+	data, readErr := os.ReadFile(path)
+	parsed := readErr == nil && json.Unmarshal(data, &r) == nil
+	removed, err = remove(path)
+	if removed && parsed && (r.Kind == history.WaitKindQuestion || r.Kind == history.WaitKindPermission) {
+		now := time.Now().UTC().Format(time.RFC3339)
+		_ = appendWait(mainRoot, history.WaitRecord{
+			Timestamp: now, Kind: r.Kind, Session: r.SessionID, Start: r.AskedAt, End: now,
+		})
+	}
+	return removed, err
 }
 
 // DeleteRecord deletes the record file of kind for sessionID (and toolUseID
@@ -160,7 +185,7 @@ func DeleteRecord(mainRoot, kind, sessionID, toolUseID string) (removed bool, er
 	if kind == KindQuestion {
 		name = questionFile(sessionID, toolUseID)
 	}
-	return remove(filepath.Join(Dir(mainRoot), name))
+	return removeLogged(mainRoot, filepath.Join(Dir(mainRoot), name))
 }
 
 // DeleteQuestion deletes the question record of one tool-use ID. When
@@ -171,7 +196,7 @@ func DeleteQuestion(mainRoot, sessionID, toolUseID string) error {
 		return errors.New("attention: empty session ID")
 	}
 	if toolUseID != "" {
-		_, err := remove(filepath.Join(Dir(mainRoot), questionFile(sessionID, toolUseID)))
+		_, err := removeLogged(mainRoot, filepath.Join(Dir(mainRoot), questionFile(sessionID, toolUseID)))
 		return err
 	}
 	return deleteSessionRecords(mainRoot, sessionID, KindQuestion)
@@ -183,7 +208,7 @@ func DeletePermission(mainRoot, sessionID string) error {
 	if sessionID == "" {
 		return errors.New("attention: empty session ID")
 	}
-	_, err := remove(filepath.Join(Dir(mainRoot), permissionFile(sessionID)))
+	_, err := removeLogged(mainRoot, filepath.Join(Dir(mainRoot), permissionFile(sessionID)))
 	return err
 }
 
@@ -236,7 +261,7 @@ func deleteSessionRecords(mainRoot, sessionID, kind string) error {
 		if kind != "" && fileKind != kind {
 			continue
 		}
-		if _, err := remove(filepath.Join(dir, name)); err != nil && firstErr == nil {
+		if _, err := removeLogged(mainRoot, filepath.Join(dir, name)); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
