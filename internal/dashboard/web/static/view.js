@@ -77,17 +77,21 @@
 
   var TAB_KEY = 'sdlc-dashboard-tab';
   var REPO_FILTER_KEY = 'sdlc-dashboard-repo-filter';
-  var TAB_NAMES = ['pipelines', 'activity', 'history', 'preplans', 'setup'];
+  var TAB_NAMES = ['pipelines', 'activity', 'history', 'preplans', 'research', 'stats', 'setup'];
   // The repo fields that the draw function of each panel tab reads. A
   // snapshot that changes none of them leaves the panel tab as drawn.
   var PANEL_FIELDS = {
     pipelines: ['name', 'root', 'error', 'warnings', 'loneWaits', 'pipelines', 'sessions'],
-    activity: ['name', 'root', 'deferred', 'learnings'],
+    activity: ['name', 'root', 'deferred', 'learnings', 'preplans', 'research'],
     history: ['name', 'root', 'history'],
     preplans: ['name', 'root', 'warnings', 'preplans'],
+    research: ['name', 'root', 'research'],
     // The Setup tab keeps its own form state. It draws again only when the
     // list of repos changes.
     setup: ['name', 'root'],
+    // The Stats tab draws from the stats route, not from a repo field. It draws again
+    // only when the list of repos changes.
+    stats: ['name', 'root'],
   };
   // The status values of a preplan topic file, in chip order. Must equal
   // tools.PreplanStatuses (TestPreplanStatusParity in server_test.go).
@@ -157,7 +161,7 @@
    * @param {Array<object>} repos snapshot repos
    * @param {Set<string>} scope selected repo roots; empty means every repo
    * @param {string|null} [thread] the thread filter; it changes the Pipelines signature only
-   * @returns {{pipelines: string, activity: string, history: string, preplans: string}}
+   * @returns {{pipelines: string, activity: string, history: string, preplans: string, research: string}}
    */
   function panelSignatures(repos, scope, thread) {
     var sigs = {};

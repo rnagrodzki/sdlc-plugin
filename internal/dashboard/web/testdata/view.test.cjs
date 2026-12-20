@@ -1317,8 +1317,8 @@ describe('pipelineKey / sectionKey', () => {
 describe('parseHash', () => {
   const tabs = view.TAB_NAMES;
 
-  test('TAB_NAMES lists the 5 tabs', () => {
-    assert.deepEqual(view.TAB_NAMES, ['pipelines', 'activity', 'history', 'preplans', 'setup']);
+  test('TAB_NAMES lists the 7 tabs', () => {
+    assert.deepEqual(view.TAB_NAMES, ['pipelines', 'activity', 'history', 'preplans', 'research', 'stats', 'setup']);
   });
 
   test('a tab name selects the tab', () => {
@@ -1633,6 +1633,7 @@ describe('panelSignatures', () => {
       learnings: [{ title: 'l1' }],
       history: [{ runId: 'r1' }],
       preplans: [{ file: 'a.md', status: 'paused' }],
+      research: [{ id: 'r1', status: 'open' }],
     };
   }
 
@@ -1652,9 +1653,11 @@ describe('panelSignatures', () => {
   test('PANEL_FIELDS lists the fields of each panel tab', () => {
     assert.deepEqual(view.PANEL_FIELDS, {
       pipelines: ['name', 'root', 'error', 'warnings', 'loneWaits', 'pipelines', 'sessions'],
-      activity: ['name', 'root', 'deferred', 'learnings'],
+      activity: ['name', 'root', 'deferred', 'learnings', 'preplans', 'research'],
       history: ['name', 'root', 'history'],
       preplans: ['name', 'root', 'warnings', 'preplans'],
+      research: ['name', 'root', 'research'],
+      stats: ['name', 'root'],
       setup: ['name', 'root'],
     });
   });
@@ -4490,6 +4493,31 @@ describe('render Activity severity chips and select controls', () => {
     assert.equal(byClass(box, 'act-tools').length, 0);
     assert.equal(byClass(box, 'act-filter').length, 2);
     assert.equal(oneByClass(box, 'generic-line').textContent, 'No deferred items match this filter');
+  });
+});
+
+describe('app.js tab wiring', () => {
+  const app = fs.readFileSync(path.join(__dirname, '../static/app.js'), 'utf8');
+
+  test('app.js count loop skips setup and stats', () => {
+    const at = app.indexOf('view.TAB_NAMES.forEach(function (name) {');
+    assert.ok(at >= 0, 'app.js has no count loop');
+    const loop = app.slice(at, app.indexOf('});', at));
+    assert.ok(loop.includes("if (name !== 'setup' && name !== 'stats') tabs[name].count.textContent"));
+  });
+
+  test('app.js hides the filter bar on setup and stats', () => {
+    const at = app.indexOf("document.querySelector('.filter-bar').hidden");
+    assert.ok(at >= 0, 'app.js has no filter bar toggle');
+    const line = app.slice(at, app.indexOf(';', at));
+    assert.ok(line.includes("name === 'setup' || name === 'stats'"));
+    assert.ok(!line.includes('research'), 'the Research tab keeps the filter bar');
+  });
+
+  test('every tab of TAB_NAMES has an entry in the tabs map', () => {
+    for (const name of view.TAB_NAMES) {
+      assert.ok(app.includes(`  ${name}: { tab: byId('tab-${name}')`), name);
+    }
   });
 });
 

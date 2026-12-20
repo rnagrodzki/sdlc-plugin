@@ -76,6 +76,10 @@ const (
 	// before dated names). A linked worktree links it to
 	// the main worktree through LinkedStateEntries.
 	PreplanSubdir = "preplan"
+	// ResearchSubdir is the subdirectory (under DataDir) that holds the research
+	// files and their notes folders. A linked worktree links it to the main
+	// worktree through LinkedStateEntries.
+	ResearchSubdir = "research"
 	// RunArchiveSubdir is the subdirectory (under DataDir) that holds archived
 	// runs, one <runId> folder for each run. A linked worktree links it to the
 	// main worktree through LinkedStateEntries.
@@ -90,7 +94,7 @@ const (
 var LinkedStateEntries = []string{
 	RunsSubdir, ReportsSubdir, HistorySubdir, EvidenceSubdir,
 	LearningsSubdir, ReviewsSubdir, StateArtifactsSubdir, TimingsFile,
-	PreplanSubdir, RunArchiveSubdir, OpenspecStagingSubdir,
+	PreplanSubdir, RunArchiveSubdir, OpenspecStagingSubdir, ResearchSubdir,
 }
 
 // UnlinkedStateEntries are the DataDir entries that are never linked: tracked

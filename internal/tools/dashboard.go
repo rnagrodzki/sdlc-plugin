@@ -38,7 +38,7 @@ var dashboardDefaultDeps = dashboard.DefaultDeps
 type DashboardIn struct {
 	Action string `json:"action" jsonschema:"enum=ensure,enum=status,enum=stop" jsonschema_description:"Plain text, one of ensure, status, stop. ensure: start the dashboard server if it is not active (or start it again after a version or port change) and return its address. status: report it. stop: end it. Example: ensure"`
 	Open   bool   `json:"open,omitempty" jsonschema_description:"Plain JSON bool, for action ensure only. true opens the address in the default browser. In a T3 Code thread (T3CODE_THREAD_ID set) it opens no browser and returns previewUrl for the T3 preview tab. Example: true"`
-	Tab    string `json:"tab,omitempty" jsonschema:"enum=pipelines,enum=activity,enum=history,enum=preplans,enum=setup" jsonschema_description:"Plain text, for action ensure only, one of pipelines, activity, history, preplans, setup. Names the tab of the page. With open true the browser opens that tab. Without open the next field names the address of that tab. The url field never changes. A tab with action status or stop is an error. Example: setup"`
+	Tab    string `json:"tab,omitempty" jsonschema:"enum=pipelines,enum=activity,enum=history,enum=preplans,enum=research,enum=stats,enum=setup" jsonschema_description:"Plain text, for action ensure only, one of pipelines, activity, history, preplans, research, stats, setup. Names the tab of the page. With open true the browser opens that tab. Without open the next field names the address of that tab. The url field never changes. A tab with action status or stop is an error. Example: setup"`
 	RunID  string `json:"runId,omitempty" jsonschema_description:"Plain text, for action ensure only: a ship, execute or plan run id (the state file name without .json): ship-, execute- or plan-, then 1 to 200 characters of A-Z a-z 0-9 . _ -. The opened address goes to the block of that run, <url>#<runId>. In a T3 Code thread, previewUrl is <url>#<runId>?thread=<id>. Only the form is checked: the run need not exist, and the page then shows no block. Not allowed with tab. Omitted: the address is the page or the tab. Example: ship-feat-x-20261116T175538Z"`
 }
 
@@ -56,7 +56,7 @@ const dashboardActionEnsure = "ensure"
 // of its address, in page order. It must equal TAB_NAMES in
 // internal/dashboard/web/static/view.js (TestDashboardTabsMatchPage) and the
 // enum tag and description of DashboardIn.Tab (TestDashboardInEnumsMatchLists).
-var dashboardTabs = []string{"pipelines", "activity", "history", "preplans", "setup"}
+var dashboardTabs = []string{"pipelines", "activity", "history", "preplans", "research", "stats", "setup"}
 
 // DashboardOut is the dashboard tool's output.
 type DashboardOut struct {

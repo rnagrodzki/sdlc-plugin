@@ -94,6 +94,9 @@ var tabs = {
   activity: { tab: byId('tab-activity'), panel: byId('panel-activity'), count: byId('n-activity') },
   history: { tab: byId('tab-history'), panel: byId('panel-history'), count: byId('n-history') },
   preplans: { tab: byId('tab-preplans'), panel: byId('panel-preplans'), count: byId('n-preplans') },
+  research: { tab: byId('tab-research'), panel: byId('panel-research'), count: byId('n-research') },
+  // The Stats tab has no count. The count loop skips it.
+  stats: { tab: byId('tab-stats'), panel: byId('panel-stats'), count: null },
   // The count of the Setup tab is the number of unsaved changes. setup.js writes it.
   setup: { tab: byId('tab-setup'), panel: byId('panel-setup'), count: byId('n-setup') },
 };
@@ -117,6 +120,14 @@ function byId(id) {
 
 function replaceChildren(parent, nodes) {
   parent.replaceChildren.apply(parent, nodes);
+}
+
+// One line of text for a panel tab that has no drawing yet.
+function placeholderLine(name) {
+  var line = document.createElement('p');
+  line.className = 'generic-line';
+  line.textContent = name === 'research' ? 'No research' : 'No stats yet';
+  return line;
 }
 
 function reducedMotion() {
@@ -490,7 +501,7 @@ function render(snapshot, reason) {
 
   var counts = view.scopedCounts(repos, scope);
   view.TAB_NAMES.forEach(function (name) {
-    if (name !== 'setup') tabs[name].count.textContent = String(counts[name]);
+    if (name !== 'setup' && name !== 'stats') tabs[name].count.textContent = String(counts[name]);
   });
   // The pipeline warning of the Setup tab follows each snapshot.
   setup.live(repos);
@@ -504,6 +515,8 @@ function render(snapshot, reason) {
     if (name === 'activity') replaceChildren(tabs.activity.panel, [draw.activityPanel(document, view, repos, scope, ui)]);
     if (name === 'history') replaceChildren(tabs.history.panel, [draw.historyTable(document, view, repos, scope, now, tz, ui)]);
     if (name === 'setup') setup.draw(tabs.setup.panel, repos, scope);
+    // Placeholders until the drawing of the Research tab and of the Stats tab replaces them.
+    if (name === 'research' || name === 'stats') replaceChildren(tabs[name].panel, [placeholderLine(name)]);
     ui.panelSig[name] = sigs[name];
   });
   syncToggleAll();
@@ -532,8 +545,8 @@ function selectTab(name, focus) {
     tabs[t].panel.hidden = !on;
   });
   ui.tab = name;
-  // The Setup tab edits one repo, so it has its own repo bar.
-  document.querySelector('.filter-bar').hidden = name === 'setup';
+  // The Setup tab edits one repo, so it has its own repo bar. The Stats tab shows every repo.
+  document.querySelector('.filter-bar').hidden = name === 'setup' || name === 'stats';
   view.saveTab(storage(), name);
   // A snapshot event draws only the active panel tab, so the newly selected one draws now.
   if (changed && ui.lastSnapshot) render(ui.lastSnapshot, 'select');
@@ -631,7 +644,7 @@ function selectStation(key, index, reveal) {
   tile.scrollIntoView({ block: 'nearest', behavior: reducedMotion() ? 'auto' : 'smooth' });
 }
 
-// '#activity', '#history', '#preplans' and '#setup' pick a tab. '#<pipeline id>[/<n>]'
+// '#activity', '#history', '#preplans', '#research', '#stats' and '#setup' pick a tab. '#<pipeline id>[/<n>]'
 // scrolls to the first block with that id and selects station n. A '?thread=<id>'
 // part sets the thread filter of the Pipelines tab; a hash with no such part clears it.
 // A pipeline hash whose block is not drawn yet stays in ui.hash. render() applies it

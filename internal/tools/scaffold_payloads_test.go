@@ -84,7 +84,7 @@ func TestPayloads_CJSReadsV2ConfigOnly(t *testing.T) {
 func TestPayloads_SchemaChecksums(t *testing.T) {
 	// Expected SHA-256 hex digests computed from the source schemas.
 	expected := map[string]string{
-		"sdlc-local.schema.json":       "93fb6591667c62f8b992aad9c0fb4cdc49e19c47460a1a7131c79f4664ec39f7",
+		"sdlc-local.schema.json":       "ca43e91aecabf816f55a5dd5ca498b3d7d24251b49e26daa06e726b1c1e32ef3",
 		"execute-state.schema.json":    "e7b76f3d1460e0e47149c84fc376986940e1233a4715539609808e30541d96e1",
 		"ship-state.schema.json":       "0b7eb23c823d5b77b6c49ae999d3ff5226f769999794d826426706fb70e97c05",
 		"review-dimension.schema.json": "5b02617f32c1d1b21b16597e2799cfee795896ae4f1983812e19f65bbc1cec3b",

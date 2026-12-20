@@ -1626,6 +1626,50 @@ func TestSchema_PRReleaseIntent(t *testing.T) {
 	}
 }
 
+// TestSchema_ResearchMaxParallelWorkers validates the research.maxParallelWorkers
+// property of the local schema: absent, 1, 4 and 8 pass; 0, 9, a fraction, a
+// string and an unknown key fail.
+func TestSchema_ResearchMaxParallelWorkers(t *testing.T) {
+	schemaPath, err := filepath.Abs(filepath.Join("..", "..", "plugins", "sdlc", "schemas", "sdlc-local.schema.json"))
+	if err != nil {
+		t.Fatalf("abs schema path: %v", err)
+	}
+	sch, err := jsonschema.NewCompiler().Compile(schemaPath)
+	if err != nil {
+		t.Fatalf("compile schema: %v", err)
+	}
+
+	research := func(v map[string]any) map[string]any {
+		return map[string]any{"research": v}
+	}
+	cases := []struct {
+		name    string
+		doc     map[string]any
+		wantErr bool
+	}{
+		{"absent key", research(map[string]any{}), false},
+		{"1", research(map[string]any{"maxParallelWorkers": 1}), false},
+		{"4", research(map[string]any{"maxParallelWorkers": 4}), false},
+		{"8", research(map[string]any{"maxParallelWorkers": 8}), false},
+		{"0", research(map[string]any{"maxParallelWorkers": 0}), true},
+		{"9", research(map[string]any{"maxParallelWorkers": 9}), true},
+		{"fraction", research(map[string]any{"maxParallelWorkers": 2.5}), true},
+		{"string", research(map[string]any{"maxParallelWorkers": "4"}), true},
+		{"unknown key", research(map[string]any{"other": 1}), true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := sch.Validate(tc.doc)
+			if tc.wantErr && err == nil {
+				t.Error("schema accepted a document it must reject")
+			}
+			if !tc.wantErr && err != nil {
+				t.Errorf("schema rejected a valid document: %v", err)
+			}
+		})
+	}
+}
+
 // TestLocalSchemaSync verifies that LocalSections matches the top-level
 // properties declared in plugins/sdlc/schemas/sdlc-local.schema.json, apart
 // from the integer "version" schema-version property, which is not a

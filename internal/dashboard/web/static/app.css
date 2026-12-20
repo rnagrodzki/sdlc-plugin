@@ -209,17 +209,17 @@ button { font-family: inherit; }
 @media (max-width: 1000px) {
   .counts { display: none; }
 }
-/* Five tabs need the room of the header counts on a narrow window. */
+/* Seven tabs need the room of the header counts on a narrow window. */
 @media (max-width: 1420px) {
   .counts { display: none; }
 }
-/* Below 1000 px the header does not fit one row. The tabs take a row of their own
+/* Below 1240 px the header does not fit one row. The tabs take a row of their own
    and the header grows to its content. The shell row is auto, not 56 px, so the
-   tabs are not clipped. The tabs scroll sideways when five do not fit. */
-@media (max-width: 1000px) {
+   tabs are not clipped. The tabs wrap to a second row when seven do not fit. */
+@media (max-width: 1240px) {
   .shell  { grid-template-rows: auto minmax(0, 1fr); }
   .topbar { flex-wrap: wrap; overflow: visible; height: auto; row-gap: 8px; padding-top: 8px; }
-  .tabs   { order: 10; flex: 1 0 100%; min-width: 0; overflow-x: auto; }
+  .tabs   { order: 10; flex: 1 0 100%; min-width: 0; flex-wrap: wrap; }
   .tab    { min-height: 40px; flex: 0 0 auto; }
   /* The sheen slides out to the right of an overflow-visible header. It would widen the page. */
   .topbar::after { display: none; }

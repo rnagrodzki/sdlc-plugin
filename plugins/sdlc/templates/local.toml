@@ -178,6 +178,11 @@
 # autoStart = false   # start the local dashboard when a Claude session starts
 # port = 7385         # 1024-65535, loopback only
 
+# ─── Research (optional — delete if not using) ─────────────────────
+# [research]
+# Most research workers that run at the same time. Whole number, 1 to 8. Default 4.
+# maxParallelWorkers = 4
+
 # ─── Follow-up instructions (optional — delete if not using) ───────
 # Your own follow-up instructions, run after the team list of the same key
 # in .sdlc-v2/config.toml. See docs/instructions.md.
