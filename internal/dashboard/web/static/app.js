@@ -122,14 +122,6 @@ function replaceChildren(parent, nodes) {
   parent.replaceChildren.apply(parent, nodes);
 }
 
-// One line of text for a panel tab that has no drawing yet (the Stats tab).
-function placeholderLine() {
-  var line = document.createElement('p');
-  line.className = 'generic-line';
-  line.textContent = 'No stats yet';
-  return line;
-}
-
 function reducedMotion() {
   return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
 }
@@ -517,8 +509,7 @@ function render(snapshot, reason) {
     if (name === 'history') replaceChildren(tabs.history.panel, [draw.historyTable(document, view, repos, scope, now, tz, ui)]);
     if (name === 'setup') setup.draw(tabs.setup.panel, repos, scope);
     if (name === 'research') replaceChildren(tabs.research.panel, [draw.researchPanel(document, view, repos, scope, ui)]);
-    // A placeholder until the drawing of the Stats tab replaces it.
-    if (name === 'stats') replaceChildren(tabs.stats.panel, [placeholderLine()]);
+    // The Stats tab is not drawn from a snapshot. selectTab loads it from the stats route.
     ui.panelSig[name] = sigs[name];
   });
   syncToggleAll();
@@ -552,6 +543,8 @@ function selectTab(name, focus) {
   view.saveTab(storage(), name);
   // A snapshot event draws only the active panel tab, so the newly selected one draws now.
   if (changed && ui.lastSnapshot) render(ui.lastSnapshot, 'select');
+  // A stored Stats tab, a repeat hash and a tab click all load the stats again.
+  if (name === 'stats') window.sdlcStats.loadStats(document, tabs.stats.panel, window.fetch.bind(window));
   syncToggleAll();
   if (changed) stage.scrollTop = 0;
   if (focus) tabs[name].tab.focus();

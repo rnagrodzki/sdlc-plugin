@@ -89,8 +89,7 @@
     // The Setup tab keeps its own form state. It draws again only when the
     // list of repos changes.
     setup: ['name', 'root'],
-    // The Stats tab draws from the stats route, not from a repo field. It draws again
-    // only when the list of repos changes.
+    // The Stats tab loads from the stats route in selectTab, not from a repo field.
     stats: ['name', 'root'],
   };
   // The status values of a preplan topic file, in chip order. Must equal

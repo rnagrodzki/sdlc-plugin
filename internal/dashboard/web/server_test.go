@@ -3044,7 +3044,7 @@ func TestStaticIndex_IdsAndScripts(t *testing.T) {
 	for _, m := range htmlScriptSrcRe.FindAllStringSubmatch(page, -1) {
 		scripts = append(scripts, m[1])
 	}
-	want := []string{"static/view.js", "static/render.js", "static/setup-view.js", "static/setup.js", "static/app.js"}
+	want := []string{"static/view.js", "static/render.js", "static/setup-view.js", "static/setup.js", "static/stats-view.js", "static/app.js"}
 	if strings.Join(scripts, ",") != strings.Join(want, ",") {
 		t.Errorf("script order = %v; want %v", scripts, want)
 	}
@@ -3683,7 +3683,7 @@ func TestFindHTMLSinks(t *testing.T) {
 // TestStaticJS_NoHTMLStringSinks pins that no page script turns a string into markup. Snapshot
 // text must enter the page through textContent only.
 func TestStaticJS_NoHTMLStringSinks(t *testing.T) {
-	for _, name := range []string{"app.js", "view.js", "render.js", "setup-view.js", "setup.js"} {
+	for _, name := range []string{"app.js", "view.js", "render.js", "setup-view.js", "setup.js", "stats-view.js"} {
 		sinks, err := findHTMLSinks(staticFile(t, name))
 		if err != nil {
 			t.Errorf("%s: %v", name, err)

@@ -1300,6 +1300,95 @@ func shipHistoryPlanFieldsFor(root, branch string, rec *history.RunRecord) (warn
 	return shipHistoryPlanFields(rec, st.Data)
 }
 
+// shipHistoryFindState is the test seam of the ship state read in
+// shipHistoryRunFieldsFor.
+var shipHistoryFindState = state.Find
+
+// shipHistoryWaitWarning is the warning of a phase wait time that could not be
+// saved.
+const shipHistoryWaitWarning = "Ship wait time not saved: the wait log cannot be read."
+
+// shipHistoryRunFieldsFor reads the ship state of branch and adds its phases
+// and review issues to rec. An empty branch and a branch without a ship state
+// add nothing and give no warning. A failed state read leaves rec as it is and
+// returns a warning whose cause is masked. A wait log that cannot be read, or a
+// session id that is not text, leaves wait_ms out and returns one warning for
+// the row. The row is written in every case.
+func shipHistoryRunFieldsFor(root, branch string, rec *history.RunRecord) (warning string) {
+	if branch == "" {
+		return ""
+	}
+	st, err := shipHistoryFindState(root, "ship", branch)
+	if err != nil {
+		return "Run fields not added to the history row: " + items.MaskLine(err.Error()) + "."
+	}
+	if st == nil {
+		return ""
+	}
+	raw := st.Data["sessionId"] // state.Init stores an empty id as nil
+	sid, isText := raw.(string)
+	if raw != nil && !isText {
+		warning = shipHistoryWaitWarning
+	}
+	rec.Phases = shipHistoryPhases(root, sid, st.Data)
+	if sid != "" {
+		for _, p := range rec.Phases {
+			if p.WaitMs == nil {
+				warning = shipHistoryWaitWarning
+				break
+			}
+		}
+	}
+	rec.Issues = shipHistoryIssues(st.Data)
+	return warning
+}
+
+// shipHistoryPhases returns one phase for each ship step that has a start and
+// an end time, in step order. A step without both times, or with an end before
+// its start, gives no phase. wait_ms comes from phaseWaitMs over the step
+// window and is left out when sessionID is empty or the wait log cannot be read.
+func shipHistoryPhases(mainRoot, sessionID string, data map[string]any) []history.Phase {
+	var phases []history.Phase
+	for _, raw := range shipStepsSlice(data) {
+		sm, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		name, _ := sm["name"].(string)
+		startedAt, _ := sm["startedAt"].(string)
+		completedAt, _ := sm["completedAt"].(string)
+		start, errS := time.Parse(time.RFC3339, startedAt)
+		end, errE := time.Parse(time.RFC3339, completedAt)
+		if name == "" || errS != nil || errE != nil || end.Before(start) {
+			continue
+		}
+		phase := history.Phase{Name: name, DurationMs: end.Sub(start).Milliseconds()}
+		if sessionID != "" {
+			if ms, ok := phaseWaitMs(mainRoot, []string{sessionID}, start, end); ok {
+				phase.WaitMs = &ms
+			}
+		}
+		phases = append(phases, phase)
+	}
+	return phases
+}
+
+// shipHistoryIssues returns the review issue counts of a ship state: found is
+// the ledger total, fixed the ledger fixed count and left_open the rest. It
+// returns nil when the state has no review ledger.
+func shipHistoryIssues(data map[string]any) *history.Issues {
+	healing, _ := data["healing"].(map[string]any)
+	if healing == nil {
+		healing = map[string]any{}
+	}
+	deferredFindings, _ := data["deferredFindings"].([]any)
+	ledger := shipBuildReviewLedger(healing, deferredFindings)
+	if ledger == nil {
+		return nil
+	}
+	return &history.Issues{Found: ledger.Total, Fixed: ledger.Fixed, LeftOpen: max(ledger.Total-ledger.Fixed, 0)}
+}
+
 // ---------------------------------------------------------------------------
 // Action: commit-check
 // ---------------------------------------------------------------------------
@@ -4573,6 +4662,9 @@ func shipStateHistoryRecord(root string, in ShipStateIn) (any, error) {
 	var warnings []string
 	if rec.Skill == "ship" {
 		if w := shipHistoryPlanFieldsFor(root, rec.Branch, &rec); w != "" {
+			warnings = append(warnings, w)
+		}
+		if w := shipHistoryRunFieldsFor(root, rec.Branch, &rec); w != "" {
 			warnings = append(warnings, w)
 		}
 	}
