@@ -48,14 +48,15 @@ When Step 4 reaches the `preplan_check` call, the tool writes one `**Guardrail c
 
 ### Topic file status
 
-Each status change in this skill matches one row of this table. The skill makes no other status change. The user can set any of the three statuses outside this skill. Treat a status that the file holds the same way, whoever set it: Step 2 of a new run sets `in progress`.
+Each status change in this skill matches one row of this table. The skill makes no other status change. The user can set any of the four statuses outside this skill. Treat a status that the file holds the same way, whoever set it: Step 2 of a new run sets `in progress`.
 
 | From | Event | To |
 |---|---|---|
 | no file | `preplan_context` creates the file | `in progress` |
 | `in progress` | Step 5 | `ready for plan` |
 | `in progress` | cancel | `paused` |
-| `paused` or `ready for plan` | Step 2 on a new run | `in progress` |
+| `paused`, `ready for plan` or `planned` | Step 2 on a new run | `in progress` |
+| any status | `/sdlc:plan` Step 7 marks the topic file it used | `planned` |
 
 ---
 

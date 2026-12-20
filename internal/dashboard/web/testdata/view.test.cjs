@@ -212,8 +212,8 @@ describe('page logic exports', () => {
 });
 
 describe('PREPLAN_STATUSES', () => {
-  test('lists the 3 statuses in chip order', () => {
-    assert.deepEqual(view.PREPLAN_STATUSES, ['in progress', 'ready for plan', 'paused']);
+  test('lists the 4 statuses in chip order', () => {
+    assert.deepEqual(view.PREPLAN_STATUSES, ['in progress', 'ready for plan', 'paused', 'planned']);
   });
 });
 
@@ -261,18 +261,19 @@ describe('preplanItems', () => {
 describe('preplanStatus / preplanStatusCounts', () => {
   test('a status outside PREPLAN_STATUSES is unknown', () => {
     assert.equal(view.preplanStatus('paused'), 'paused');
+    assert.equal(view.preplanStatus('planned'), 'planned');
     assert.equal(view.preplanStatus('archived'), 'unknown');
     assert.equal(view.preplanStatus(''), 'unknown');
     assert.equal(view.preplanStatus(undefined), 'unknown');
   });
 
   test('counts each status, and every other status as unknown', () => {
-    const items = [{ status: 'paused' }, { status: 'paused' }, { status: 'in progress' }, { status: 'archived' }, { status: '' }];
-    assert.deepEqual(view.preplanStatusCounts(items), { all: 5, 'in progress': 1, 'ready for plan': 0, paused: 2, unknown: 2 });
+    const items = [{ status: 'paused' }, { status: 'paused' }, { status: 'in progress' }, { status: 'planned' }, { status: 'archived' }, { status: '' }];
+    assert.deepEqual(view.preplanStatusCounts(items), { all: 6, 'in progress': 1, 'ready for plan': 0, paused: 2, planned: 1, unknown: 2 });
   });
 
   test('no items gives zeros', () => {
-    assert.deepEqual(view.preplanStatusCounts(undefined), { all: 0, 'in progress': 0, 'ready for plan': 0, paused: 0, unknown: 0 });
+    assert.deepEqual(view.preplanStatusCounts(undefined), { all: 0, 'in progress': 0, 'ready for plan': 0, paused: 0, planned: 0, unknown: 0 });
   });
 });
 
@@ -3887,11 +3888,30 @@ describe('render preplanPanel', () => {
     const panel = render.preplanPanel(fakeDoc(), view, repos, new Set());
     const chips = chipsOf(panel);
     assert.equal(oneByClass(panel, 'pp-filter').className, 'pp-filter chips');
-    assert.deepEqual(chips.map((c) => c.attrs['data-pp-status']), ['all', 'in progress', 'ready for plan', 'paused', 'unknown']);
-    assert.deepEqual(chips.map((c) => oneByClass(c, 'chip-n').textContent), ['3', '1', '1', '1', '0']);
-    assert.deepEqual(chips.map((c) => c.attrs['aria-pressed']), ['true', 'false', 'false', 'false', 'false']);
+    assert.deepEqual(chips.map((c) => c.attrs['data-pp-status']), ['all', 'in progress', 'ready for plan', 'paused', 'planned', 'unknown']);
+    assert.deepEqual(chips.map((c) => oneByClass(c, 'chip-n').textContent), ['3', '1', '1', '1', '0', '0']);
+    assert.deepEqual(chips.map((c) => c.attrs['aria-pressed']), ['true', 'false', 'false', 'false', 'false', 'false']);
     assert.equal(byClass(chips[0], 'pp-status').length, 0);
     assert.equal(oneByClass(chips[3], 'pp-status').className, 'pp-status pp-paused');
+    assert.equal(oneByClass(chips[4], 'pp-status').className, 'pp-status pp-planned');
+  });
+
+  test('a planned topic file gets the planned glyph, count and menu choice', () => {
+    const planned = [{ root: '/a', name: 'a', preplans: [
+      { slug: 'done', topic: 'Done topic', status: 'planned', path: '.sdlc-v2/preplan/done.md', updatedAt: '2026-10-08T10:00:00Z' },
+    ] }];
+    const panel = render.preplanPanel(fakeDoc(), view, planned, new Set());
+    const tag = oneByClass(rowsOf(panel)[0], 'pp-status');
+    assert.equal(tag.className, 'pp-status pp-set pp-planned');
+    assert.equal(oneByClass(tag, 'pp-glyph').textContent, '✓');
+    const menu = oneByClass(tag, 'pp-menu');
+    assert.ok(menu.children.map((o) => o.value).includes('planned'));
+    assert.deepEqual(menu.children.filter((o) => o.selected).map((o) => o.value), ['planned']);
+    const chip = chipsOf(panel).find((c) => c.attrs['data-pp-status'] === 'planned');
+    assert.equal(oneByClass(chip, 'chip-n').textContent, '1');
+    const ui = view.defaultUi();
+    ui.preplanStatus = 'planned';
+    assert.deepEqual(slugsOf(render.preplanPanel(fakeDoc(), view, planned, new Set(), ui)), ['.sdlc-v2/preplan/done.md']);
   });
 
   test('the repo, updated and duration headers are sort buttons; no sort marks none', () => {
@@ -4007,8 +4027,8 @@ describe('render preplanPanel', () => {
     assert.deepEqual(options.filter((o) => o.selected).map((o) => o.value), ['unknown']);
     assert.equal(options[0].disabled, true);
     const chips = chipsOf(panel);
-    assert.deepEqual(chips.map((c) => c.attrs['data-pp-status']), ['all', 'in progress', 'ready for plan', 'paused', 'unknown']);
-    assert.equal(oneByClass(chips[4], 'chip-n').textContent, '1');
+    assert.deepEqual(chips.map((c) => c.attrs['data-pp-status']), ['all', 'in progress', 'ready for plan', 'paused', 'planned', 'unknown']);
+    assert.equal(oneByClass(chips[5], 'chip-n').textContent, '1');
     const ui = view.defaultUi();
     ui.preplanStatus = 'unknown';
     assert.deepEqual(slugsOf(render.preplanPanel(fakeDoc(), view, odd, new Set(), ui)), ['.sdlc-v2/preplan/odd.md']);

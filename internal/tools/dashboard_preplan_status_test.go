@@ -13,7 +13,7 @@ import (
 	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
 )
 
-const setStatusPickSuggestion = "Pick one of: in progress, ready for plan, paused."
+const setStatusPickSuggestion = "Pick one of: in progress, ready for plan, paused, planned."
 
 // setStatusBody is a topic file with a Status line in the middle and more text
 // before and after it. The body repeats the Status prefix at the start of a
@@ -278,7 +278,7 @@ func TestDashboardSetPreplanStatus_BadStatusRefused(t *testing.T) {
 		t.Run(fmt.Sprintf("%q", status), func(t *testing.T) {
 			out, err := DashboardSetPreplanStatus(root, "topic", status)
 			dashDelWantErr(t, err, "domain", setStatusPickSuggestion)
-			if want := fmt.Sprintf("The status %q is not a preplan status. The values are: in progress, ready for plan, paused", status); err.Error() != want {
+			if want := fmt.Sprintf("The status %q is not a preplan status. The values are: in progress, ready for plan, paused, planned", status); err.Error() != want {
 				t.Errorf("message = %q, want %q", err.Error(), want)
 			}
 			for _, v := range PreplanStatuses {

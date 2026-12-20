@@ -2252,6 +2252,7 @@
     'in progress': { cls: 'pp-progress', glyph: '◐' },
     'ready for plan': { cls: 'pp-ready', glyph: '●' },
     paused: { cls: 'pp-paused', glyph: '‖' },
+    planned: { cls: 'pp-planned', glyph: '✓' },
     unknown: { cls: 'pp-unknown', glyph: '?' },
   };
 
