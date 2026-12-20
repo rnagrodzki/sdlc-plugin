@@ -384,8 +384,8 @@ func TestHooksJSON(t *testing.T) {
 			if entry.Matcher != "Skill" {
 				t.Errorf("PreToolUse matcher = %q, want Skill", entry.Matcher)
 			}
-			if h.Type != "command" || h.Command != "${CLAUDE_PLUGIN_ROOT}/bin/sdlc-launcher.sh" || h.Timeout != 3000 {
-				t.Errorf("PreToolUse entry = %+v, want the launcher command with timeout 3000", h)
+			if h.Type != "command" || h.Command != "${CLAUDE_PLUGIN_ROOT}/bin/sdlc-launcher.sh" || h.Timeout != 10 {
+				t.Errorf("PreToolUse entry = %+v, want the launcher command with timeout 10 (seconds)", h)
 			}
 		}
 	}
@@ -401,11 +401,55 @@ func TestHooksJSON(t *testing.T) {
 	if len(cmds[0].Args) != 2 || cmds[0].Args[1] != "record-user-input" {
 		t.Errorf("first UserPromptSubmit args = %v, want record-user-input", cmds[0].Args)
 	}
-	if !isUsageHook(cmds[1].Args) || cmds[1].Type != "command" || cmds[1].Timeout != 3000 {
-		t.Errorf("second UserPromptSubmit command = %+v, want record-skill-usage with timeout 3000", cmds[1])
+	if !isUsageHook(cmds[1].Args) || cmds[1].Type != "command" || cmds[1].Timeout != 10 {
+		t.Errorf("second UserPromptSubmit command = %+v, want record-skill-usage with timeout 10 (seconds)", cmds[1])
 	}
 
 	if _, ok := registry["record-skill-usage"]; !ok {
 		t.Error("registry has no record-skill-usage")
+	}
+}
+
+// TestRecordSkillUsage_EmptySessionNoDedup: with no session ID on the hook and
+// on the last record, the Skill event is not taken for a repeat of a typed
+// command, so it is written.
+func TestRecordSkillUsage_EmptySessionNoDedup(t *testing.T) {
+	h := newUsageHarness(t)
+	h.last = &history.UsageRecord{
+		Timestamp: h.now.Format(time.RFC3339), Skill: "plan", StartedBy: history.StartedByUser, Session: "",
+	}
+	if _, err := recordSkillUsage(HookCtx{}, skillEvent("sdlc:plan", nil)); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.records) != 1 {
+		t.Errorf("records = %d, want 1: %+v", len(h.records), h.records)
+	}
+}
+
+// TestRecordSkillUsage_TypedPromptForms: the typed command forms that the
+// prompt envelope can take.
+func TestRecordSkillUsage_TypedPromptForms(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  map[string]any
+		want string
+	}{
+		{"no command-message tag", map[string]any{"prompt": "<command-name>/sdlc:plan</command-name>\n<command-args></command-args>"}, "plan"},
+		{"leading whitespace", map[string]any{"prompt": " \n\t<command-message>sdlc:plan</command-message>\n<command-name>/sdlc:plan</command-name>"}, "plan"},
+		{"prompt_text is read before prompt", map[string]any{
+			"prompt_text": "<command-name>/sdlc:plan</command-name>",
+			"prompt":      "<command-name>/sdlc:ship</command-name>",
+		}, "plan"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newUsageHarness(t)
+			if _, err := recordSkillUsage(HookCtx{SessionID: "s1"}, Event{Raw: tc.raw}); err != nil {
+				t.Fatal(err)
+			}
+			if len(h.records) != 1 || h.records[0].Skill != tc.want {
+				t.Errorf("records = %+v, want one record of %s", h.records, tc.want)
+			}
+		})
 	}
 }

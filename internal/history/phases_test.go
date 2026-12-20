@@ -1,8 +1,10 @@
 package history
 
 import (
+	"errors"
 	"io/fs"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -79,18 +81,32 @@ func TestPhaseWaitTable(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
 			writeFile(t, WaitsPath(root), strings.Join(tc.lines, ""))
-			got, ok := PhaseWaitMs(root, tc.sessions, mustTime(t, day+"10:00:00Z"), mustTime(t, tc.winEnd))
-			if !ok || got != tc.want {
-				t.Errorf("PhaseWaitMs = %d, %v; want %d, true", got, ok, tc.want)
+			got, warnings, err := PhaseWaitMs(root, tc.sessions, mustTime(t, day+"10:00:00Z"), mustTime(t, tc.winEnd))
+			if err != nil || got != tc.want || len(warnings) != 0 {
+				t.Errorf("PhaseWaitMs = %d, %v, %v; want %d, no warnings, nil", got, warnings, err, tc.want)
 			}
 		})
 	}
 }
 
 func TestPhaseWaitAbsentLog(t *testing.T) {
-	got, ok := PhaseWaitMs(t.TempDir(), []string{"s1"}, time.Unix(0, 0), time.Unix(600, 0))
-	if !ok || got != 0 {
-		t.Errorf("PhaseWaitMs = %d, %v; want 0, true", got, ok)
+	got, warnings, err := PhaseWaitMs(t.TempDir(), []string{"s1"}, time.Unix(0, 0), time.Unix(600, 0))
+	if err != nil || got != 0 || len(warnings) != 0 {
+		t.Errorf("PhaseWaitMs = %d, %v, %v; want 0, no warnings, nil", got, warnings, err)
+	}
+}
+
+// TestPhaseWaitSkippedLine proves a damaged line of the wait log comes back
+// as a warning and the readable records still count.
+func TestPhaseWaitSkippedLine(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, WaitsPath(root), "not json\n"+waitLine(WaitKindQuestion, "s1", "2026-12-20T10:00:00Z", "2026-12-20T10:10:00Z"))
+	got, warnings, err := PhaseWaitMs(root, []string{"s1"}, mustTime(t, "2026-12-20T09:00:00Z"), mustTime(t, "2026-12-20T12:00:00Z"))
+	if err != nil || got != int64(10*time.Minute/time.Millisecond) {
+		t.Fatalf("PhaseWaitMs = %d, %v; want 600000, nil", got, err)
+	}
+	if want := []string{"waits.jsonl: line 1 is not a valid record, skipped"}; !slices.Equal(warnings, want) {
+		t.Errorf("warnings = %q, want %q", warnings, want)
 	}
 }
 
@@ -99,8 +115,8 @@ func TestPhaseWaitUnreadable(t *testing.T) {
 	writeFile(t, WaitsPath(root), waitLine(WaitKindQuestion, "s1", "2026-12-20T10:00:00Z", "2026-12-20T10:10:00Z"))
 	swapLogSeams(t)
 	openLog = func(string) (*os.File, error) { return nil, fs.ErrPermission }
-	got, ok := PhaseWaitMs(root, []string{"s1"}, mustTime(t, "2026-12-20T09:00:00Z"), mustTime(t, "2026-12-20T12:00:00Z"))
-	if ok || got != 0 {
-		t.Errorf("PhaseWaitMs = %d, %v; want 0, false", got, ok)
+	got, _, err := PhaseWaitMs(root, []string{"s1"}, mustTime(t, "2026-12-20T09:00:00Z"), mustTime(t, "2026-12-20T12:00:00Z"))
+	if !errors.Is(err, fs.ErrPermission) || got != 0 {
+		t.Errorf("PhaseWaitMs = %d, %v; want 0 and a permission error", got, err)
 	}
 }

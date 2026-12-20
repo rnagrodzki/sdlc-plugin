@@ -2,6 +2,7 @@ package tools
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -116,13 +117,21 @@ func TestDashboardResearchStatus_KeepsHeaderLinesAndLineEnds(t *testing.T) {
 	}
 }
 
+func TestDashboardResearchStatus_SuggestionNamesMenuStatuses(t *testing.T) {
+	want := "Pick " + strings.Join(ResearchMenuStatuses, " or ") + "."
+	if researchActionStatusSuggestion != want || want != "Pick in progress or paused." {
+		t.Errorf("suggestion = %q, want %q", researchActionStatusSuggestion, want)
+	}
+}
+
 func TestDashboardResearchStatus_RejectsOtherStatuses(t *testing.T) {
 	cases := []struct{ status, msg string }{
 		{"complete", "Status complete is set only by the research check action"},
-		{"polishing", "Status polishing is not a status that the dashboard sets"},
-		{"partial", "Status partial is not a status that the dashboard sets"},
-		{"", "Status  is not a status that the dashboard sets"},
-		{"done", "Status done is not a status that the dashboard sets"},
+		{"polishing", `Status "polishing" is not a status that the dashboard sets`},
+		{"partial", `Status "partial" is not a status that the dashboard sets`},
+		{"", `Status "" is not a status that the dashboard sets`},
+		{" paused", `Status " paused" is not a status that the dashboard sets`},
+		{"done", `Status "done" is not a status that the dashboard sets`},
 	}
 	for _, tc := range cases {
 		t.Run("status "+tc.status, func(t *testing.T) {
@@ -306,11 +315,28 @@ func TestDashboardResearchDelete_AlreadyGone(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !out.AlreadyGone || out.Deleted {
-			t.Errorf("out = %+v, want alreadyGone", out)
+		want := DashboardDeleteOut{AlreadyGone: true, Message: "The research file " + researchActSlug +
+			" is already gone. Removed its notes folder " + researchActSlug + ".notes."}
+		if out != want {
+			t.Errorf("out = %+v, want %+v", out, want)
 		}
 		if researchActExists(notes) {
 			t.Error("the left notes folder is still there")
+		}
+	})
+	t.Run("file removed by another process after the notes folder", func(t *testing.T) {
+		root := t.TempDir()
+		researchActFile(t, root, researchActSlug, researchActBody("paused"))
+		researchActNotes(t, root, researchActSlug)
+		dashDelSeam(t, &researchDeleteRemove, func(string) error { return fs.ErrNotExist })
+		out, err := DashboardDeleteResearch(root, researchActSlug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := DashboardDeleteOut{AlreadyGone: true, Message: "The research file " + researchActSlug +
+			" is already gone. Removed its notes folder " + researchActSlug + ".notes."}
+		if out != want {
+			t.Errorf("out = %+v, want %+v", out, want)
 		}
 	})
 }
@@ -421,6 +447,41 @@ func TestDashboardResearchDelete_NotesOutsideResearchFolder(t *testing.T) {
 	}
 	if !researchActExists(path) || !researchActExists(notes) {
 		t.Error("a refused delete removed something")
+	}
+}
+
+// TestDashboardResearchDelete_NotesResolveFailure pins that a failed resolve
+// of the notes folder or of the research folder is an InfraError with its
+// cause, not the outside-the-folder refusal, and that nothing is removed.
+func TestDashboardResearchDelete_NotesResolveFailure(t *testing.T) {
+	for _, target := range []string{".notes", "research"} {
+		t.Run("resolve of "+target+" fails", func(t *testing.T) {
+			root := t.TempDir()
+			path := researchActFile(t, root, researchActSlug, researchActBody("paused"))
+			notes := researchActNotes(t, root, researchActSlug)
+			cause := errors.New("permission denied")
+			dashDelSeam(t, &researchEvalSymlinks, func(p string) (string, error) {
+				if strings.HasSuffix(p, target) {
+					return "", cause
+				}
+				return p, nil
+			})
+			dashDelSeam(t, &researchDeleteRemoveAll, func(p string) error {
+				t.Errorf("RemoveAll called on %s", p)
+				return nil
+			})
+			_, err := DashboardDeleteResearch(root, researchActSlug)
+			dashDelWantErr(t, err, "infra", "Check the permissions of .sdlc-v2/research/, then delete again.")
+			if want := "Notes folder " + researchActSlug + ".notes not removed: permission denied"; err.Error() != want {
+				t.Errorf("message = %q, want %q", err.Error(), want)
+			}
+			if !errors.Is(err, cause) {
+				t.Errorf("err = %v, want it to carry the cause", err)
+			}
+			if !researchActExists(path) || !researchActExists(notes) {
+				t.Error("a failed delete removed something")
+			}
+		})
 	}
 }
 

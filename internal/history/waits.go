@@ -23,7 +23,7 @@ const (
 // boundary. It holds no prompt text, file name or branch name.
 type WaitRecord struct {
 	Timestamp string `json:"ts"`
-	Kind      string `json:"kind"`          // "question" | "permission" | "session-start" | "session-end"
+	Kind      string `json:"kind"`          // a WaitKind* constant
 	Session   string `json:"session"`       // session id
 	Start     string `json:"start"`         // UTC RFC 3339
 	End       string `json:"end,omitempty"` // question and permission only

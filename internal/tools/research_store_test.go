@@ -372,7 +372,8 @@ func TestResearchStoreCheckRuns(t *testing.T) {
 		`{"kind":"check-run","at":"2026-12-20T00:01:00Z","final":true,"failed":0}`,
 	}, "\n"))
 	n, warns, err := researchReadCheckRuns(dir)
-	if n != 2 || err != nil || !reflect.DeepEqual(warns, []string{"check.jsonl line 3 does not parse"}) {
+	wantWarn := filepath.Join(dir, researchCheckFile) + " line 3 does not parse (invalid character 'o' in literal null (expecting 'u')): the line is skipped and does not count as a check run. Back up the file, then repair or delete the line by hand."
+	if n != 2 || err != nil || !reflect.DeepEqual(warns, []string{wantWarn}) {
 		t.Errorf("two runs and a bad line = %d %q %v", n, warns, err)
 	}
 
@@ -472,8 +473,9 @@ func TestResearchStoreUnmergedLimit(t *testing.T) {
 	}
 	writeFile(t, filepath.Join(dir, "w100.jsonl"), "{}\n")
 	_, _, err := researchUnmergedNotes(dir)
-	if errorClassOf(err) != "data" || err.Error() != "notes folder holds 101 files, limit 100" ||
-		suggestionOf(err) != "Delete the notes folder of a paused run, then run the research skill again." {
+	if errorClassOf(err) != "data" || err.Error() != "notes folder "+dir+" holds 101 files, limit 100" ||
+		suggestionOf(err) != researchNotesLimitSuggestion(dir) ||
+		!strings.Contains(suggestionOf(err), "back up "+dir+" first") {
 		t.Errorf("101 files = %v / %q", err, suggestionOf(err))
 	}
 }
@@ -655,5 +657,303 @@ func TestResearchStoreSizeLimit(t *testing.T) {
 	want := fmt.Sprintf("research file %s is 8388609 bytes, limit 8388608", path)
 	if errorClassOf(err) != "data" || err.Error() != want || suggestionOf(err) != "Start a fresh file with the research skill." {
 		t.Errorf("8 MiB + 1 byte: %v / %q", err, suggestionOf(err))
+	}
+}
+
+// TestResearchStoreWriteReplaceKeepsMode replaces a 0o640 file and checks the
+// new bytes, the kept mode and that no temp file is left.
+func TestResearchStoreWriteReplaceKeepsMode(t *testing.T) {
+	path := researchTestFile(t, "old\n")
+	if err := os.Chmod(path, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := researchWriteReplace(path, []byte("new\n"), "retry"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "new\n" {
+		t.Errorf("file = %q, want %q", got, "new\n")
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o640 {
+		t.Errorf("mode = %o, want 640", got)
+	}
+	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(path), ".research-*.tmp")); len(left) != 0 {
+		t.Errorf("temp files left: %v", left)
+	}
+}
+
+// TestResearchStoreWriteReplaceFailures drives each "write failed" arm of
+// researchWriteReplace: the temp-file create, the temp-file write and the mode
+// copy. Each returns the InfraError "research file <path>: write failed:
+// <cause>" with the caller's Suggestion, keeps the old file and leaves no temp
+// file. The close arm alone is not reachable through a seam: a handle whose
+// Close fails also fails its Write first.
+func TestResearchStoreWriteReplaceFailures(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(t *testing.T)
+		cause string
+	}{
+		{"create temp", func(t *testing.T) {
+			old := researchCreateTemp
+			researchCreateTemp = func(string, string) (*os.File, error) { return nil, errors.New("no temp") }
+			t.Cleanup(func() { researchCreateTemp = old })
+		}, "no temp"},
+		{"write temp", func(t *testing.T) {
+			// A read-only handle of a real temp file: Write fails, the file
+			// exists and must be removed.
+			old := researchCreateTemp
+			researchCreateTemp = func(dir, pattern string) (*os.File, error) {
+				f, err := os.CreateTemp(dir, pattern)
+				if err != nil {
+					return nil, err
+				}
+				name := f.Name()
+				if err := f.Close(); err != nil {
+					return nil, err
+				}
+				return os.Open(name)
+			}
+			t.Cleanup(func() { researchCreateTemp = old })
+		}, ""},
+		{"chmod temp", func(t *testing.T) {
+			old := researchChmod
+			researchChmod = func(string, os.FileMode) error { return errors.New("no chmod") }
+			t.Cleanup(func() { researchChmod = old })
+		}, "no chmod"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := researchTestFile(t, "old\n")
+			tc.setup(t)
+			err := researchWriteReplace(path, []byte("new\n"), "retry the write")
+			if errorClassOf(err) != "infra" || suggestionOf(err) != "retry the write" {
+				t.Fatalf("err = %v / %q, want an infra error with the caller suggestion", err, suggestionOf(err))
+			}
+			prefix := "research file " + path + ": write failed: "
+			if !strings.HasPrefix(err.Error(), prefix) {
+				t.Errorf("message = %q, want prefix %q", err.Error(), prefix)
+			}
+			if tc.cause != "" && err.Error() != prefix+tc.cause {
+				t.Errorf("message = %q, want %q", err.Error(), prefix+tc.cause)
+			}
+			if got, _ := os.ReadFile(path); string(got) != "old\n" {
+				t.Errorf("file = %q, want it unchanged", got)
+			}
+			if left, _ := filepath.Glob(filepath.Join(filepath.Dir(path), ".research-*.tmp")); len(left) != 0 {
+				t.Errorf("temp files left: %v", left)
+			}
+		})
+	}
+}
+
+// TestResearchStoreParseCRLF parses the CRLF form of researchTestDoc: every
+// field matches the LF parse, with no CR left in a value.
+func TestResearchStoreParseCRLF(t *testing.T) {
+	want, wantWarns, err := researchParse([]byte(researchTestDoc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, warns, err := researchParse([]byte(strings.ReplaceAll(researchTestDoc, "\n", "\r\n")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("CRLF doc = %+v\nwant %+v", got, want)
+	}
+	if !reflect.DeepEqual(warns, wantWarns) {
+		t.Errorf("CRLF warnings = %q, want %q", warns, wantWarns)
+	}
+}
+
+func TestResearchStoreIsFence(t *testing.T) {
+	cases := []struct {
+		line string
+		ch   byte
+		n    int
+		rest string
+		ok   bool
+	}{
+		{"```", '`', 3, "", true},
+		{"~~~~ go", '~', 4, " go", true},
+		{"   ```", '`', 3, "", true},
+		{"    ```", 0, 0, "", false}, // 4 spaces: not a fence
+		{"``", 0, 0, "", false},
+		{"`~~", 0, 0, "", false},
+		{"~~", 0, 0, "", false},
+		{"text ```", 0, 0, "", false},
+	}
+	for _, c := range cases {
+		ch, n, rest, ok := researchIsFence(c.line)
+		if ch != c.ch || n != c.n || rest != c.rest || ok != c.ok {
+			t.Errorf("researchIsFence(%q) = %q %d %q %v, want %q %d %q %v", c.line, ch, n, rest, ok, c.ch, c.n, c.rest, c.ok)
+		}
+	}
+}
+
+// TestResearchStoreStatusSpanFences: a tilde fence hides a Status line, and a
+// closing fence that is shorter than the opener or carries text does not close.
+func TestResearchStoreStatusSpanFences(t *testing.T) {
+	cases := []struct{ name, body, want string }{
+		{"tilde fence", "~~~\n**Status:** a\n~~~\n**Status:** b\n", "b"},
+		{"short closer", "````\n**Status:** a\n```\n**Status:** b\n````\n**Status:** c\n", "c"},
+		{"closer with text", "```\n**Status:** a\n``` x\n**Status:** b\n```\n**Status:** c\n", "c"},
+		{"other fence char", "```\n**Status:** a\n~~~\n**Status:** b\n```\n**Status:** c\n", "c"},
+		{"4-space fence is text", "    ```\n**Status:** a\n", "a"},
+	}
+	for _, c := range cases {
+		start, end, found := researchStatusSpan([]byte(c.body))
+		if !found {
+			t.Errorf("%s: no Status line found", c.name)
+			continue
+		}
+		if got := c.body[start:end]; got != researchStatusPrefix+c.want {
+			t.Errorf("%s: line = %q, want %q", c.name, got, researchStatusPrefix+c.want)
+		}
+	}
+	if _, _, found := researchStatusSpan([]byte("~~~\n**Status:** a\n")); found {
+		t.Error("a Status line inside an unclosed tilde fence was found")
+	}
+}
+
+// TestResearchStoreParseFenceForms drives tilde fences, a shorter closer, a
+// closer with trailing text and a fence indented 4 spaces through the
+// Findings parse.
+func TestResearchStoreParseFenceForms(t *testing.T) {
+	body := "**Status:** in progress\n\n## Findings\n\n### Q1\n\n" +
+		"~~~\n- fenced tilde [S1]\n~~~\n" +
+		"- real [S1] — \"q\"\n" +
+		"````\n```\n- still fenced [S2]\n```` x\n````\n" +
+		"- after [S3]\n" +
+		"    ```\n" +
+		"- not fenced [S4]\n"
+	doc, warns, err := researchParse([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(warns) != 0 || doc.OpenFence != 0 {
+		t.Errorf("warnings = %q, OpenFence = %d, want none", warns, doc.OpenFence)
+	}
+	want := []ResearchLine{
+		{researchKindText, "- fenced tilde [S1]"},
+		{researchKindClaim, "- real [S1] — \"q\""},
+		{researchKindText, "```"},
+		{researchKindText, "- still fenced [S2]"},
+		{researchKindText, "```` x"},
+		{researchKindClaim, "- after [S3]"},
+		{researchKindText, "```"}, // the 4-space line is text, not a fence
+		{researchKindClaim, "- not fenced [S4]"},
+	}
+	if !reflect.DeepEqual(doc.Blocks["Q1"], want) {
+		t.Errorf("Q1 = %+v\nwant %+v", doc.Blocks["Q1"], want)
+	}
+}
+
+// TestResearchStoreParseBulletsAndHeaders: "* " bullets are claims, a bullet
+// with no space or no [S<n>] is text, and the first Depth and Format lines win
+// while each Question line is kept.
+func TestResearchStoreParseBulletsAndHeaders(t *testing.T) {
+	body := "**Status:** in progress\n\n## Question\n\n**Question:** A?\n**Depth:** deep\n**Format:** report\n" +
+		"**Depth:** quick\n**Format:** brief\n**Question:** B?\n\n## Findings\n\n### Q1\n\n" +
+		"* star claim [S1] — \"q\"\n*no space [S1]\n- no source\n"
+	doc, warns, err := researchParse([]byte(body))
+	if err != nil || len(warns) != 0 {
+		t.Fatalf("parse: %q %v", warns, err)
+	}
+	if doc.Depth != "deep" || doc.Format != "report" {
+		t.Errorf("Depth = %q, Format = %q, want the first lines deep and report", doc.Depth, doc.Format)
+	}
+	if want := []string{"A?", "B?"}; !reflect.DeepEqual(doc.Questions, want) {
+		t.Errorf("questions = %q, want %q", doc.Questions, want)
+	}
+	want := []ResearchLine{
+		{researchKindClaim, "* star claim [S1] — \"q\""},
+		{researchKindText, "*no space [S1]"},
+		{researchKindText, "- no source"},
+	}
+	if !reflect.DeepEqual(doc.Blocks["Q1"], want) {
+		t.Errorf("Q1 = %+v\nwant %+v", doc.Blocks["Q1"], want)
+	}
+}
+
+func TestResearchStoreAllSeparator(t *testing.T) {
+	cases := []struct {
+		cells []string
+		want  bool
+	}{
+		{[]string{"---", ":---:", ":---", "---:"}, true},
+		{[]string{"-", ":-:"}, true},
+		{[]string{"---", "--- x"}, false},
+		{[]string{""}, false},
+		{[]string{"::"}, false},
+		{[]string{"Q1", "---"}, false},
+	}
+	for _, c := range cases {
+		if got := researchAllSeparator(c.cells); got != c.want {
+			t.Errorf("researchAllSeparator(%q) = %v, want %v", c.cells, got, c.want)
+		}
+	}
+}
+
+func TestResearchStoreSplitRow(t *testing.T) {
+	cases := []struct {
+		line  string
+		cells []string
+		ok    bool
+	}{
+		{"a | b", nil, false},
+		{"|a|b|", []string{"a", "b"}, true},
+		{"  | a \\| b | c |  ", []string{"a | b", "c"}, true},
+		{"| a | b", []string{"a", "b"}, true}, // no closing pipe
+		{"|", []string{""}, true},
+		// current behavior: a final "\|" is read as the closing pipe, so the
+		// backslash stays in the last cell instead of escaping the pipe.
+		{"| a | b \\|", []string{"a", "b \\"}, true},
+		{"| a | b \\", []string{"a", "b \\"}, true}, // trailing backslash, no pipe
+	}
+	for _, c := range cases {
+		cells, ok := researchSplitRow(c.line)
+		if ok != c.ok || !reflect.DeepEqual(cells, c.cells) {
+			t.Errorf("researchSplitRow(%q) = %q %v, want %q %v", c.line, cells, ok, c.cells, c.ok)
+		}
+	}
+}
+
+// TestResearchStoreParseRowForms: alignment rule rows are skipped, a row with
+// no closing pipe or a trailing backslash still counts, rows with an empty #
+// cell never clash, and three copies of one id name only the first pair.
+func TestResearchStoreParseRowForms(t *testing.T) {
+	head := "**Status:** in progress\n\n## Sub-questions\n\n| # | Sub-question | Lane | Status |\n"
+	body := head + "|:---:|:---|---:|---|\n" +
+		"| Q1 | a | web | open\n" +
+		"| Q2 | b | web | open \\|\n" +
+		"| Q3 | c | web | open \\\n" +
+		"|  | d | web | open |\n" +
+		"|  | e | web | open |\n"
+	doc, warns, err := researchParse([]byte(body))
+	if err != nil || len(warns) != 0 {
+		t.Fatalf("parse: %q %v", warns, err)
+	}
+	want := []ResearchRow{
+		{"Q1", "a", "web", "open"},
+		{"Q2", "b", "web", "open \\"}, // current behavior: see TestResearchStoreSplitRow
+		{"Q3", "c", "web", "open \\"},
+		{"", "d", "web", "open"},
+		{"", "e", "web", "open"},
+	}
+	if !reflect.DeepEqual(doc.Rows, want) {
+		t.Errorf("rows = %q\nwant %q", doc.Rows, want)
+	}
+
+	three := head + "|---|---|---|---|\n| Q1 | a | web | open |\n| Q1 | b | web | open |\n| Q1 | c | web | open |\n"
+	doc, _, err = researchParse([]byte(three))
+	if errorClassOf(err) != "data" || err.Error() != "Sub-questions rows 1 and 2 hold the same # cell" {
+		t.Fatalf("err = %v, want the data error of rows 1 and 2", err)
+	}
+	if len(doc.Rows) != 3 {
+		t.Errorf("doc holds %d rows, want all 3 parsed rows", len(doc.Rows))
 	}
 }

@@ -47,10 +47,10 @@ The file starts with the heading, then 4 header lines. Seven sections follow, in
 | `**Started:**`, `**Caller:**` lines | The UTC start time and who started the run: `user`, `preplan:<topic>` or `plan:<run id>` | The tool, when it creates the file |
 | `**Validation:**` line | The counts of the last check and its UTC time | The check |
 | `## Question` | The question, the added questions, the reason, the scope in and out, the time window, the depth, the format, the viewpoints, the constraints, the missing tools and the done-when line | The skill |
-| `## Sub-questions` | A table of 1 to 12 rows: `Q1` to `Q12`, the text, the viewpoint (Lane) and the state `open`, `answered` or `gap` | The skill, and the merge for the state |
-| `## Findings` | One `### Q<n>` block for each row. A line is a claim with its source ids and its quote, an `Inference:`, a `Gap:` or a `Conflict:` line | The merge |
-| `## Sources` | One row for each source: id, title, location, kind, date and the sub-questions that use it | The merge |
-| `## Search log` | One row for each search: worker, sub-question, query or tool, and the result | The merge |
+| `## Sub-questions` | A table of 1 to 12 rows: `Q1` to `Q12`, the text, the viewpoint (Lane) and the state `open`, `answered` or `gap` | The skill, and the merge and the check for the state |
+| `## Findings` | One `### Q<n>` block for each row. A line is a claim with its source ids and its quote, an `Inference:`, a `Gap:` or a `Conflict:` line | The merge. Each check runs the merge too |
+| `## Sources` | One row for each source: id, title, location, kind, date and the sub-questions that use it | The merge, also inside each check |
+| `## Search log` | One row for each search: worker, sub-question, query or tool, and the result | The merge, also inside each check |
 | `## Answer` | A short answer, then a confidence for each sub-question, in the form of the format line | The skill |
 | `## Open questions` | `- ` bullets of what stayed open | The skill |
 
@@ -92,7 +92,7 @@ The final check deletes the folder when the status becomes `complete`. A `partia
 
 ## Continue an existing file
 
-Run `/sdlc:research --topic "<topic>"` again to continue the newest file of the topic. The skill reads the file and the folder, and goes on from the first thing that is not done:
+Run `/sdlc:research --topic "<topic>"` again to continue the newest file of the topic. The skill reads the file and the folder, and takes the first row that matches, from the top. The rows above the last one apply only to a file with the status `in progress`, `paused` or `polishing`:
 
 | The file holds | The skill goes on with |
 |---|---|
@@ -100,6 +100,7 @@ Run `/sdlc:research --topic "<topic>"` again to continue the newest file of the 
 | Notes that no merge took in | The merge |
 | The status `polishing` | The answer and the final check |
 | Sub-questions that are all answered or gaps | The check, in the next round |
+| No findings yet | The plan approval (Step 3). A call from preplan or plan skips it |
 | Open sub-questions | Workers for those sub-questions only |
 | The status `complete` or `partial` | Nothing: it prints the return lines of the file |
 

@@ -5554,14 +5554,12 @@ func setShipStateKeys(t *testing.T, path string, keys map[string]any) {
 	}
 }
 
-// runFieldsSteps is a steps list: two timed steps, one step with no times and
-// one step that ends before it starts.
+// runFieldsSteps is a steps list: two timed steps and one step with no times.
 func runFieldsSteps() []any {
 	return []any{
 		map[string]any{"name": "execute", "status": "completed", "startedAt": "2026-10-10T08:00:00Z", "completedAt": "2026-10-10T09:10:00Z"},
 		map[string]any{"name": "commit", "status": "skipped"},
 		map[string]any{"name": "review", "status": "completed", "startedAt": "2026-10-10T09:10:00Z", "completedAt": "2026-10-10T09:40:00Z"},
-		map[string]any{"name": "pr", "status": "completed", "startedAt": "2026-10-10T10:00:00Z", "completedAt": "2026-10-10T09:00:00Z"},
 	}
 }
 
@@ -5575,22 +5573,31 @@ func runFieldsHealing(total, fixed int) map[string]any {
 	return map[string]any{"reviewTotal": map[string]any{"total": float64(total)}, "fixed": records}
 }
 
+// TestShipState_HistoryRecordRunFields_Written pins each phase to its own
+// step window: the stubbed wait is a tenth of the window, so a swapped or
+// wrong window gives a different wait_ms.
 func TestShipState_HistoryRecordRunFields_Written(t *testing.T) {
 	dir, path := deferFixture(t, "feat/hist-run")
 	setShipStateKeys(t, path, map[string]any{
 		"sessionId": "sess-1", "steps": runFieldsSteps(), "healing": runFieldsHealing(52, 44),
 	})
-	calls := stubPhaseWaitMs(t, 300000, true)
+	var calls []phaseWaitCall
+	prev := phaseWaitMs
+	phaseWaitMs = func(_ string, sessions []string, start, end time.Time) (int64, []string, error) {
+		calls = append(calls, phaseWaitCall{sessions, start, end})
+		return end.Sub(start).Milliseconds() / 10, nil, nil
+	}
+	t.Cleanup(func() { phaseWaitMs = prev })
 
 	out := shipHistoryRecordCall(t, dir, "feat/hist-run")
 	if _, has := out["warnings"]; has {
 		t.Errorf("warnings = %v, want none", out["warnings"])
 	}
 	row := soleRunRow(t, dir)
-	wait := int64(300000)
+	execWait, reviewWait := int64(420000), int64(180000)
 	wantPhases := []history.Phase{
-		{Name: "execute", DurationMs: 4200000, WaitMs: &wait},
-		{Name: "review", DurationMs: 1800000, WaitMs: &wait},
+		{Name: "execute", DurationMs: 4200000, WaitMs: &execWait},
+		{Name: "review", DurationMs: 1800000, WaitMs: &reviewWait},
 	}
 	if !reflect.DeepEqual(row.Phases, wantPhases) {
 		t.Errorf("phases = %+v, want %+v", row.Phases, wantPhases)
@@ -5598,15 +5605,58 @@ func TestShipState_HistoryRecordRunFields_Written(t *testing.T) {
 	if want := (&history.Issues{Found: 52, Fixed: 44, LeftOpen: 8}); !reflect.DeepEqual(row.Issues, want) {
 		t.Errorf("issues = %+v, want %+v", row.Issues, want)
 	}
-	if len(*calls) != 2 || (*calls)[0].sessions[0] != "sess-1" {
-		t.Errorf("phaseWaitMs calls = %+v, want 2 calls with session sess-1", *calls)
+	at := func(s string) time.Time {
+		v, err := time.Parse(time.RFC3339, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	wantCalls := []phaseWaitCall{
+		{[]string{"sess-1"}, at("2026-10-10T08:00:00Z"), at("2026-10-10T09:10:00Z")},
+		{[]string{"sess-1"}, at("2026-10-10T09:10:00Z"), at("2026-10-10T09:40:00Z")},
+	}
+	if !reflect.DeepEqual(calls, wantCalls) {
+		t.Errorf("phaseWaitMs calls = %+v, want %+v", calls, wantCalls)
+	}
+}
+
+// TestShipState_HistoryRecordRunFields_BadSteps proves a step left out of the
+// phases gives one warning that names the step and the field.
+func TestShipState_HistoryRecordRunFields_BadSteps(t *testing.T) {
+	dir, path := deferFixture(t, "feat/hist-run-bad")
+	steps := append(runFieldsSteps(),
+		map[string]any{"status": "completed", "startedAt": "2026-10-10T10:00:00Z", "completedAt": "2026-10-10T10:05:00Z"},
+		map[string]any{"name": float64(5), "startedAt": "2026-10-10T10:00:00Z", "completedAt": "2026-10-10T10:05:00Z"},
+		map[string]any{"name": "pr", "startedAt": "2026-10-10T10:00:00Z", "completedAt": "2026-10-10T09:00:00Z"},
+		map[string]any{"name": "verify", "startedAt": float64(1), "completedAt": "2026-10-10T10:05:00Z"},
+		map[string]any{"name": "openspec", "startedAt": "2026-10-10T10:00:00Z", "completedAt": "10:05"},
+	)
+	setShipStateKeys(t, path, map[string]any{"sessionId": "sess-1", "steps": steps})
+	stubPhaseWaitMs(t, 5, nil, nil)
+
+	out := shipHistoryRecordCall(t, dir, "feat/hist-run-bad")
+	warnings, _ := out["warnings"].([]string)
+	want := []string{
+		"Phase not added to the history row: steps[3] of the ship state has no name.",
+		"Phase not added to the history row: steps[4].name of the run state is not text (found number).",
+		"Phase pr not added to the history row: completedAt is before startedAt.",
+		"Phase verify not added to the history row: startedAt is not an RFC 3339 time (found number; example: 2026-12-20T10:00:00Z).",
+		"Phase openspec not added to the history row: completedAt is not an RFC 3339 time (found string; example: 2026-12-20T10:00:00Z).",
+	}
+	if !reflect.DeepEqual(warnings, want) {
+		t.Errorf("warnings = %#v, want %#v", out["warnings"], want)
+	}
+	row := soleRunRow(t, dir)
+	if len(row.Phases) != 2 || row.Phases[0].Name != "execute" || row.Phases[1].Name != "review" {
+		t.Errorf("phases = %+v, want execute and review only", row.Phases)
 	}
 }
 
 func TestShipState_HistoryRecordRunFields_NoReview(t *testing.T) {
 	dir, path := deferFixture(t, "feat/hist-run-noreview")
 	setShipStateKeys(t, path, map[string]any{"sessionId": "sess-1", "steps": runFieldsSteps()})
-	stubPhaseWaitMs(t, 0, true)
+	stubPhaseWaitMs(t, 0, nil, nil)
 
 	shipHistoryRecordCall(t, dir, "feat/hist-run-noreview")
 	row := readRunsRows(t, dir)[0]
@@ -5618,33 +5668,93 @@ func TestShipState_HistoryRecordRunFields_NoReview(t *testing.T) {
 	}
 }
 
-func TestShipState_HistoryRecordRunFields_NoSessionNoWait(t *testing.T) {
-	dir, path := deferFixture(t, "feat/hist-run-nosid")
-	setShipStateKeys(t, path, map[string]any{"sessionId": nil, "steps": runFieldsSteps()})
-	calls := stubPhaseWaitMs(t, 5, true)
+// TestShipState_HistoryRecordRunFields_Issues pins the issue counts of the
+// row: a fixed count over the total clamps left_open to 0, a ledger with
+// deferred findings and no fixes, and a healing value of the wrong type.
+func TestShipState_HistoryRecordRunFields_Issues(t *testing.T) {
+	cases := []struct {
+		name         string
+		keys         map[string]any
+		want         *history.Issues
+		wantWarnings []string
+	}{
+		{
+			name: "fixed over total",
+			keys: map[string]any{"healing": runFieldsHealing(2, 3)},
+			want: &history.Issues{Found: 2, Fixed: 3, LeftOpen: 0},
+		},
+		{
+			name: "deferred findings and no fixes",
+			keys: map[string]any{
+				"healing":          map[string]any{"reviewTotal": map[string]any{"total": float64(3)}},
+				"deferredFindings": []any{map[string]any{"title": "a"}, map[string]any{"title": "b"}},
+			},
+			want: &history.Issues{Found: 3, Fixed: 0, LeftOpen: 3},
+		},
+		{
+			name:         "healing not an object",
+			keys:         map[string]any{"healing": "broken"},
+			wantWarnings: []string{"Issues not added to the history row: healing of the ship state is not an object (found string)."},
+		},
+		{
+			name:         "deferredFindings not a list",
+			keys:         map[string]any{"healing": runFieldsHealing(2, 1), "deferredFindings": map[string]any{}},
+			wantWarnings: []string{"Issues not added to the history row: deferredFindings of the ship state is not a list (found object)."},
+		},
+	}
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			branch := fmt.Sprintf("feat/hist-issues-%d", i)
+			dir, path := deferFixture(t, branch)
+			setShipStateKeys(t, path, tc.keys)
+			stubPhaseWaitMs(t, 0, nil, nil)
 
-	out := shipHistoryRecordCall(t, dir, "feat/hist-run-nosid")
-	if _, has := out["warnings"]; has {
-		t.Errorf("warnings = %v, want none", out["warnings"])
+			out := shipHistoryRecordCall(t, dir, branch)
+			warnings, _ := out["warnings"].([]string)
+			if !reflect.DeepEqual(warnings, tc.wantWarnings) {
+				t.Errorf("warnings = %#v, want %#v", out["warnings"], tc.wantWarnings)
+			}
+			if row := soleRunRow(t, dir); !reflect.DeepEqual(row.Issues, tc.want) {
+				t.Errorf("issues = %+v, want %+v", row.Issues, tc.want)
+			}
+		})
 	}
-	row := soleRunRow(t, dir)
-	if len(row.Phases) != 2 || row.Phases[0].WaitMs != nil || row.Phases[1].WaitMs != nil {
-		t.Errorf("phases = %+v, want 2 phases with no wait_ms", row.Phases)
-	}
-	if len(*calls) != 0 {
-		t.Errorf("phaseWaitMs calls = %d, want 0", len(*calls))
+}
+
+func TestShipState_HistoryRecordRunFields_NoSessionNoWait(t *testing.T) {
+	for _, sid := range []any{nil, ""} {
+		t.Run(fmt.Sprintf("%q", sid), func(t *testing.T) {
+			dir, path := deferFixture(t, "feat/hist-run-nosid")
+			setShipStateKeys(t, path, map[string]any{"sessionId": sid, "steps": runFieldsSteps()})
+			calls := stubPhaseWaitMs(t, 5, nil, nil)
+
+			out := shipHistoryRecordCall(t, dir, "feat/hist-run-nosid")
+			if _, has := out["warnings"]; has {
+				t.Errorf("warnings = %v, want none", out["warnings"])
+			}
+			row := soleRunRow(t, dir)
+			if len(row.Phases) != 2 || row.Phases[0].WaitMs != nil || row.Phases[1].WaitMs != nil {
+				t.Errorf("phases = %+v, want 2 phases with no wait_ms", row.Phases)
+			}
+			if len(*calls) != 0 {
+				t.Errorf("phaseWaitMs calls = %d, want 0", len(*calls))
+			}
+		})
 	}
 }
 
 func TestShipState_HistoryRecordRunFields_WaitLogUnreadable(t *testing.T) {
 	dir, path := deferFixture(t, "feat/hist-run-wait")
 	setShipStateKeys(t, path, map[string]any{"sessionId": "sess-1", "steps": runFieldsSteps()})
-	stubPhaseWaitMs(t, 0, false)
+	calls := stubPhaseWaitMs(t, 0, nil, errStubWaitLog)
 
 	out := shipHistoryRecordCall(t, dir, "feat/hist-run-wait")
 	warnings, _ := out["warnings"].([]string)
-	if !reflect.DeepEqual(warnings, []string{shipHistoryWaitWarning}) {
-		t.Errorf("warnings = %#v, want the wait warning once", out["warnings"])
+	if want := []string{"Ship wait time not saved: history: open waits.jsonl: permission denied."}; !reflect.DeepEqual(warnings, want) {
+		t.Errorf("warnings = %#v, want %#v", out["warnings"], want)
+	}
+	if len(*calls) != 1 {
+		t.Errorf("phaseWaitMs calls = %d, want 1 (no read after the first failure)", len(*calls))
 	}
 	row := soleRunRow(t, dir)
 	if len(row.Phases) != 2 || row.Phases[0].WaitMs != nil || row.Phases[1].WaitMs != nil {
@@ -5652,15 +5762,33 @@ func TestShipState_HistoryRecordRunFields_WaitLogUnreadable(t *testing.T) {
 	}
 }
 
+// TestShipState_HistoryRecordRunFields_WaitLogPartial proves the warnings of a
+// wait log read in part are given once, and wait_ms is still saved.
+func TestShipState_HistoryRecordRunFields_WaitLogPartial(t *testing.T) {
+	dir, path := deferFixture(t, "feat/hist-run-partial")
+	setShipStateKeys(t, path, map[string]any{"sessionId": "sess-1", "steps": runFieldsSteps()})
+	stubPhaseWaitMs(t, 7, []string{"waits.jsonl: line 2 is not a valid record, skipped"}, nil)
+
+	out := shipHistoryRecordCall(t, dir, "feat/hist-run-partial")
+	warnings, _ := out["warnings"].([]string)
+	if want := []string{"Ship wait time is partial: waits.jsonl: line 2 is not a valid record, skipped."}; !reflect.DeepEqual(warnings, want) {
+		t.Errorf("warnings = %#v, want %#v", out["warnings"], want)
+	}
+	row := soleRunRow(t, dir)
+	if len(row.Phases) != 2 || row.Phases[0].WaitMs == nil || row.Phases[1].WaitMs == nil {
+		t.Errorf("phases = %+v, want 2 phases with wait_ms", row.Phases)
+	}
+}
+
 func TestShipState_HistoryRecordRunFields_SessionNotText(t *testing.T) {
 	dir, path := deferFixture(t, "feat/hist-run-sid")
 	setShipStateKeys(t, path, map[string]any{"sessionId": float64(7), "steps": runFieldsSteps()})
-	calls := stubPhaseWaitMs(t, 5, true)
+	calls := stubPhaseWaitMs(t, 5, nil, nil)
 
 	out := shipHistoryRecordCall(t, dir, "feat/hist-run-sid")
 	warnings, _ := out["warnings"].([]string)
-	if !reflect.DeepEqual(warnings, []string{shipHistoryWaitWarning}) {
-		t.Errorf("warnings = %#v, want the wait warning once", out["warnings"])
+	if want := []string{"Ship wait time not saved: sessionId of the run state is not text (found number)."}; !reflect.DeepEqual(warnings, want) {
+		t.Errorf("warnings = %#v, want %#v", out["warnings"], want)
 	}
 	row := soleRunRow(t, dir)
 	if len(row.Phases) != 2 || row.Phases[0].WaitMs != nil {
@@ -5702,7 +5830,7 @@ func TestShipState_HistoryRecordRunFields_StateReadFailure(t *testing.T) {
 
 func TestShipState_HistoryRecordRunFields_NoState(t *testing.T) {
 	root := t.TempDir()
-	calls := stubPhaseWaitMs(t, 5, true)
+	calls := stubPhaseWaitMs(t, 5, nil, nil)
 
 	out := shipHistoryRecordCall(t, root, "feat/hist-run-missing")
 	if _, has := out["warnings"]; has {
@@ -5726,7 +5854,7 @@ func TestShipState_HistoryRecordFailRowNoRunFields(t *testing.T) {
 	setShipStateKeys(t, path, map[string]any{
 		"sessionId": "sess-1", "steps": runFieldsSteps(), "healing": runFieldsHealing(5, 2),
 	})
-	calls := stubPhaseWaitMs(t, 5, true)
+	calls := stubPhaseWaitMs(t, 5, nil, nil)
 	rows := recordShipHistoryAppends(t, nil)
 
 	if _, err := shipFail(dir, "feat/fail-run", "execute", time.Date(2026, 1, 1, 0, 30, 0, 0, time.UTC)); err != nil {

@@ -607,27 +607,16 @@ type clearRequest struct {
 	Repo string `json:"repo"`
 }
 
-// preplanDeleteRequest is the JSON body of POST /api/preplan-delete.
-type preplanDeleteRequest struct {
+// slugDeleteRequest is the JSON body of POST /api/preplan-delete and
+// POST /api/research-delete.
+type slugDeleteRequest struct {
 	Repo string `json:"repo"`
 	Slug string `json:"slug"`
 }
 
-// preplanStatusRequest is the JSON body of POST /api/preplan-status.
-type preplanStatusRequest struct {
-	Repo   string `json:"repo"`
-	Slug   string `json:"slug"`
-	Status string `json:"status"`
-}
-
-// researchDeleteRequest is the JSON body of POST /api/research-delete.
-type researchDeleteRequest struct {
-	Repo string `json:"repo"`
-	Slug string `json:"slug"`
-}
-
-// researchStatusRequest is the JSON body of POST /api/research-status.
-type researchStatusRequest struct {
+// slugStatusRequest is the JSON body of POST /api/preplan-status and
+// POST /api/research-status.
+type slugStatusRequest struct {
 	Repo   string `json:"repo"`
 	Slug   string `json:"slug"`
 	Status string `json:"status"`
@@ -769,40 +758,46 @@ func repoTooLong(w http.ResponseWriter, repo string) bool {
 }
 
 // servePreplanDelete deletes one preplan topic file of a registered repo
-// (serveWrite). A topic file that is already gone is a 200 with alreadyGone.
+// (serveSlugDelete). A topic file that is already gone is a 200 with alreadyGone.
 func (h *handler) servePreplanDelete(w http.ResponseWriter, r *http.Request) {
-	serveWrite(h, w, r, "Preplan delete", h.o.DeletePreplan != nil,
-		func(req preplanDeleteRequest) string { return req.Repo },
-		func(root string, req preplanDeleteRequest) (any, error) { return h.o.DeletePreplan(root, req.Slug) })
+	serveSlugDelete(h, w, r, "Preplan delete", h.o.DeletePreplan)
 }
 
 // servePreplanStatus sets the Status line of one preplan topic file of a
-// registered repo (serveWrite).
+// registered repo (serveSlugStatus).
 func (h *handler) servePreplanStatus(w http.ResponseWriter, r *http.Request) {
-	serveWrite(h, w, r, "Preplan status", h.o.SetPreplanStatus != nil,
-		func(req preplanStatusRequest) string { return req.Repo },
-		func(root string, req preplanStatusRequest) (any, error) {
-			return h.o.SetPreplanStatus(root, req.Slug, req.Status)
-		})
+	serveSlugStatus(h, w, r, "Preplan status", h.o.SetPreplanStatus)
 }
 
 // serveResearchDelete deletes one research file and its notes folder of a
-// registered repo (serveWrite). A file that is already gone is a 200 with
+// registered repo (serveSlugDelete). A file that is already gone is a 200 with
 // alreadyGone.
 func (h *handler) serveResearchDelete(w http.ResponseWriter, r *http.Request) {
-	serveWrite(h, w, r, "Research delete", h.o.DeleteResearch != nil,
-		func(req researchDeleteRequest) string { return req.Repo },
-		func(root string, req researchDeleteRequest) (any, error) { return h.o.DeleteResearch(root, req.Slug) })
+	serveSlugDelete(h, w, r, "Research delete", h.o.DeleteResearch)
 }
 
 // serveResearchStatus sets the Status line of one research file of a
-// registered repo (serveWrite).
+// registered repo (serveSlugStatus).
 func (h *handler) serveResearchStatus(w http.ResponseWriter, r *http.Request) {
-	serveWrite(h, w, r, "Research status", h.o.SetResearchStatus != nil,
-		func(req researchStatusRequest) string { return req.Repo },
-		func(root string, req researchStatusRequest) (any, error) {
-			return h.o.SetResearchStatus(root, req.Slug, req.Status)
-		})
+	serveSlugStatus(h, w, r, "Research status", h.o.SetResearchStatus)
+}
+
+// serveSlugDelete runs serveWrite for a route whose body is slugDeleteRequest.
+// A nil del is the NOT_CONFIGURED error named name.
+func serveSlugDelete(h *handler, w http.ResponseWriter, r *http.Request, name string,
+	del func(root, slug string) (tools.DashboardDeleteOut, error)) {
+	serveWrite(h, w, r, name, del != nil,
+		func(req slugDeleteRequest) string { return req.Repo },
+		func(root string, req slugDeleteRequest) (any, error) { return del(root, req.Slug) })
+}
+
+// serveSlugStatus runs serveWrite for a route whose body is slugStatusRequest.
+// A nil set is the NOT_CONFIGURED error named name.
+func serveSlugStatus(h *handler, w http.ResponseWriter, r *http.Request, name string,
+	set func(root, slug, status string) (tools.DashboardPreplanStatusOut, error)) {
+	serveWrite(h, w, r, name, set != nil,
+		func(req slugStatusRequest) string { return req.Repo },
+		func(root string, req slugStatusRequest) (any, error) { return set(root, req.Slug, req.Status) })
 }
 
 // serveHistoryDelete deletes History rows of a registered repo (serveWrite).

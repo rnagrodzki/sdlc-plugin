@@ -314,6 +314,98 @@ func TestDashboardStats_Totals(t *testing.T) {
 	}
 }
 
+// TestDashboardStats_PhasesDamaged checks that a phase with no name is left
+// out and that a wait over the duration gives a work time of 0.
+func TestDashboardStats_PhasesDamaged(t *testing.T) {
+	stubStatsSeams(t)
+	root := statsRepo(t)
+	statsRuns(t, root,
+		history.RunRecord{Skill: "ship", Phases: []history.Phase{{Name: "", DurationMs: 999}, {Name: "review", DurationMs: 100, WaitMs: ms(250)}}},
+	)
+	out := DashboardStats([]string{root}, statsNow)
+	want := []DashboardStatsPhase{
+		{Name: "review", Runs: 1, AverageMs: 100, MedianMs: 100, Split: &DashboardStatsSplit{Runs: 1, AverageWorkMs: 0, MedianWorkMs: 0, AverageWaitMs: 250, MedianWaitMs: 250}},
+	}
+	if !reflect.DeepEqual(out.Totals.Phases, want) {
+		t.Errorf("phases = %+v; want %+v", out.Totals.Phases, want)
+	}
+}
+
+// TestDashboardStats_ItemEdgeCases checks a severity in upper case, the id
+// tie-break of equal created times, and an item whose created time does not
+// parse: it counts as open but is left out of the ages and the oldest list.
+func TestDashboardStats_ItemEdgeCases(t *testing.T) {
+	stubStatsSeams(t)
+	root := statsRepo(t)
+	const created = "2026-11-01T00:00:00Z"
+	statsListItems = func(string, string) ([]items.Group, []string, error) {
+		return []items.Group{
+			{Root: items.Item{ID: "20261101T000000Z-bbbbbb", Kind: items.KindDeferred, Severity: "HIGH", Created: created, Body: "b"}},
+			{Root: items.Item{ID: "20261101T000000Z-aaaaaa", Kind: items.KindDeferred, Severity: "critical", Created: created, Body: "a"}},
+			{Root: items.Item{ID: "20261101T000000Z-cccccc", Kind: items.KindDeferred, Severity: "high", Created: "not a date", Body: "c"}},
+		}, nil, nil
+	}
+	it := DashboardStats([]string{root}, statsNow).Totals.Items
+	if it.Open != 3 {
+		t.Errorf("open = %d; want 3", it.Open)
+	}
+	// 2026-11-01T00:00Z to 2026-12-16T12:00Z is 45.5 days: 45 full days.
+	if it.MedianAgeDays == nil || *it.MedianAgeDays != 45 || it.OpenOver30Days != 2 {
+		t.Errorf("median age %v, over 30 days %d; want 45 and 2", it.MedianAgeDays, it.OpenOver30Days)
+	}
+	var ids []string
+	for _, h := range it.OldestHigh {
+		ids = append(ids, h.ID)
+	}
+	if want := []string{"20261101T000000Z-aaaaaa", "20261101T000000Z-bbbbbb"}; !reflect.DeepEqual(ids, want) {
+		t.Errorf("oldest high = %v; want %v", ids, want)
+	}
+}
+
+// TestStatsPercent pins the half-up rounding of statsPercent.
+func TestStatsPercent(t *testing.T) {
+	for _, tc := range []struct{ part, whole, want int }{
+		{0, 5, 0}, {1, 8, 13}, {1, 200, 1}, {1, 3, 33}, {2, 3, 67}, {1, 2, 50}, {5, 5, 100},
+	} {
+		if got := statsPercent(tc.part, tc.whole); got != tc.want {
+			t.Errorf("statsPercent(%d, %d) = %d; want %d", tc.part, tc.whole, got, tc.want)
+		}
+	}
+}
+
+// TestStatsParseGitLog_DamagedInput checks the lines that statsParseGitLog
+// skips: the lines after a commit date that does not parse, a line with no
+// TAB, a status other than A or D, a name that is not an item id, and paths
+// outside the item folder. CRLF line ends are read like LF ones.
+func TestStatsParseGitLog_DamagedInput(t *testing.T) {
+	const dir = paths.ItemsRelDir + "/"
+	log := strings.Join([]string{
+		"\x00not a date",
+		"A\t" + dir + "20261101T000000Z-aaaaaa.md", // no valid date: dropped
+		"\x002026-12-01T10:00:00+01:00",
+		"",
+		"A\t" + dir + "20261101T000000Z-bbbbbb.md",
+		"no tab here",
+		"M\t" + dir + "20261101T000000Z-cccccc.md",
+		"R100\t" + dir + "20261101T000000Z-dddddd.md\t" + dir + "20261101T000000Z-eeeeee.md",
+		"A\t" + dir + "not-an-id.md",
+		"A\tother/20261101T000000Z-ffffff.md",
+		"\x002026-12-02T00:00:00Z",
+		"D\t" + dir + "20261101T000000Z-bbbbbb.md",
+		"\x00also bad",
+		"D\t" + dir + "20261101T000000Z-gggggg.md", // no valid date: dropped
+	}, "\r\n")
+	want := map[string][]statsGitEvent{
+		"20261101T000000Z-bbbbbb": {
+			{added: true, at: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)},
+			{added: false, at: time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)},
+		},
+	}
+	if got := statsParseGitLog(log); !reflect.DeepEqual(got, want) {
+		t.Errorf("events = %+v; want %+v", got, want)
+	}
+}
+
 func TestDashboardStats_OldestHighFive(t *testing.T) {
 	stubStatsSeams(t)
 	root := statsRepo(t)
@@ -627,6 +719,10 @@ func TestDashboardStats_SkillRows(t *testing.T) {
 		{Timestamp: "2026-12-11T08:00:00Z", Skill: "sdlc:plan", StartedBy: "skill"},
 		{Timestamp: "2026-12-13T08:00:00Z", Skill: "commit", StartedBy: "skill"},
 		{Timestamp: "2026-12-01T08:00:00Z", Skill: "other-plugin", StartedBy: "user"},
+		// A known skill with an unknown or empty starter is not counted and
+		// does not set recordedSince.
+		{Timestamp: "2026-11-01T08:00:00Z", Skill: "plan", StartedBy: "robot"},
+		{Timestamp: "2026-10-01T08:00:00Z", Skill: "commit", StartedBy: ""},
 	} {
 		if err := history.AppendUsage(root, u); err != nil {
 			t.Fatal(err)
@@ -790,7 +886,7 @@ func statsGit(t *testing.T, dir, date string, args ...string) {
 // temporary repository: a fake git can pass while the real flags are wrong.
 func TestDashboardStats_RealGitHistory(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not installed")
+		t.Skip("git not installed: the real git log flags of the contract (--diff-filter=AD --no-renames --name-status) and their output format are not tested")
 	}
 	stubStatsSeams(t)
 	statsGitLog, statsItemsIgnored = execx.Run, gitx.ItemsIgnored

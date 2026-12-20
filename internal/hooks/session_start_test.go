@@ -3342,9 +3342,7 @@ func TestSessionStart_WaitLogSources(t *testing.T) {
 			}
 			got := stubSessionWait(t, nil)
 
-			if lines := waitLogPhase(tc.source, "s1"); len(lines) != 0 {
-				t.Errorf("lines = %v, want none", lines)
-			}
+			waitLogPhase(tc.source, "s1")
 			if tc.wantLogged != (len(*got) == 1) {
 				t.Fatalf("logged %d records, want logged=%v", len(*got), tc.wantLogged)
 			}

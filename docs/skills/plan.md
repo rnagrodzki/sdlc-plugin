@@ -35,7 +35,7 @@ A small change (2-3 files) gets a lightweight plan: no exploration and no review
 | Step | Actor | What it does | Hands over | Optional | When |
 |---|---|---|---|---|---|
 | Step 0: Mode and setup | skill | Detects plan mode, gathers the requirements, runs the OpenSpec gate check, routes the plan by scope and writes the plan file skeleton. Then shows the start card. | The plan file skeleton and the routing | no | always |
-| Step 1: Requirements and exploration | agent | Asks the discovery questions and explores the codebase with background explorers. Runs `/sdlc:research` for a requirement that needs outside facts. Records each topic file path and topic name for the Step 7 mark. | The recorded requirements and findings | no | always. A lightweight plan (2-3 files) skips the exploration |
+| Step 1: Requirements and exploration | agent | Asks the discovery questions and explores the codebase with background explorers. For a requirement that needs outside facts, asks once and then runs `/sdlc:research` (with `--auto`, runs it without the question). Records each topic file path and topic name for the Step 7 mark. | The recorded requirements and findings | no | always. A lightweight plan (2-3 files) skips the exploration |
 | Step 2: Decompose into tasks | skill | Splits the requirements into tasks with complexity, risk and dependencies. | The task list in the plan file | no | always |
 | Step 3: Critique the plan | agent | Checks the plan with the gate checks and the review lanes. | A list of issues | no | always |
 | Step 4: Improve and approve | skill | Fixes the issues of Step 3 and shows the plan to the user. | The revised plan | no | always |
@@ -51,8 +51,8 @@ A small change (2-3 files) gets a lightweight plan: no exploration and no review
 |---|---|
 | Starts | With `/plan`, from a spec file, `--spec`, or a description of the requirements. |
 | Ends | After Step 7. The plan file is final and the skill offers to run `/ship` or `/execute` with it. |
-| Asks the user | When no requirements are given, at the OpenSpec gate check, at a scope split, when the plan is shown, and at the end. With `--auto`, a `CRITICAL` Gate A verdict still blocks, and the per-finding questions at the review-loop limit still ask. |
-| Resume | No resume flag. After a context compaction the skill reloads the run from its saved checkpoint and continues at the saved step. |
+| Asks the user | When no requirements are given, at the OpenSpec gate check, before a research run, at a scope split, when the plan is shown, and at the end. With `--auto`, a `CRITICAL` Gate A verdict still blocks, and the per-finding questions at the review-loop limit still ask. |
+| Resume | No resume flag. After a context compaction the skill reloads the run from its saved checkpoint and continues at the saved step. A research run that started before the compaction continues its research file. A finished one does not run again. |
 
 ### Run card
 

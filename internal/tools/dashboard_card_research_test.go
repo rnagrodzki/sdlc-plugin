@@ -2,6 +2,8 @@ package tools
 
 import (
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -9,6 +11,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/rnagrodzki/sdlc-plugin/internal/items"
 	"github.com/rnagrodzki/sdlc-plugin/internal/t3"
 )
 
@@ -440,4 +443,192 @@ func TestDashboardCardResearchRegistered(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("structuredContent =\n%v\nwant\n%v", got, want)
 	}
+}
+
+// TestDashboardCardResearchTagNumbers compares the numbers that the field
+// descriptions of the research card state with the constants that the code
+// uses. A struct tag cannot hold a constant.
+func TestDashboardCardResearchTagNumbers(t *testing.T) {
+	typ := reflect.TypeFor[DashboardCardResearchOut]()
+	head := fmt.Sprintf("the first %d bytes of the file", researchStatusHeadBytes)
+	cut := fmt.Sprintf("cut at %d characters", items.LineMaxRunes)
+	for _, tc := range []struct{ field, want string }{
+		{"Status", head},
+		{"Status", cut},
+		{"StartedAt", head},
+		{"StartedAt", cut},
+		{"Validation", head},
+		{"Validation", cut},
+	} {
+		t.Run(tc.field+" "+tc.want, func(t *testing.T) {
+			f, ok := typ.FieldByName(tc.field)
+			if !ok {
+				t.Fatalf("DashboardCardResearchOut has no field %s", tc.field)
+			}
+			if got := f.Tag.Get("jsonschema_description"); !strings.Contains(got, tc.want) {
+				t.Errorf("description of %s = %q, want it to hold %q", tc.field, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestDashboardCardResearchRowWarnings pins the summary sentences about
+// Sub-questions rows that the counts do not show as the file holds them.
+func TestDashboardCardResearchRowWarnings(t *testing.T) {
+	const lead = "research topic vector databases is in progress."
+	base := cardResearchBody("in progress", "2026-12-20T13:57:00Z", "not checked")
+	rows := "| Q1 | what is it | web | done |\n| Q2 | who makes it | web | done |\n| Q3 | what does it cost | web | open |\n"
+	for _, tc := range []struct {
+		name, rows, summary string
+		counts              DashboardCardResearchCounts
+	}{
+		{"well-formed rows", rows, lead, DashboardCardResearchCounts{Answered: 1, Gap: 1, Open: 1}},
+		{"one short row", strings.Replace(rows, "| Q3 | what does it cost | web | open |", "| Q3 | what does it cost |", 1),
+			lead + " Sub-questions line 21 is not a table row of 4 cells: the counts leave it out.",
+			DashboardCardResearchCounts{Answered: 1, Gap: 1}},
+		{"three bad lines", strings.Replace(rows, "| Q3 | what does it cost | web | open |", "| Q3 | what |\nnot a row\n| Q4 | a | b | c | d |", 1),
+			lead + " Sub-questions line 21 is not a table row of 4 cells, and 2 more Sub-questions lines are not table rows of 4 cells: the counts leave them out.",
+			DashboardCardResearchCounts{Answered: 1, Gap: 1}},
+		{"duplicate # cell", strings.Replace(rows, "| Q3 |", "| Q1 |", 1),
+			lead + " Sub-questions rows 1 and 3 hold the same # cell: the counts hold both rows.",
+			DashboardCardResearchCounts{Answered: 2, Gap: 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := strings.Replace(base, rows, tc.rows, 1)
+			if tc.name != "well-formed rows" && body == base {
+				t.Fatal("the test body did not change")
+			}
+			out := cardResearchOf(t, body, DashboardCardIn{})
+			if out.Summary != tc.summary {
+				t.Errorf("summary =\n%q\nwant\n%q", out.Summary, tc.summary)
+			}
+			if out.SubQuestions != tc.counts {
+				t.Errorf("subQuestions = %+v, want %+v", out.SubQuestions, tc.counts)
+			}
+		})
+	}
+	t.Run("the open fence warning stays last", func(t *testing.T) {
+		body := strings.Replace(base, "| Q3 | what does it cost | web | open |", "| Q3 | what does it cost |", 1) + "\n~~~~\ncode\n"
+		out := cardResearchOf(t, body, DashboardCardIn{})
+		if !strings.HasSuffix(out.Summary, " "+preplanOpenFenceWarning("~~~~")) ||
+			!strings.Contains(out.Summary, " Sub-questions line 21 is not a table row of 4 cells: the counts leave it out. ") {
+			t.Errorf("summary = %q, want the row warning, then the open fence warning", out.Summary)
+		}
+	})
+}
+
+// TestDashboardCardResearchReadErrors pins the whole message, the Suggestion
+// and the cause of each error arm of dashboardCardResearchRead that the parity
+// table pins by class only.
+func TestDashboardCardResearchReadErrors(t *testing.T) {
+	type result struct{ class, msg, suggestion string }
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, file string)
+		cause error
+		want  func(file string) result
+	}{
+		{"Lstat fails", func(t *testing.T, file string) {
+			cardResearchSeamLstat(t, func(string) (os.FileInfo, error) { return nil, errInjectedPreplanRead })
+		}, errInjectedPreplanRead, func(file string) result {
+			return result{"infra", "dashboard_card: stat " + file + ": " + errInjectedPreplanRead.Error(),
+				"Fix the cause that the message names" + dashboardCardCallAgain}
+		}},
+		{"Lstat permission denied", func(t *testing.T, file string) {
+			cardResearchSeamLstat(t, func(string) (os.FileInfo, error) { return nil, fs.ErrPermission })
+		}, fs.ErrPermission, func(file string) result {
+			return result{"infra", "dashboard_card: stat " + file + ": " + fs.ErrPermission.Error(),
+				"Give your user read permission on " + file + dashboardCardCallAgain}
+		}},
+		{"read permission denied", func(t *testing.T, file string) {
+			researchTestReadFile(t, func(string) ([]byte, error) { return nil, fs.ErrPermission })
+		}, fs.ErrPermission, func(file string) result {
+			return result{"infra", "dashboard_card: read " + file + ": " + fs.ErrPermission.Error(),
+				"Give your user read permission on " + file + dashboardCardCallAgain}
+		}},
+		{"file went away after the listing", func(t *testing.T, file string) {
+			researchTestReadFile(t, func(string) ([]byte, error) { return nil, fs.ErrNotExist })
+		}, fs.ErrNotExist, func(file string) result {
+			return result{"domain", "dashboard_card: " + file + ": the file went away after the folder listing: " + fs.ErrNotExist.Error(),
+				dashboardCardResearchNoTopicSuggestion}
+		}},
+		{"file over the limit", func(t *testing.T, file string) {
+			writeFile(t, file, preplanFiller(researchMaxFileBytes+1))
+		}, nil, func(file string) result {
+			return result{"data", fmt.Sprintf("dashboard_card: %s is %d bytes, more than the %d bytes (8 MiB) that dashboard_card reads",
+				file, researchMaxFileBytes+1, researchMaxFileBytes),
+				"Start a fresh research file with the research skill" + dashboardCardCallAgain}
+		}},
+		{"path is a link", func(t *testing.T, file string) {
+			if err := os.Remove(file); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(t.TempDir(), "target.md")
+			writeFile(t, target, cardResearchLoginBody)
+			if err := os.Symlink(target, file); err != nil {
+				t.Fatal(err)
+			}
+		}, nil, func(file string) result {
+			return result{"domain", "dashboard_card: " + file + " is not a regular file (mode L---------)",
+				"Remove " + file + " or replace it with a regular file" + dashboardCardCallAgain}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			file := cardResearchWrite(t, root, cardResearchFileName, cardResearchLoginBody)
+			tc.setup(t, file)
+			_, err := dashboardCardResearch(root, true, DashboardCardIn{Research: cardResearchTopic})
+			want := tc.want(file)
+			if got := errorClassOf(err); got != want.class {
+				t.Fatalf("class = %q (%v), want %q", got, err, want.class)
+			}
+			if err.Error() != want.msg {
+				t.Errorf("message =\n%q\nwant\n%q", err.Error(), want.msg)
+			}
+			if got := suggestionOf(err); got != want.suggestion {
+				t.Errorf("Suggestion =\n%q\nwant\n%q", got, want.suggestion)
+			}
+			if tc.cause != nil && !errors.Is(err, tc.cause) {
+				t.Errorf("err = %v, want it to carry the cause %v", err, tc.cause)
+			}
+		})
+	}
+}
+
+// TestDashboardCardResearchSizeBoundary reads a file of exactly
+// researchMaxFileBytes bytes and refuses one byte more.
+func TestDashboardCardResearchSizeBoundary(t *testing.T) {
+	body := cardResearchLoginBody
+	at := body + preplanFiller(researchMaxFileBytes-len(body))
+	if len(at) != researchMaxFileBytes {
+		t.Fatalf("file is %d bytes, want %d", len(at), researchMaxFileBytes)
+	}
+	for _, tc := range []struct {
+		name, content, class string
+	}{
+		{"at the limit", at, ""},
+		{"one byte over", at + "x", "data"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			cardResearchWrite(t, root, cardResearchFileName, tc.content)
+			out, err := dashboardCardResearch(root, true, DashboardCardIn{Research: cardResearchTopic})
+			if got := errorClassOf(err); got != tc.class {
+				t.Fatalf("class = %q (%v), want %q", got, err, tc.class)
+			}
+			if tc.class == "" && out.Status != "in progress" {
+				t.Errorf("status = %q, want in progress", out.Status)
+			}
+		})
+	}
+}
+
+// cardResearchSeamLstat replaces the Lstat seam of the research card for one
+// test.
+func cardResearchSeamLstat(t *testing.T, fn func(string) (os.FileInfo, error)) {
+	t.Helper()
+	old := dashboardCardResearchLstat
+	dashboardCardResearchLstat = fn
+	t.Cleanup(func() { dashboardCardResearchLstat = old })
 }

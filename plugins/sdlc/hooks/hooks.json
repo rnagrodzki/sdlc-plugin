@@ -32,7 +32,7 @@
             "type": "command",
             "command": "${CLAUDE_PLUGIN_ROOT}/bin/sdlc-launcher.sh",
             "args": ["hook", "record-skill-usage"],
-            "timeout": 3000
+            "timeout": 10
           }
         ]
       }
@@ -156,7 +156,7 @@
             "type": "command",
             "command": "${CLAUDE_PLUGIN_ROOT}/bin/sdlc-launcher.sh",
             "args": ["hook", "record-skill-usage"],
-            "timeout": 3000
+            "timeout": 10
           }
         ]
       }

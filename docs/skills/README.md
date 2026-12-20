@@ -99,7 +99,7 @@ The role `pipeline` marks a skill that is a stage on the path from an idea to a 
 | ship | pr | Branch, with the flags `--draft` and `--base` when set |
 | ship | verify-pipeline | A failed CI poll, with the PR number and the check logs |
 | stats | dashboard | The Stats tab, opened with `tab: "stats"` |
-| stats | deferred | The open item count, when the user starts the deferred skill |
+| stats | deferred | Nothing: stats starts the deferred skill with no argument after the user says yes. The deferred skill counts the open items again |
 
 ## Links to full documentation
 

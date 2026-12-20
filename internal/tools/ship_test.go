@@ -2851,6 +2851,24 @@ func TestOpenDeferred(t *testing.T) {
 // TestShipBuildReportData_SkipsFixedInRun pins the ledger and the report
 // count: a finding that the fix pass fixed is counted once, under fixed, and
 // not again under deferred.
+// TestShipBuildReportData_HealingNotObject checks that a data.healing value
+// that is not an object gives no ledger, a note and a warning that name it,
+// instead of reading as absent.
+func TestShipBuildReportData_HealingNotObject(t *testing.T) {
+	data := map[string]any{"healing": "broken", "deferredFindings": []any{map[string]any{"title": "a"}}}
+	rd := shipBuildReportData(data, time.Date(2026, 9, 30, 0, 0, 0, 0, time.UTC))
+	const cause = "healing of the ship state is not an object (found string)"
+	if rd.ReviewLedger != nil || rd.ReviewLedgerNote != cause {
+		t.Errorf("ReviewLedger = %+v, note = %q; want nil and %q", rd.ReviewLedger, rd.ReviewLedgerNote, cause)
+	}
+	if !slices.Contains(rd.Warnings, "Review ledger not built: "+cause+".") {
+		t.Errorf("Warnings = %q, want the review ledger warning", rd.Warnings)
+	}
+	if rd.Healing == nil || len(rd.Healing) != 0 {
+		t.Errorf("Healing = %v, want an empty non-nil map", rd.Healing)
+	}
+}
+
 func TestShipBuildReportData_SkipsFixedInRun(t *testing.T) {
 	now := time.Date(2026, 9, 30, 0, 0, 0, 0, time.UTC)
 

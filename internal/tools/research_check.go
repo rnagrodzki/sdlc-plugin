@@ -22,16 +22,16 @@ import (
 // The check action of the research tool: the tool checks of the rule table,
 // the file quote check, the Validation line, the final status and the delete
 // of the notes folder. Write order of one call:
-//  1. read the file, check.jsonl and the notes; build the merge in memory;
+//   - read the file, check.jsonl and the notes; build the merge in memory;
 //     run the rule table and the quote check on the built file. Nothing is
 //     written when a read fails.
-//  2. append one quote-check line for each file quote that is not found, and
+//   - append one quote-check line for each file quote that is not found, and
 //     one check-run line, to check.jsonl in one write.
-//  3. run the merge (researchMerge), which turns each not-found claim into a
-//     Gap line. The check-run line of step 2 stays when the merge fails: the
+//   - run the merge (researchMerge), which turns each not-found claim into a
+//     Gap line. The check-run line of the append stays when the merge fails: the
 //     call counts as one round.
-//  4. write the Validation line, and with final true the status, in one write.
-//  5. with final true and no failed check, delete the notes folder.
+//   - write the Validation line, and with final true the status, in one write.
+//   - with final true and no failed check, delete the notes folder.
 
 // researchRemoveAll deletes the notes folder after a complete check. Tests
 // replace it.
@@ -166,12 +166,12 @@ func researchCheck(mainRoot string, activeRoot func() (string, error), in Resear
 	checkPath := filepath.Join(notesDir, researchCheckFile)
 	appendRetry := fmt.Sprintf("Check the permissions of %s, then run the check again.", checkPath)
 
-	// Step 1: reads, then the rule table and the quote table in memory.
+	// Reads, then the rule table and the quote table in memory.
 	priorRuns, _, err := researchReadCheckRuns(notesDir)
 	if err != nil {
 		return nil, researchCheckReadErr(err, checkPath, appendRetry)
 	}
-	built, _, _, err := researchMergeBuild(path, notesDir)
+	built, _, _, err := researchMergeBuild(action, path, notesDir)
 	if err != nil {
 		return nil, err
 	}
@@ -182,7 +182,7 @@ func researchCheck(mainRoot string, activeRoot func() (string, error), in Resear
 	quotes := researchCheckQuotes(built, bdoc, activeRoot)
 	failed := researchCheckRules(built, bdoc, quotes)
 
-	// Step 2: the quote-check lines and the check-run line, in one append.
+	// researchCheckAppend: the quote-check lines and the check-run line, in one append.
 	var lines [][]byte
 	for _, qc := range quotes {
 		if qc.result != researchQuoteNotFound {
@@ -209,14 +209,14 @@ func researchCheck(mainRoot string, activeRoot func() (string, error), in Resear
 	}
 	checkRuns := priorRuns + 1
 
-	// Step 3: the merge write order of the merge action.
+	// researchMerge: the merge write order of the merge action.
 	merged, err := researchMerge(mainRoot, in)
 	if err != nil {
 		return nil, err
 	}
 	warnings := slices.Clone(merged.Warnings)
 
-	// Step 4: the Validation line, and with final the status, in one write.
+	// The Validation line, and with final the status, in one write.
 	writeSuggestion := fmt.Sprintf("Check the permissions of %s, then run the check again. This call counts as one round.", path)
 	cur, err := researchReadChecked(action, path)
 	if err != nil {
@@ -276,7 +276,7 @@ func researchCheck(mainRoot string, activeRoot func() (string, error), in Resear
 		nextText = researchNextCheckRound
 	}
 
-	// Step 5: delete the notes folder of a complete file.
+	// researchRemoveAll: delete the notes folder of a complete file.
 	if complete {
 		if err := researchRemoveAll(notesDir); err != nil {
 			warnings = append(warnings, fmt.Sprintf("notes folder %s was not deleted: %s", notesDir, items.MaskLine(err.Error())))
@@ -373,7 +373,11 @@ func researchCheckAppend(notesDir, path string, lines [][]byte, retry string) er
 	}
 	_, werr := f.Write(buf.Bytes())
 	if werr != nil {
-		_ = f.Truncate(int64(size)) // nothing appended
+		// Roll back to the old end. A failed rollback may leave a part line
+		// at the end, which the next merge skips with a warning.
+		if terr := f.Truncate(int64(size)); terr != nil {
+			werr = fmt.Errorf("%w; rollback to %d bytes failed, the file may end with a part line: %w", werr, size, terr)
+		}
 	}
 	if cerr := f.Close(); werr == nil {
 		werr = cerr
@@ -488,7 +492,10 @@ func researchCheckQuotes(data []byte, doc ResearchDoc, activeRoot func() (string
 			resolved = true
 			if activeRoot == nil {
 				rootErr = errors.New("no active worktree resolver")
-			} else if root, rootErr = activeRoot(); rootErr == nil {
+				return root, rootErr
+			}
+			root, rootErr = activeRoot()
+			if rootErr == nil {
 				root, rootErr = filepath.EvalSymlinks(root)
 			}
 		}
@@ -563,17 +570,17 @@ func researchCheckQuoteFile(root, location, quote string) (result, detail string
 	if filepath.IsAbs(p) || strings.HasPrefix(p, "/") || slices.Contains(strings.Split(filepath.ToSlash(p), "/"), "..") {
 		return researchQuoteUnverified, researchQuoteOutside
 	}
-	real, err := filepath.EvalSymlinks(filepath.Join(root, filepath.FromSlash(p)))
+	resolved, err := filepath.EvalSymlinks(filepath.Join(root, filepath.FromSlash(p)))
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return researchQuoteUnverified, researchQuoteAbsent
 	case err != nil:
 		return researchQuoteUnverified, researchQuoteNoRead
 	}
-	if rel, rerr := filepath.Rel(root, real); rerr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+	if rel, rerr := filepath.Rel(root, resolved); rerr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
 		return researchQuoteUnverified, researchQuoteOutside
 	}
-	data, _, tooBig, err := researchReadLimited(real, researchQuoteFileMaxBytes)
+	data, _, tooBig, err := researchReadLimited(resolved, researchQuoteFileMaxBytes)
 	switch {
 	case err != nil:
 		return researchQuoteUnverified, researchQuoteNoRead

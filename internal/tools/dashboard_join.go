@@ -62,9 +62,11 @@ func dashboardShipDetail(p *DashboardPipeline, st *state.State) {
 		p.join.stepWindows[name] = [2]time.Time{start, end}
 	}
 
-	healing, _ := data["healing"].(map[string]any)
-	if healing == nil {
+	healing, healingErr := shipDataHealing(data)
+	if healingErr != nil {
 		healing = map[string]any{}
+		p.Issues = append(p.Issues, DashboardIssue{Source: dashboardSourceState, Severity: "medium",
+			Text: healingErr.Error() + " — the review totals and the received-review fixes are not shown"})
 	}
 	deferredFindings, _ := data["deferredFindings"].([]any)
 	if ledger := shipBuildReviewLedger(healing, deferredFindings); ledger != nil {

@@ -8,6 +8,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/rnagrodzki/sdlc-plugin/internal/mcpserver"
+	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
 )
 
 // rtoolRoot returns a main root for the research tool tests: a temp folder,
@@ -28,9 +31,15 @@ func rtoolRoot(t *testing.T) string {
 	return t.TempDir()
 }
 
-// rtoolCall runs the research tool core against root.
+// rtoolCall runs the research tool body against root, input checks included,
+// and returns the typed output of context and write.
 func rtoolCall(root string, in ResearchIn) (ResearchOut, error) {
-	return researchCore(root, nil, in)
+	out, err := researchRun(root, nil, in)
+	if err != nil {
+		return ResearchOut{}, err
+	}
+	typed, _ := out.(ResearchOut)
+	return typed, nil
 }
 
 // rtoolText returns a pointer to s, for ResearchIn.Content.
@@ -877,7 +886,8 @@ func TestResearchContextResumeFields(t *testing.T) {
 	if *out.Findings != 2 || *out.Gaps != 1 || *out.CheckRuns != 2 || *out.UnmergedNotes != 0 {
 		t.Errorf("findings %d gaps %d checkRuns %d unmerged %d, want 2 1 2 0", *out.Findings, *out.Gaps, *out.CheckRuns, *out.UnmergedNotes)
 	}
-	if !strings.Contains(strings.Join(out.Warnings, "|"), "check.jsonl line 2 does not parse") {
+	if !strings.Contains(strings.Join(out.Warnings, "|"), "check.jsonl line 2 does not parse (") ||
+		!strings.Contains(strings.Join(out.Warnings, "|"), "): the line is skipped and does not count as a check run. Back up the file, then repair or delete the line by hand.") {
 		t.Errorf("warnings = %q, want the bad check.jsonl line", out.Warnings)
 	}
 }
@@ -895,5 +905,88 @@ func TestResearchWriteOpenFenceInBody(t *testing.T) {
 	}
 	if got := rtoolRead(t, file); !strings.HasSuffix(got, "## Open questions\n\n- Why?\n") {
 		t.Errorf("file:\n%s", got)
+	}
+}
+
+// TestResearchTagNumbers compares the numbers and lists that the struct tags
+// of the research tool type by hand with the constants and slices that the
+// code uses. A tag cannot hold a constant, so each one is pinned here.
+func TestResearchTagNumbers(t *testing.T) {
+	cutText := func(n int) string {
+		return fmt.Sprintf("cut to %d characters with %q added after a cut; never refused, and a cut gives a warning", n, researchCutMarker)
+	}
+	for _, tc := range []struct {
+		typ         reflect.Type
+		field, want string
+	}{
+		{reflect.TypeFor[ResearchIn](), "Items", fmt.Sprintf("1 to %d note items", researchItemsMax)},
+		{reflect.TypeFor[ResearchNoteItem](), "Sources", fmt.Sprintf("1 to %d source ids", researchItemSourcesMax)},
+		{reflect.TypeFor[ResearchNoteItem](), "Text", cutText(researchTextMaxRunes)},
+		{reflect.TypeFor[ResearchNoteItem](), "Quote", cutText(researchQuoteMaxRunes)},
+		{reflect.TypeFor[ResearchNoteItem](), "Title", cutText(researchTitleMaxRunes)},
+		{reflect.TypeFor[ResearchNoteItem](), "Location", cutText(researchLocationMaxRunes)},
+		{reflect.TypeFor[ResearchNoteItem](), "Query", cutText(researchQueryMaxRunes)},
+		{reflect.TypeFor[ResearchFailedCheck](), "Detail", fmt.Sprintf("cut to %d characters", researchCheckDetailMaxRunes)},
+	} {
+		t.Run(tc.typ.Name()+"."+tc.field, func(t *testing.T) {
+			f, ok := tc.typ.FieldByName(tc.field)
+			if !ok {
+				t.Fatalf("%s has no field %s", tc.typ.Name(), tc.field)
+			}
+			if got := f.Tag.Get("jsonschema_description"); !strings.Contains(got, tc.want) {
+				t.Errorf("description of %s = %q, want it to hold %q", tc.field, got, tc.want)
+			}
+		})
+	}
+
+	// The enum tags of the closed-set item fields match the slices that the
+	// note action checks.
+	enum := func(vals ...[]string) string {
+		var parts []string
+		for _, v := range slices.Concat(vals...) {
+			parts = append(parts, "enum="+v)
+		}
+		return strings.Join(parts, ",")
+	}
+	for field, want := range map[string]string{
+		"Kind":       enum(researchItemKinds),
+		"SourceKind": enum(researchSourceKinds),
+		"Result":     enum(researchSearchResults, researchQuoteResults),
+	} {
+		f, _ := reflect.TypeFor[ResearchNoteItem]().FieldByName(field)
+		if got := f.Tag.Get("jsonschema"); got != want {
+			t.Errorf("jsonschema tag of %s = %q, want %q", field, got, want)
+		}
+	}
+	if len(researchItemKinds) != len(researchItemTaken) {
+		t.Errorf("researchItemKinds has %d kinds, researchItemTaken %d", len(researchItemKinds), len(researchItemTaken))
+	}
+	for _, k := range researchItemKinds {
+		if _, ok := researchItemTaken[k]; !ok {
+			t.Errorf("kind %s has no researchItemTaken entry", k)
+		}
+	}
+}
+
+// TestResearchDescriptionNumbers checks that the tool description states each
+// limit, path and file name from its constant, and the note caps.
+func TestResearchDescriptionNumbers(t *testing.T) {
+	for _, want := range []string{
+		"<main-worktree>/" + paths.DataDir + "/" + paths.ResearchSubdir + "/",
+		researchMergeFile + " (merge)", researchCheckFile + " (check)",
+		fmt.Sprintf("more than %d items", researchItemsMax),
+		fmt.Sprintf("notes file that would pass %d bytes, is refused", researchNotesFileMaxBytes),
+		fmt.Sprintf("cut to %d, %d, %d, %d and\n%d characters with %q added", researchTextMaxRunes, researchQuoteMaxRunes,
+			researchTitleMaxRunes, researchLocationMaxRunes, researchQueryMaxRunes, researchCutMarker),
+		fmt.Sprintf("a file over %d MiB", researchMaxFileBytes>>20),
+		fmt.Sprintf("more than %d notes files", researchNotesFilesMax),
+		fmt.Sprintf("masked and cut to %d characters", researchEchoMaxRunes),
+	} {
+		if !strings.Contains(researchDescription, want) {
+			t.Errorf("description does not hold %q:\n%s", want, researchDescription)
+		}
+	}
+	if strings.Contains(researchDescription, "%!") {
+		t.Errorf("description has a format error:\n%s", researchDescription)
 	}
 }

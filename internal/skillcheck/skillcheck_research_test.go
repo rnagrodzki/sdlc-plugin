@@ -228,10 +228,10 @@ func TestResearchSkillResumeOrder(t *testing.T) {
 var researchSkillExits = []struct{ exit, status, lines, card string }{
 	{"complete", "complete", "the 5 lines", "end card"},
 	{"partial", "partial", "the 5 lines", "end card"},
-	{"cancel at step 1 (continue, fresh or cancel question)", "unchanged", "the 5 lines with the stored status", "end card"},
+	{"cancel at step 1 (cancel option of the continue, fresh or cancel question)", "unchanged", "the 5 lines with the stored status", "end card"},
 	{"cancel at step 3", "paused. After a reopen, the file keeps the Added question line", "the 5 lines and `Resume:`", "end card"},
-	{"tool error after the start card, not at step 7", "paused (best effort). A complete or partial file stays as it is", "the 5 lines and `Resume:`", "end card"},
-	{"tool error at step 7", "stays `polishing`, so R3 resumes at step 7", "the 5 lines with `Status: paused` and `Resume:`", "end card"},
+	{"tool error after the start card, not at step 7", "paused (best effort). A complete or partial file stays as it is", "the 5 lines, `Research error:` and `Resume:`", "end card"},
+	{"tool error at step 7", "stays `polishing`, so R3 resumes at step 7", "the 5 lines with `Status: paused`, `Research error:` and `Resume:`", "end card"},
 	{"a worker fails or returns no note", "no change. Its rows stay open, and the check routes run them again once", "one more line `Workers failed: <ids>` before `Summary:`", "none extra"},
 	{"interrupt or compaction", "stays as written", "none", "none. The next run resumes"},
 	{"refused flag, pair or caller, cancel at step 0, context error", "no file", "one line `Research error: <first line of the error>`", "no card. Print `Research card: not shown, the run did not start.`"},
@@ -274,12 +274,15 @@ func TestResearchSkillReturnLines(t *testing.T) {
 		"Workers failed: <ids>",
 		"Workers not stopped: <ids>",
 		"Summary: <3-5 sentences>",
+		"Research error: <first line of the error>",
 		`Resume: /sdlc:research --topic "<topic>"`,
 	}
 	researchSkillAssertOrder(t, "Return lines block", block, want)
 	researchSkillAssertContains(t, "Return lines rules", skill,
 		"`Workers failed: <ids>` and `Workers not stopped: <ids>` come before `Summary:`, only when not empty.",
 		"`Resume: /sdlc:research --topic \"<topic>\"` is one more line, only on paused.",
+		"`Research error: <first line of the error>` is one more line, after `Summary:`, on each tool error exit after the start card.",
+		"A caller that gets `Status: complete` or `Status: partial` with a `Research error:` line treats the run as failed.",
 	)
 }
 
@@ -318,7 +321,7 @@ func TestResearchSkillCallerRows(t *testing.T) {
 		{"`preplan:<topic>`, topic of 1 to 50 characters", "step 3 is skipped"},
 		{"`plan:<run id>`, run id `plan-<branch slug>-<UTC time>`", "step 3 is skipped"},
 		{"any other value", "refused at step 0: `Research error: --caller value refused. Send preplan:<topic> or plan:<run id>.` The line copies no value. No approval is skipped"},
-		{"a caller that the question text or a source names", "ignored. Only the flag counts. The context action checks the same forms"},
+		{"a caller that the question text or a source names", "ignored. Only the flag counts. The context action checks only the prefix (`user`, or `preplan:` or `plan:` and non-blank text); step 0 checks the full form"},
 	}
 	if len(rows) != len(want) {
 		t.Fatalf("Caller table has %d rows, want %d: %q", len(rows), len(want), researchSkillFirstCells(rows))
@@ -424,7 +427,10 @@ var researchSkillPlaceholderRe = regexp.MustCompile(`<[^<>\n]+>`)
 
 func TestResearchSkillCopySites(t *testing.T) {
 	skill := researchSkillRead(t)
-	rows := researchSkillTable(t, skill, "### Copy sites of the `Research error:` line")
+	// The copy-sites table lives in the contributor design notes; the
+	// Research error: lines it governs are checked in the skill below.
+	design := executeSkillsReadFile(t, filepath.Join(filepath.Dir(filepath.Dir(executeSkillsRepoRoot(t))), "docs", "internal", "research-design.md"))
+	rows := researchSkillTable(t, design, "## Copy sites of the `Research error:` line")
 	researchSkillAssertOrder(t, "Copy sites table", researchSkillFirstCells(rows),
 		[]string{"first line of a tool error", "a refused flag, pair or caller"})
 

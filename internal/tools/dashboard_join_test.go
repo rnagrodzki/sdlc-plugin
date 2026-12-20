@@ -576,6 +576,21 @@ func TestDashboardJoin_ReviewTotals(t *testing.T) {
 	})
 }
 
+// TestDashboardJoin_HealingNotObject checks that a data.healing value that is
+// not an object gives one medium state issue and no review totals, instead of
+// reading as absent.
+func TestDashboardJoin_HealingNotObject(t *testing.T) {
+	ship := dashRRShip(t, nil, func(d map[string]any) { d["healing"] = []any{} })
+	want := []DashboardIssue{{Source: dashboardSourceState, Severity: "medium",
+		Text: "healing of the ship state is not an object (found list) — the review totals and the received-review fixes are not shown"}}
+	if got := dashRRStateIssues(ship); !reflect.DeepEqual(got, want) {
+		t.Errorf("state issues = %+v, want %+v", got, want)
+	}
+	if d := dashJoinStep(t, ship, "review").Detail; d != nil {
+		t.Errorf("review detail = %+v, want none", d)
+	}
+}
+
 // TestDashboardJoin_SessionID checks that the ship session id comes from
 // data.sessionId and stays "" when the state has none.
 func TestDashboardJoin_SessionID(t *testing.T) {

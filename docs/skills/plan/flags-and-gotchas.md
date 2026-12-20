@@ -237,7 +237,8 @@ Before it offers the next skill, Step 7 also prints these lines:
   ```
 
   When the item cannot be read, or its body is not a JSON object, each value
-  prints `unknown`.
+  prints `unknown`. `Agents not stopped` also lists each research worker of
+  a `Workers not stopped:` reply line, as `research-<id>`.
 - **Style report**: a table of the plan sections (words, prose, long
   sentences, jargon, status), then the banned phrases, the STE hits, the
   diagram contrast hits and the warnings.

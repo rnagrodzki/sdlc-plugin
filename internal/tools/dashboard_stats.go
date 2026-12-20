@@ -297,8 +297,8 @@ func statsBlocks(data []*statsRepoData, now time.Time, plugin statsPlugin) Dashb
 		}
 	}
 	if len(its) > 0 {
-		items := statsItemsBlock(its, now)
-		b.Items = &items
+		itemsBlock := statsItemsBlock(its, now)
+		b.Items = &itemsBlock
 	}
 	if runsOK {
 		b.Pipelines = &pipe
@@ -448,9 +448,9 @@ func statsSkills(plugin statsPlugin, usage []history.UsageRecord, usageOK bool) 
 // each one. A plugin folder that is not found gives err and no names.
 func statsLoadPlugin() statsPlugin {
 	p := statsPlugin{about: map[string]string{}}
-	dir, known, note := loadDeadRefSkillNames()
-	if note != "" {
-		p.err = statsText("Plugin skills not read: " + statsCause(errors.New(strings.TrimPrefix(note, "flag and step checks skipped: "))) + ".")
+	dir, known, err := loadDeadRefSkillNames()
+	if err != nil {
+		p.err = statsText("Plugin skills not read: " + statsCause(err) + ".")
 		return p
 	}
 	for n := range known {
@@ -528,14 +528,14 @@ func statsFirstSentence(s string) string {
 	return s
 }
 
-// statsReadHead reads at most max bytes from the start of the file at path.
-func statsReadHead(path string, max int64) ([]byte, error) {
+// statsReadHead reads at most limit bytes from the start of the file at path.
+func statsReadHead(path string, limit int64) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	return io.ReadAll(io.LimitReader(f, max))
+	return io.ReadAll(io.LimitReader(f, limit))
 }
 
 // statsCause is the text of err as a stats message copies it: masked, on one

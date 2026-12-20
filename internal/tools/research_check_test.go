@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -107,43 +108,110 @@ func TestResearchCheckRules(t *testing.T) {
 		}
 	})
 
+	type fc = ResearchFailedCheck
+	openQ3 := "| Q2 | Who owns it? | web | gap |\n| Q3 | Third? | web | open |\n"
 	cases := []struct {
-		rule, section, q string
-		old, repl        string
+		name      string
+		old, repl string
+		want      []fc // every failed check, in output order
 	}{
-		{researchRuleQuestionFields, "Question", "", "**Scope out:** the disk\n", ""},
-		{researchRuleSubqRows, "Sub-questions", "", "| Q1 | How many entries? | code | answered |\n| Q2 | Who owns it? | web | gap |\n", ""},
-		{researchRuleSubqRows, "Sub-questions", "", "| Q2 | Who owns it? | web | gap |\n", "| Q2 | Who owns it? | web | gap |\n" + rcheckRows(3, 13)},
-		{researchRuleSubqOpen, "Sub-questions", "Q3", "| Q2 | Who owns it? | web | gap |\n", "| Q2 | Who owns it? | web | gap |\n| Q3 | Third? | web | open |\n"},
-		{researchRuleFindingsBlock, "Findings", "Q3", "| Q2 | Who owns it? | web | gap |\n", "| Q2 | Who owns it? | web | gap |\n| Q3 | Third? | web | open |\n"},
-		{researchRuleClaimSource, "Findings", "Q1", "### Q2\n", "- An unsourced claim — \"keeps\"\n\n### Q2\n"},
-		{researchRuleFindingsQuote, "Findings", "Q1", "### Q2\n", "- A claim with no quote [S1]\n\n### Q2\n"},
-		{researchRuleConflictSrc, "Findings", "Q1", "### Q2\n", "Conflict: one source only [S1]\n\n### Q2\n"},
-		{researchRuleSourcesCited, "Sources", "Q1", "### Q2\n", "- Another claim [S9] — \"keeps\"\n\n### Q2\n"},
-		{researchRuleSourcesUsed, "Sources", "", "| w1:Q1 |\n", "| w1:Q1 |\n| S4 | Unused | src/lru.go | code | undated |  |\n"},
-		{researchRuleSourcesFields, "Sources", "", "| src/lru.go:2 | code |", "|  | code |"},
-		{researchRuleSourcesFields, "Sources", "", "| src/lru.go:2 | code |", "| src/lru.go:2 |  |"},
-		{researchRulePrimarySource, "Sources", "Q1", "| src/lru.go:2 | code |", "| src/lru.go:2 | secondary |"},
-		{researchRuleSearchlogRow, "Search log", "Q1", "| w1 | Q1 | grep lru | useful |\n", ""},
-		{researchRuleGapQueries, "Search log", "Q2", "| w2 | Q2 | cache maintainers | empty |\n", "| w2 | Q2 | owner of the cache | empty |\n"},
-		{researchRuleAnswerCoverage, "Answer", "Q2", "Q2: unknown (confidence: low)\n", ""},
-		{researchRuleOpenqBullets, "Open questions", "", "- Who owns the cache?\n", "1. who owns the scope list\n"},
-		{researchRuleQuoteNotFound, "Findings", "Q1", "\"keeps at most 100 entries\"", "\"keeps at most 200 entries\""},
+		{"question-fields", "**Scope out:** the disk\n", "", []fc{
+			{researchRuleQuestionFields, "Question", "", "the **Scope out:** line is absent"}}},
+		{"subq-rows zero rows", "| Q1 | How many entries? | code | answered |\n| Q2 | Who owns it? | web | gap |\n", "", []fc{
+			{researchRuleSubqRows, "Sub-questions", "", fmt.Sprintf("0 rows, expected 1 to %d", researchMaxSubQuestions)}}},
+		{"open row", "| Q2 | Who owns it? | web | gap |\n", openQ3, []fc{
+			{researchRuleSubqOpen, "Sub-questions", "Q3", "row Q3 is open: no claim and no Gap line"},
+			{researchRuleFindingsBlock, "Findings", "Q3", "no ### Q3 block"},
+			{researchRuleSearchlogRow, "Search log", "Q3", "no Search log row for Q3"},
+			{researchRuleAnswerCoverage, "Answer", "Q3", "the Answer does not show Q3 and its confidence in the brief, comparison or report form"}}},
+		{"claim-source", "### Q2\n", "- An unsourced claim — \"keeps\"\n\n### Q2\n", []fc{
+			{researchRuleClaimSource, "Findings", "Q1", "claim has no source id: - An unsourced claim — \"keeps\""}}},
+		{"findings-quote", "### Q2\n", "- A claim with no quote [S1]\n\n### Q2\n", []fc{
+			{researchRuleFindingsQuote, "Findings", "Q1", "claim has no quote: - A claim with no quote [S1]"}}},
+		{"conflict-sources", "### Q2\n", "Conflict: one source only [S1]\n\n### Q2\n", []fc{
+			{researchRuleConflictSrc, "Findings", "Q1", "Conflict line names 1 source(s), at least 2: Conflict: one source only [S1]"}}},
+		{"sources-cited", "### Q2\n", "- Another claim [S9] — \"keeps\"\n\n### Q2\n", []fc{
+			{researchRuleSourcesCited, "Sources", "Q1", "S9 is cited in ### Q1 and has no Sources row"}}},
+		{"sources-used", "| w1:Q1 |\n", "| w1:Q1 |\n| S4 | Unused | src/lru.go | code | undated |  |\n", []fc{
+			{researchRuleSourcesUsed, "Sources", "", "S4 is not cited in Findings"}}},
+		{"sources-fields location", "| src/lru.go:2 | code |", "|  | code |", []fc{
+			{researchRuleSourcesFields, "Sources", "", "S1: Location is empty"}}},
+		// An empty Kind also leaves Q1 with no primary, code or doc source.
+		{"sources-fields kind", "| src/lru.go:2 | code |", "| src/lru.go:2 |  |", []fc{
+			{researchRuleSourcesFields, "Sources", "", "S1: Kind is empty"},
+			{researchRulePrimarySource, "Sources", "Q1", "answered row Q1 cites no primary, code or doc source"}}},
+		{"primary-source", "| src/lru.go:2 | code |", "| src/lru.go:2 | secondary |", []fc{
+			{researchRulePrimarySource, "Sources", "Q1", "answered row Q1 cites no primary, code or doc source"}}},
+		{"searchlog-row", "| w1 | Q1 | grep lru | useful |\n", "", []fc{
+			{researchRuleSearchlogRow, "Search log", "Q1", "no Search log row for Q1"}}},
+		{"gap-queries one query repeated", "| w2 | Q2 | cache maintainers | empty |\n", "| w2 | Q2 | owner of the cache | empty |\n", []fc{
+			{researchRuleGapQueries, "Search log", "Q2", "gap row Q2 has 1 different queries, at least 2"}}},
+		{"gap-queries one row", "| w2 | Q2 | cache maintainers | empty |\n", "", []fc{
+			{researchRuleGapQueries, "Search log", "Q2", "gap row Q2 has 1 different queries, at least 2"}}},
+		// Exactly 2 different queries pass, also when one of them repeats.
+		{"gap-queries two different and a repeat", "| w2 | Q2 | cache maintainers | empty |\n", "| w2 | Q2 | cache maintainers | empty |\n| w2 | Q2 | owner of the cache | weak |\n", nil},
+		{"answer-coverage", "Q2: unknown (confidence: low)\n", "", []fc{
+			{researchRuleAnswerCoverage, "Answer", "Q2", "the Answer does not show Q2 and its confidence in the brief, comparison or report form"}}},
+		{"openq-bullets", "- Who owns the cache?\n", "1. who owns the scope list\n", []fc{
+			{researchRuleOpenqBullets, "Open questions", "", "line is not a - bullet: 1. who owns the scope list"}}},
+		{"quote-not-found", "\"keeps at most 100 entries\"", "\"keeps at most 200 entries\"", []fc{
+			{researchRuleQuoteNotFound, "Findings", "Q1", "quote not found in S1: keeps at most 200 entries"}}},
 	}
 	for _, c := range cases {
-		t.Run(c.rule, func(t *testing.T) {
+		t.Run(c.name, func(t *testing.T) {
 			root, _, active := rcheckSetup(t, rcheckReplace(t, rcheckBase, c.old, c.repl))
 			out := rcheckMust(t, root, active, false)
-			if !rcheckHas(out.FailedChecks, c.rule, c.section, c.q) {
-				t.Errorf("failedChecks = %+v, want rule %s section %s q %q", out.FailedChecks, c.rule, c.section, c.q)
-			}
-			for _, f := range out.FailedChecks {
-				if f.Detail == "" {
-					t.Errorf("failed check %+v has no detail", f)
-				}
+			if (len(out.FailedChecks) != 0 || len(c.want) != 0) && !reflect.DeepEqual(out.FailedChecks, c.want) {
+				t.Errorf("failedChecks = %+v\nwant %+v", out.FailedChecks, c.want)
 			}
 		})
 	}
+
+	// The Sub-questions row count: 1 to researchMaxSubQuestions rows pass,
+	// one more fails subq-rows and no other rule.
+	rowCases := []struct {
+		n    int
+		want []fc
+	}{
+		{1, nil},
+		{researchMaxSubQuestions, nil},
+		{researchMaxSubQuestions + 1, []fc{{researchRuleSubqRows, "Sub-questions", "",
+			fmt.Sprintf("%d rows, expected 1 to %d", researchMaxSubQuestions+1, researchMaxSubQuestions)}}},
+	}
+	for _, c := range rowCases {
+		t.Run(fmt.Sprintf("subq-rows %d rows", c.n), func(t *testing.T) {
+			root, _, active := rcheckSetup(t, rcheckPassingRows(t, c.n))
+			out := rcheckMust(t, root, active, false)
+			if (len(out.FailedChecks) != 0 || len(c.want) != 0) && !reflect.DeepEqual(out.FailedChecks, c.want) {
+				t.Errorf("failedChecks = %+v\nwant %+v", out.FailedChecks, c.want)
+			}
+		})
+	}
+}
+
+// rcheckPassingRows returns rcheckBase with n Sub-questions rows (n >= 1) that
+// pass every other rule: n 1 drops Q2; each row Q3 to Q<n> is a gap row with a
+// Findings block, two different Search log queries and an Answer line.
+func rcheckPassingRows(t *testing.T, n int) string {
+	t.Helper()
+	body := rcheckBase
+	if n == 1 {
+		body = rcheckReplace(t, body, "| Q2 | Who owns it? | web | gap |\n", "")
+		body = rcheckReplace(t, body, "### Q2\n\nGap: no source names the owner.\n\n", "")
+		body = rcheckReplace(t, body, "| w2 | Q2 | owner of the cache | empty |\n| w2 | Q2 | cache maintainers | empty |\n", "")
+		return rcheckReplace(t, body, "Q2: unknown (confidence: low)\n", "")
+	}
+	var rows, blocks, log, answer strings.Builder
+	for i := 3; i <= n; i++ {
+		fmt.Fprintf(&rows, "| Q%d | Row %d? | web | gap |\n", i, i)
+		fmt.Fprintf(&blocks, "### Q%d\n\nGap: no source for row %d.\n\n", i, i)
+		fmt.Fprintf(&log, "| w2 | Q%d | first query %d | empty |\n| w2 | Q%d | second query %d | empty |\n", i, i, i, i)
+		fmt.Fprintf(&answer, "Q%d: unknown (confidence: low)\n", i)
+	}
+	body = rcheckReplace(t, body, "| Q2 | Who owns it? | web | gap |\n", "| Q2 | Who owns it? | web | gap |\n"+rows.String())
+	body = rcheckReplace(t, body, "## Sources\n", blocks.String()+"## Sources\n")
+	body = rcheckReplace(t, body, "| w2 | Q2 | cache maintainers | empty |\n", "| w2 | Q2 | cache maintainers | empty |\n"+log.String())
+	return rcheckReplace(t, body, "Q2: unknown (confidence: low)\n", "Q2: unknown (confidence: low)\n"+answer.String())
 }
 
 // rcheckRows returns Sub-questions rows Q<from> to Q<to>, each open.
@@ -322,6 +390,20 @@ func TestResearchCheckJSONLFailure(t *testing.T) {
 		}
 		if lines := rcheckLines(t, file); len(lines) != 1 {
 			t.Errorf("check.jsonl lines = %q, want the one old line", lines)
+		}
+	})
+	t.Run("write and rollback fail", func(t *testing.T) {
+		root, file, active := rcheckSetup(t, rcheckBase)
+		checkPath := filepath.Join(researchNotesDir(file), researchCheckFile)
+		writeFile(t, checkPath, `{"kind":"check-run"}`+"\n")
+		old := researchOpenAppend
+		// A read-only handle fails both the Write and the Truncate.
+		researchOpenAppend = func(name string, _ int, _ os.FileMode) (*os.File, error) { return os.Open(name) }
+		t.Cleanup(func() { researchOpenAppend = old })
+		_, err := rcheckRun(root, active, true)
+		rtoolWantErr(t, err, "infra", "rollback to 21 bytes failed, the file may end with a part line", fmt.Sprintf("Check the permissions of %s, then run the check again.", checkPath))
+		if got := rtoolRead(t, file); got != rcheckBase {
+			t.Errorf("the research file changed:\n%s", got)
 		}
 	})
 }

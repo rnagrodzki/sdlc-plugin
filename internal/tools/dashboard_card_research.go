@@ -22,7 +22,7 @@ import (
 // DashboardCardResearchOut is the output of the dashboard_card tool for a
 // research file. It has no field of a run.
 type DashboardCardResearchOut struct {
-	Summary      string                      `json:"summary" jsonschema_description:"One line: the topic and its status. When a code fence is open at the end of the research file, the last sentence is the warning about it."`
+	Summary      string                      `json:"summary" jsonschema_description:"One line: the topic and its status. Then one sentence when Sub-questions lines are not table rows of 4 cells (the subQuestions counts leave them out), and one when two Sub-questions rows hold the same # cell (the counts hold both rows). When a code fence is open at the end of the research file, the last sentence is the warning about it."`
 	Kind         string                      `json:"kind" jsonschema_description:"research."`
 	Topic        string                      `json:"topic" jsonschema_description:"The topic of the input, without the spaces around it."`
 	ResearchFile string                      `json:"researchFile" jsonschema_description:"File name of the newest research file of the topic, without its folder."`
@@ -78,6 +78,10 @@ const (
 	dashboardCardResearchValidationPrefix = "**Validation:**"
 )
 
+// dashboardCardResearchLstat is the Lstat seam of the research card. Tests
+// replace it to force a failed test of the file.
+var dashboardCardResearchLstat = os.Lstat
+
 // dashboardCardResearchSourceIDRe matches the first cell of a Sources row.
 var dashboardCardResearchSourceIDRe = regexp.MustCompile(`^S[0-9]+$`)
 
@@ -94,8 +98,8 @@ func dashboardCardResearch(root string, showsView bool, in DashboardCardIn) (Das
 		return DashboardCardResearchOut{}, err
 	}
 	// A duplicate # cell is the check action's business. The card shows what
-	// was parsed.
-	doc, _, _ := researchParse(data)
+	// was parsed and names it in the summary.
+	doc, warnings, dupErr := researchParse(data)
 	started, validation, sources := dashboardCardResearchScan(data)
 
 	status := dashboardCardResearchUnknown
@@ -116,6 +120,7 @@ func dashboardCardResearch(root string, showsView bool, in DashboardCardIn) (Das
 		Sources:      sources,
 		Validation:   items.MaskLine(validation),
 	}
+	out.Summary += dashboardCardResearchRowWarnings(warnings, dupErr)
 	if doc.OpenFence > 0 {
 		out.Summary += " " + preplanOpenFenceWarning(dashboardCardResearchFenceRun(data, doc.OpenFence))
 	}
@@ -130,6 +135,36 @@ func dashboardCardResearch(root string, showsView bool, in DashboardCardIn) (Das
 	out.Next = dashboardCardResearchNoView + note
 	out.Text = dashboardCardResearchText(out)
 	return out, nil
+}
+
+// dashboardCardResearchRowPrefix starts each researchParse warning about a
+// Sub-questions line that is not a table row of 4 cells.
+const dashboardCardResearchRowPrefix = "Sub-questions line "
+
+// dashboardCardResearchRowWarnings returns the summary sentences about the
+// Sub-questions rows that the counts do not show as the file holds them: the
+// lines that are not table rows of 4 cells (the first one and the count of the
+// others) and a duplicate # cell (dupErr of researchParse). Each sentence
+// starts with a space. It returns "" when there is nothing to say.
+func dashboardCardResearchRowWarnings(warnings []string, dupErr error) string {
+	var rows []string
+	for _, w := range warnings {
+		if strings.HasPrefix(w, dashboardCardResearchRowPrefix) {
+			rows = append(rows, w)
+		}
+	}
+	var out string
+	switch len(rows) {
+	case 0:
+	case 1:
+		out += " " + rows[0] + ": the counts leave it out."
+	default:
+		out += fmt.Sprintf(" %s, and %d more Sub-questions lines are not table rows of 4 cells: the counts leave them out.", rows[0], len(rows)-1)
+	}
+	if dupErr != nil {
+		out += " " + dupErr.Error() + ": the counts hold both rows."
+	}
+	return out
 }
 
 // dashboardCardResearchCounts counts the Sub-questions rows of doc by the
@@ -249,7 +284,7 @@ func dashboardCardResearchRead(root, topic string) (name string, data []byte, er
 	}
 	name = names[0]
 	file := filepath.Join(dir, name)
-	info, err := os.Lstat(file)
+	info, err := dashboardCardResearchLstat(file)
 	if err != nil {
 		return "", nil, dashboardCardResearchIOError(action, file, "stat", err)
 	}

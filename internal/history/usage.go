@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -44,6 +45,7 @@ const (
 var (
 	openLog        = os.Open
 	openLogAppend  = os.OpenFile
+	closeLogAppend = (*os.File).Close
 	atomicWriteLog = fsx.AtomicWriteBytesPerm
 )
 
@@ -52,9 +54,9 @@ var (
 type UsageRecord struct {
 	Timestamp string `json:"ts"`                // UTC RFC 3339, skill start
 	Skill     string `json:"skill"`             // e.g. "plan"
-	StartedBy string `json:"started_by"`        // "user" | "skill"
+	StartedBy string `json:"started_by"`        // a StartedBy* constant
 	Version   string `json:"version"`           // plugin version
-	Session   string `json:"session,omitempty"` // session id, read only by the 5-second rule of the skill usage hook
+	Session   string `json:"session,omitempty"` // session id, read only by the dedup rule of the skill usage hook
 }
 
 // UsagePath returns the usage.jsonl file of the main worktree.
@@ -166,7 +168,7 @@ func PruneOlderThan(path string, cutoff time.Time) (removed int, err error) {
 	if err != nil {
 		return 0, fmt.Errorf("history: read %s: %w", filepath.Base(path), err)
 	}
-	all := append(append([]byte{}, first...), '\n')
+	all := append(slices.Clone(first), '\n')
 	all = append(all, rest...)
 
 	var kept bytes.Buffer
@@ -246,7 +248,7 @@ func appendLogLine(path string, v any) error {
 		_ = f.Close()
 		return fmt.Errorf("history: write %s: %w", filepath.Base(path), err)
 	}
-	if err := f.Close(); err != nil {
+	if err := closeLogAppend(f); err != nil {
 		return fmt.Errorf("history: close %s: %w", filepath.Base(path), err)
 	}
 	return nil

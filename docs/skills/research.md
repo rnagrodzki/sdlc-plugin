@@ -46,63 +46,16 @@ You get one file with an answer, a confidence for each sub-question, and a list 
 | Fact | Value |
 |---|---|
 | Starts | With `/sdlc:research [question]`, or with a call from preplan or plan. The skill creates the research file of the topic, or continues it. |
-| Ends | After Step 8 with the status `complete` or `partial`. A cancel or a tool error sets `paused`, and the skill prints the resume command. A refused flag ends the run before any file exists. |
-| Asks the user | In a run that you start: for the question when you gave none, to continue or start fresh when you give a question and the topic has a file, at most once to clear up the scope, and for the plan (Step 3). A call from preplan or plan asks nothing. |
+| Ends | After Step 8 with the status `complete` or `partial`. A cancel at Step 3, or a tool error on an open file, sets `paused`, and the skill prints the resume command. A cancel at Step 1 and a tool error on a `complete` or `partial` file keep the stored status. A refused flag, a cancel before the question, or an error of the first tool call ends the run before any file changes. |
+| Asks the user | In a run that you start: for the question when you gave none, to continue or start fresh when you give a question and the topic has a file, at most once to clear up the scope, and for the plan (Step 3) when the run writes the sub-questions or the file has no findings yet. A call from preplan or plan asks nothing. |
 | Resume | Run `/sdlc:research --topic "<topic>"` again. The file and its notes folder are the only state. |
 
 ## Reference
 
 - [Research file](research/research-file.md): the file name, the sections, the statuses and the notes folder.
 - [Validation](research/validation.md): the tool checks, the model checks, the quote results and the skeptic pass.
-- [Caller call](research/caller-call.md): the flags of a call, the return lines and how preplan and plan use them.
-
-### Flags
-
-| Flag | Default | Values |
-|---|---|---|
-| `[question]` or `--question` | none | The question text. Give it once, not in both forms. |
-| `--topic` | 3 to 6 words from the question | Short topic text of 1 to 50 characters, with at least one letter or digit. With no question, the run continues the newest file of the topic. |
-| `--depth` | the skill picks | `quick`, `standard` or `deep`. The worker cap wins over the depth. |
-| `--format` | the skill picks | `brief`, `comparison` or `report`. Independent of `--depth`. |
-| `--context` | none | Path of a file with background. The skill reads its first 64 KiB as data. |
-| `--caller` | `user` | `preplan:<topic>` or `plan:<run id>`. Set only by a calling skill. |
-
-### Config
-
-| Key | Range | Default | File |
-|---|---|---|---|
-| `research.maxParallelWorkers` | 1 to 8 | 4 | `.sdlc-v2/local.toml` |
-
-The key is the most workers that run at the same time. Rows above the cap run in waves. The file `~/.sdlc/local.toml` can set it too, and the project file wins.
-
-### Where it fits
-
-```mermaid
-flowchart TB
-  subgraph Before
-    direction TB
-    B1[preplan] --> B2[plan] --> B3[ship]
-  end
-  subgraph After
-    direction TB
-    A1[preplan] --> A2[research, optional]:::new
-    A2 --> A3[plan]:::changed
-    A1 --> A3
-    A3 --> A4[ship]
-  end
-  Before ~~~ After
-  classDef new fill:#1f7a3a,stroke:#0b3d1c,color:#ffffff,stroke-width:2px
-  classDef changed fill:#8a6d00,stroke:#4a3a00,color:#ffffff,stroke-width:2px
-```
-
-Before:
-1. You run preplan, then plan, then ship.
-
-After:
-1. You run preplan.
-2. Preplan or plan can run research for outside facts (new).
-3. Plan uses the research file as evidence (changed).
-4. You run ship.
+- [Caller call](research/caller-call.md): the flags of a call, the return lines, how preplan and plan use them, and where research fits.
+- [Flags and config](research/flags.md): each flag, the flags on a continued file, and the worker cap.
 
 ## Related skills
 

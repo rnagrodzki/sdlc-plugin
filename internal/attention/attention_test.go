@@ -1005,6 +1005,10 @@ func TestDeleteLogsClosedWait(t *testing.T) {
 			if r.Kind != tc.kind || r.Session != "s1" || r.Start != asked || r.End == "" || r.Timestamp == "" {
 				t.Errorf("record = %+v, want kind %s session s1 start %s and an end", r, tc.kind, asked)
 			}
+			// One clock read: the end is the log time and not before the start.
+			if r.End != r.Timestamp || r.End < r.Start {
+				t.Errorf("record = %+v, want end == ts and end >= start", r)
+			}
 			if names := fileNames(t, root); len(names) != 0 {
 				t.Errorf("files left: %v", names)
 			}
@@ -1048,6 +1052,63 @@ func TestDeleteUnparsedRecordNoLog(t *testing.T) {
 	if names := fileNames(t, root); len(names) != 0 {
 		t.Errorf("files left: %v, want none", names)
 	}
+}
+
+// TestDeleteOtherKindNoLog: a record that parses but has a kind that is not a
+// wait (question or permission) is deleted and no wait record is logged.
+func TestDeleteOtherKindNoLog(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(Dir(root), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	data := []byte(`{"version":1,"kind":"other","sessionId":"s1","askedAt":"2026-10-09T11:59:00Z"}`)
+	if err := os.WriteFile(filepath.Join(Dir(root), permissionFile("s1")), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := stubAppendWait(t, nil)
+	if err := DeletePermission(root, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	if len(*got) != 0 {
+		t.Errorf("logged %+v, want nothing", *got)
+	}
+	if names := fileNames(t, root); len(names) != 0 {
+		t.Errorf("files left: %v, want none", names)
+	}
+}
+
+// TestDeleteNotRemovedNoLog: a delete that removes no file logs nothing, both
+// when no file exists and when the remove of a readable record fails.
+func TestDeleteNotRemovedNoLog(t *testing.T) {
+	t.Run("no file", func(t *testing.T) {
+		root := t.TempDir()
+		got := stubAppendWait(t, nil)
+		if err := DeletePermission(root, "s1"); err != nil {
+			t.Fatal(err)
+		}
+		if len(*got) != 0 {
+			t.Errorf("logged %+v, want nothing", *got)
+		}
+	})
+
+	t.Run("remove fails on a readable record", func(t *testing.T) {
+		root := t.TempDir()
+		mustWrite(t, root, permission("s1"))
+		got := stubAppendWait(t, nil)
+		old := removeFile
+		removeFile = func(string) error { return os.ErrPermission }
+		t.Cleanup(func() { removeFile = old })
+
+		if err := DeletePermission(root, "s1"); err == nil {
+			t.Fatal("err = nil, want the remove error")
+		}
+		if len(*got) != 0 {
+			t.Errorf("logged %+v, want nothing", *got)
+		}
+		if names := fileNames(t, root); len(names) != 1 {
+			t.Errorf("files = %v, want the record kept", names)
+		}
+	})
 }
 
 // TestWaitKindMatchesAttentionKind keeps the kind constants of both packages

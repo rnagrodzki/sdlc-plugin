@@ -238,7 +238,7 @@ nothing is pending writes no file at all.
 
 | Aspect | Detail |
 |--------|--------|
-| **Tools called** | `plan_explore_prepare` (or inline `explorePack` from `plan_prepare`), `plan_support({action: "evidence_record"})` per dimension writer (running, then done), `plan_support({action: "evidence_record"})` once with the `topic-files` item when the requirements are preplan topic files (summary holds the count, body holds one `<path>\t<topic name>` line per file), `plan_support({action: "evidence_digest"})` (poll) |
+| **Tools called** | `plan_explore_prepare` (or inline `explorePack` from `plan_prepare`), `plan_support({action: "evidence_record"})` per dimension writer (running, then done), `plan_support({action: "evidence_record"})` once with the `topic-files` item when the requirements are preplan topic files (summary holds the count, body holds one `<path>\t<topic name>` line per file), `plan_support({action: "evidence_digest"})` (poll), and for a requirement that needs outside facts: one AskUserQuestion (none under `--auto`), `Skill(sdlc:research, "--caller plan:<runId> ...")` after the explorers, and `plan_support({action: "evidence_record"})` for the `RS<n>` item before the call (status `started`) and after the reply |
 | **Subagents** | 3-7 dimension exploration subagents (parallel fan-out, one per dimension), then 1 intake-audit subagent (prompt: `intake-verify-prompt.md`, model from `intakeAuditDispatch`) |
 | **Plan sections written** | None (discovery data feeds Step 2) |
 | **Failure modes** | Intake audit returns CRITICAL findings: pipeline blocks, surfaces to user. Explore pack errors: degraded mode with partial context. Brief has zero `F-DIM-N` findings: falls back to inline exploration. Dimension writer stalled twice, or missing (dispatched but never recorded) twice, in `plan_support({action: "evidence_digest", expectedWriters: [...]})`'s `stalledWriters`/`missingWriters`: skipped with disclosure ("skipped — writer stalled twice" / "skipped — writer never recorded") in the brief's `## Zero-Finding Dimensions` section, and the pipeline force-progresses to CRITIQUE. |
@@ -734,7 +734,7 @@ path.
 
 | `writerId` pattern | Writer | Recorded at |
 |---|---|---|
-| `main` | The orchestrator session itself | Brief (Step 1 CONSOLIDATE), R-items, `F-main-<n>` inline findings, `D<n>` decision records, `S3-guardrail-findings` (Step 3), `dispatch-status` (the writers that did not run as planned, read by Step 7), `topic-files` (the paths and topic names of the topic files, written by Step 1, read by Step 7), `<writerId>-inline-fallback` (the inline review of a lens, reviewer, or Gate A writer that was not returned) |
+| `main` | The orchestrator session itself | Brief (Step 1 CONSOLIDATE), R-items, `F-main-<n>` inline findings, `D<n>` decision records, `RS<n>` research items (one for each research run of Step 1: summary `research <topic>: <status>`, ref the research file, read by the Step 1 Research Findings write and the resume rule), `S3-guardrail-findings` (Step 3), `dispatch-status` (the writers that did not run as planned, read by Step 7), `topic-files` (the paths and topic names of the topic files, written by Step 1, read by Step 7), `<writerId>-inline-fallback` (the inline review of a lens, reviewer, or Gate A writer that was not returned) |
 | `explore-<dim>` | Step 1 dimension-exploration subagent | One dimension's findings; `<dim>` = `slugify(dimension.name)` |
 | `gate-a` | Step 1 intake-audit subagent | Gate A result |
 | `lane-<name>-r<n>` | Step 3 lane subagent | One lane's result; `<n>` = review iteration |
@@ -743,7 +743,7 @@ path.
 
 Every writer records `status: "running"` before starting and `status: "done"`
 with `items` when finished, via the run-context footer appended to its
-prompt. Every `main` write (brief, R-items, `F-main-<n>`, `D<n>`,
+prompt. Every `main` write (brief, R-items, `F-main-<n>`, `D<n>`, `RS<n>`,
 `S3-guardrail-findings`, `dispatch-status`, `topic-files`, `<writerId>-inline-fallback`) runs alone,
 never in parallel with another `main` write, since two parallel upserts of
 `main.json` would lose one.
@@ -826,7 +826,9 @@ never in parallel with another `main` write, since two parallel upserts of
   their previous value and does not fail the marker call.
 - `plan_mark({marker: "done", runId})` appends one `history.RunRecord` (skill
   `"plan"`, outcome `"done"`, `plan_file`, `started_at`, `last_modified_at`,
-  `duration_ms`) to `.sdlc-v2/history/runs.jsonl`
+  `duration_ms`, and `phases` with one entry `{name: "plan", duration_ms,
+  wait_ms}`; `wait_ms` is left out when the run state has no session id or
+  the wait log cannot be read) to `.sdlc-v2/history/runs.jsonl`
   (`appendPlanRunRecord` in `internal/tools/plan.go`) — this file lives
   outside `runs/` under `.sdlc-v2/history/`, so it survives the state file's
   own eventual removal (ship's `cleanup-pipeline` step or the GC TTL sweep —

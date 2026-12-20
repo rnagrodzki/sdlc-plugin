@@ -12,11 +12,11 @@ import (
 	"time"
 )
 
-// swapLogSeams restores the three test seams of the log store at cleanup.
+// swapLogSeams restores the four test seams of the log store at cleanup.
 func swapLogSeams(t *testing.T) {
 	t.Helper()
-	o, a, w := openLog, openLogAppend, atomicWriteLog
-	t.Cleanup(func() { openLog, openLogAppend, atomicWriteLog = o, a, w })
+	o, a, c, w := openLog, openLogAppend, closeLogAppend, atomicWriteLog
+	t.Cleanup(func() { openLog, openLogAppend, closeLogAppend, atomicWriteLog = o, a, c, w })
 }
 
 func readFile(t *testing.T, path string) string {
@@ -367,4 +367,140 @@ func TestLastUsageWindow(t *testing.T) {
 			t.Errorf("ok=%v err=%v, want ok false and no error", ok, err)
 		}
 	})
+}
+
+// TestAppendLogLineFailures: each failing step of the append returns its error.
+func TestAppendLogLineFailures(t *testing.T) {
+	t.Run("history folder cannot be made", func(t *testing.T) {
+		root := t.TempDir()
+		// A regular file sits where the history folder must be.
+		writeFile(t, filepath.Dir(UsagePath(root)), "not a folder")
+		err := AppendUsage(root, UsageRecord{Skill: "plan"})
+		if err == nil || !strings.Contains(err.Error(), "create dir") {
+			t.Errorf("err = %v, want the create dir error", err)
+		}
+	})
+
+	t.Run("write fails", func(t *testing.T) {
+		swapLogSeams(t)
+		root := t.TempDir()
+		writeFile(t, UsagePath(root), "")
+		// A read-only handle: the open works, the write fails.
+		openLogAppend = func(path string, _ int, _ os.FileMode) (*os.File, error) { return os.Open(path) }
+		err := AppendUsage(root, UsageRecord{Skill: "plan"})
+		if err == nil || !strings.Contains(err.Error(), "write "+UsageFile) {
+			t.Errorf("err = %v, want the write error", err)
+		}
+		if got := readFile(t, UsagePath(root)); got != "" {
+			t.Errorf("file = %q, want empty", got)
+		}
+	})
+
+	t.Run("close fails", func(t *testing.T) {
+		swapLogSeams(t)
+		root := t.TempDir()
+		boom := errors.New("close failed")
+		closeLogAppend = func(f *os.File) error {
+			_ = f.Close()
+			return boom
+		}
+		if err := AppendWait(root, WaitRecord{Kind: WaitKindQuestion}); !errors.Is(err, boom) {
+			t.Errorf("err = %v, want the close error", err)
+		}
+	})
+}
+
+// TestPruneReadFailures: the open, stat and read errors of the prune are
+// returned, and nothing is removed.
+func TestPruneReadFailures(t *testing.T) {
+	cutoff := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	t.Run("open fails", func(t *testing.T) {
+		swapLogSeams(t)
+		openLog = func(string) (*os.File, error) { return nil, fs.ErrPermission }
+		n, err := PruneOlderThan(filepath.Join(t.TempDir(), UsageFile), cutoff)
+		if n != 0 || !errors.Is(err, fs.ErrPermission) {
+			t.Errorf("n=%d err=%v, want 0 and fs.ErrPermission", n, err)
+		}
+	})
+
+	t.Run("stat fails", func(t *testing.T) {
+		swapLogSeams(t)
+		path := filepath.Join(t.TempDir(), UsageFile)
+		writeFile(t, path, usageLine("2020-01-01T00:00:00Z", "old"))
+		// A closed file: the open works, the stat fails.
+		openLog = func(p string) (*os.File, error) {
+			f, err := os.Open(p)
+			if err != nil {
+				return nil, err
+			}
+			_ = f.Close()
+			return f, nil
+		}
+		n, err := PruneOlderThan(path, cutoff)
+		if n != 0 || err == nil || !strings.Contains(err.Error(), "stat "+UsageFile) {
+			t.Errorf("n=%d err=%v, want 0 and the stat error", n, err)
+		}
+	})
+
+	t.Run("read fails", func(t *testing.T) {
+		// A folder opens and stats, but does not read.
+		path := filepath.Join(t.TempDir(), UsageFile)
+		if err := os.Mkdir(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		n, err := PruneOlderThan(path, cutoff)
+		if n != 0 || err == nil || !strings.Contains(err.Error(), "read "+UsageFile) {
+			t.Errorf("n=%d err=%v, want 0 and the read error", n, err)
+		}
+	})
+}
+
+// TestPruneEdgeInputs pins the prune of the line forms that the common case
+// test does not seed.
+func TestPruneEdgeInputs(t *testing.T) {
+	cutoff := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	oldLine := usageLine("2025-01-01T00:00:00Z", "old")
+	newLine := usageLine("2026-12-01T00:00:00Z", "new")
+	cases := []struct {
+		name        string
+		content     string
+		wantRemoved int
+		want        string
+	}{
+		{"first line has no ts: slow path keeps it",
+			`{"skill":"x"}` + "\n" + oldLine + newLine, 1,
+			`{"skill":"x"}` + "\n" + newLine},
+		{"first line ts does not parse: slow path keeps it",
+			`{"ts":"yesterday"}` + "\n" + oldLine + newLine, 1,
+			`{"ts":"yesterday"}` + "\n" + newLine},
+		{"blank first lines are skipped and dropped",
+			"\n  \n" + oldLine + newLine, 1,
+			newLine},
+		{"CRLF line ends",
+			strings.ReplaceAll(oldLine+newLine, "\n", "\r\n"), 1,
+			strings.TrimSuffix(newLine, "\n") + "\r\n"},
+		{"blank lines only",
+			"\n\n  \n", 0,
+			"\n\n  \n"},
+		{"no trailing newline gets one",
+			oldLine + strings.TrimSuffix(newLine, "\n"), 1,
+			newLine},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), UsageFile)
+			writeFile(t, path, tc.content)
+			removed, err := PruneOlderThan(path, cutoff)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if removed != tc.wantRemoved {
+				t.Errorf("removed = %d, want %d", removed, tc.wantRemoved)
+			}
+			if got := readFile(t, path); got != tc.want {
+				t.Errorf("file = %q, want %q", got, tc.want)
+			}
+		})
+	}
 }

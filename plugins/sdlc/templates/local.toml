@@ -179,8 +179,10 @@
 # port = 7385         # 1024-65535, loopback only
 
 # ─── Research (optional — delete if not using) ─────────────────────
+# Set by hand only: /sdlc:setup and the dashboard Setup tab do not offer this section.
 # [research]
 # Most research workers that run at the same time. Whole number, 1 to 8. Default 4.
+# Any other value stops each research run before it starts, with an error that names the key.
 # maxParallelWorkers = 4
 
 # ─── Follow-up instructions (optional — delete if not using) ───────

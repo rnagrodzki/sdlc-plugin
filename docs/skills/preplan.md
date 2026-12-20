@@ -47,8 +47,8 @@ What happens:
 |---|---|
 | Starts | With `/sdlc:preplan [topic]`. The skill creates or reopens the topic file of the topic. |
 | Ends | After Step 5, when the user starts plan, starts a new idea or stops. The user can cancel at any step, and the status becomes `paused`. A tool error in Step 1 or Step 2, the `idea:` note write included, stops the run without `paused`: the status stays as the file holds it. A failed Working notes delete in Step 5 stops before the `ready for plan` write, so the status stays `in progress`. When the user stops, starts a different new idea or cancels the new topic question, the skill prints the [next-step message](preplan/dialogue.md#next-step-message). |
-| Asks the user | One question at a time, for the topic when it is absent and then for each gap in the topic file. |
-| Resume | Run `/sdlc:preplan <topic>` again. The topic file is the only state, so the skill continues from it. |
+| Asks the user | One question at a time, for the topic when it is absent and then for each gap in the topic file. When an answer needs outside facts, one more question first: run research, answer without research, or cancel. A research bullet in `Open questions` is asked later, like any gap. |
+| Resume | Run `/sdlc:preplan <topic>` again. The skill continues from the topic file. A paused research run also leaves its research file and notes folder under `.sdlc-v2/research/`. The next offer for the same answer sends the same research topic, so research continues that file. |
 
 ### Research run
 
@@ -58,10 +58,10 @@ After the run, the skill writes the answer into its section. What the topic file
 
 | Research ended | Topic file | Chat |
 |---|---|---|
-| complete, no gaps | `Research: <path>.` at the end of the Reason cell of the supported Decisions row | The summary text. |
+| complete, no gaps | `Research: <path>.` at the end of the Reason cell of the supported Decisions row. An earlier `Research gaps:` or `Research paused:` bullet of the same file is removed | The summary text, in a code block labelled as research output. |
 | complete or partial, with gaps | The `Research:` note, and an `Open questions` bullet `Research gaps: <n> in <path>.` | `Research <topic>: <n> gaps.` |
-| paused | An `Open questions` bullet `Research paused: <path>, topic "<topic>".` and no note | `Research <topic>: paused.` and the command to resume. |
-| error, or no result | No note. | The error line, or `Research returned no result.` |
+| paused | An `Open questions` bullet `Research paused: <path>, topic "<topic>".` and no note. A gap count of a paused run adds no gaps bullet | `Research <topic>: paused.` and the command to resume. |
+| error, or no result | No note. | The error line in a code block, or `Research returned no result.` |
 
 A bullet is an open question, so the skill asks it after the earlier gaps. Your answer to a bullet, whether you accept the gaps or skip the research, removes it. A new offer for the same answer reuses the topic of a paused run, so research continues the same file and starts no second file.
 

@@ -98,18 +98,18 @@ type ResearchIn struct {
 
 // ResearchNoteItem is one item of a note call.
 type ResearchNoteItem struct {
-	Kind       string   `json:"kind" jsonschema_description:"The item kind: claim, inference, gap, conflict, source, search or quote-check. Example: claim"`
+	Kind       string   `json:"kind" jsonschema:"enum=claim,enum=inference,enum=gap,enum=conflict,enum=source,enum=search,enum=quote-check" jsonschema_description:"The item kind: claim, inference, gap, conflict, source, search or quote-check. Example: claim"`
 	Q          string   `json:"q,omitempty" jsonschema_description:"The sub-question id the item belongs to. Example: Q1"`
-	Text       string   `json:"text,omitempty" jsonschema_description:"The text of a claim, inference, gap or conflict item. Masked and cut, never refused. Example: The cache keeps 100 entries."`
+	Text       string   `json:"text,omitempty" jsonschema_description:"The text of a claim, inference, gap or conflict item. Masked, then cut to 1000 characters with \" [cut]\" added after a cut; never refused, and a cut gives a warning. Example: The cache keeps 100 entries."`
 	Sources    []string `json:"sources,omitempty" jsonschema_description:"claim and conflict items: 1 to 20 source ids of the same worker, each once. Example: [\"w1-s1\"]"`
-	Quote      string   `json:"quote,omitempty" jsonschema_description:"A short quote of the source that backs the claim. Masked and cut. Example: keeps at most 100 entries"`
+	Quote      string   `json:"quote,omitempty" jsonschema_description:"A short quote of the source that backs the claim. Masked, then cut to 300 characters with \" [cut]\" added after a cut; never refused, and a cut gives a warning. Example: keeps at most 100 entries"`
 	ID         string   `json:"id,omitempty" jsonschema_description:"source items: the source id, <workerId>-s<n>. Example: w1-s1"`
-	Title      string   `json:"title,omitempty" jsonschema_description:"source items: the title of the source. Example: Cache design notes"`
-	Location   string   `json:"location,omitempty" jsonschema_description:"source items: a URL, or a repository path with a line. Example: internal/cache/lru.go:42"`
-	SourceKind string   `json:"sourceKind,omitempty" jsonschema_description:"source items: primary, secondary, code, doc or internal. Example: code"`
+	Title      string   `json:"title,omitempty" jsonschema_description:"source items: the title of the source. Masked, then cut to 200 characters with \" [cut]\" added after a cut; never refused, and a cut gives a warning. Example: Cache design notes"`
+	Location   string   `json:"location,omitempty" jsonschema_description:"source items: a URL, or a repository path with a line. Masked, then cut to 500 characters with \" [cut]\" added after a cut; never refused, and a cut gives a warning. Example: internal/cache/lru.go:42"`
+	SourceKind string   `json:"sourceKind,omitempty" jsonschema:"enum=primary,enum=secondary,enum=code,enum=doc,enum=internal" jsonschema_description:"source items: primary, secondary, code, doc or internal. Example: code"`
 	Date       string   `json:"date,omitempty" jsonschema_description:"source items: YYYY-MM-DD or undated. Example: 2026-12-20"`
-	Query      string   `json:"query,omitempty" jsonschema_description:"search items: the query or the tool call. Example: lru cache eviction"`
-	Result     string   `json:"result,omitempty" jsonschema_description:"search items: useful, empty or weak. quote-check items: found, not-found or unverified. Example: useful"`
+	Query      string   `json:"query,omitempty" jsonschema_description:"search items: the query or the tool call. Masked, then cut to 300 characters with \" [cut]\" added after a cut; never refused, and a cut gives a warning. Example: lru cache eviction"`
+	Result     string   `json:"result,omitempty" jsonschema:"enum=useful,enum=empty,enum=weak,enum=found,enum=not-found,enum=unverified" jsonschema_description:"search items: useful, empty or weak. quote-check items: found, not-found or unverified. Example: useful"`
 	Source     string   `json:"source,omitempty" jsonschema_description:"quote-check items: the source of the file, S<n>. Example: S1"`
 }
 
@@ -142,37 +142,45 @@ type ResearchOut struct {
 	CheckRuns          *int              `json:"checkRuns,omitempty" jsonschema_description:"context only: the count of check runs in check.jsonl."`
 	Written            *bool             `json:"written,omitempty" jsonschema_description:"write with section: false when the body is the same as the file holds."`
 	Status             string            `json:"status,omitempty" jsonschema_description:"write with researchStatus: the status that the file holds now."`
-	Warnings           []string          `json:"warnings,omitempty"`
+	Warnings           []string          `json:"warnings,omitempty" jsonschema_description:"Set when the call read input it could not fully use, for example a parse warning of the research file or of a notes file. Each warning names the place and the effect. Left out when there is none."`
 }
 
-// researchDescription is the description of the research tool.
-const researchDescription = `INTERNAL — called by the sdlc research skill only. Owns research files in
-<main-worktree>/.sdlc-v2/research/. Pass "action":
+// researchDescription is the description of the research tool. Its numbers,
+// paths and file names come from the constants that the code uses.
+var researchDescription = fmt.Sprintf(`INTERNAL — called by the sdlc research skill only. Owns research files in
+<main-worktree>/%[1]s/%[2]s/. Pass "action":
 - context: Requires topic. Optional caller, fresh. Finds or creates the research file.
 - write: Requires topic and section with content, or researchStatus. Replaces one section or the Status line.
 - note: Requires topic, workerId, items. Appends masked, cut items to the notes file of the worker.
 - merge: Requires topic. Builds Findings, Sources and Search log from all notes. It replaces each
   ### Q block that has notes lines: a hand edit in such a block is lost. Other blocks stay.
 - check: Requires topic. Optional final. Runs the tool checks. It turns each claim whose file quote
-  is not found into a Gap line, writes the Validation line and appends lines to check.jsonl.
+  is not found into a Gap line, writes the Validation line and appends lines to %[4]s.
   final sets complete or partial.
 No action is terminal: each output names the next step in next. write replaces the whole body of
 one section. A topic with two or more files uses the newest one: a fresh file adds a suffix.
 Files read and written: the research files of the topic (context lists them);
-in <file stem>.notes/ the files <worker-id>.jsonl (note), merge.json (merge),
-check.jsonl (check). Files read only: the local sdlc config files, for
+in <file stem>.notes/ the files <worker-id>.jsonl (note), %[3]s (merge),
+%[4]s (check). Files read only: the local sdlc config files, for
 maxParallelWorkers (context); the repository files that file quote locations
 name, inside the active worktree (check). context also returns the state of an
 existing file for a resume: researchStatus, question, depth, format, rows,
 findings, gaps, checkRuns, unmergedNotes. check with final true and every check
 passed deletes the notes folder. write researchStatus in progress reopens a
 complete or partial file; the next note creates a new notes folder. note on a
-complete or partial file is refused. Errors: DomainError for bad input, a field
-sent to an action that does not take it, a missing file or a refused write;
-DataError for a file over 8 MiB, a file with no Status line, a bad notes line or
-more than 100 notes files; InfraError for a read, write, rename or delete
+complete or partial file is refused. note caps: more than %[5]d items, or a
+notes file that would pass %[6]d bytes, is refused and writes nothing; text,
+quote, title, location and query are cut to %[7]d, %[8]d, %[9]d, %[10]d and
+%[11]d characters with %[12]q added, and each cut is a warning.
+Errors: DomainError for bad input, a field sent to an action that does not take it, a missing file or a refused write;
+DataError for a file over %[13]d MiB, a file with no Status line, a bad notes line or
+more than %[14]d notes files; InfraError for a read, write, rename or delete
 failure. Every error has a Suggestion. A refused value in an error text is
-masked and cut to 40 characters. Warnings are in the warnings field.`
+masked and cut to %[15]d characters. Warnings are in the warnings field.`,
+	paths.DataDir, paths.ResearchSubdir, researchMergeFile, researchCheckFile,
+	researchItemsMax, researchNotesFileMaxBytes, researchTextMaxRunes, researchQuoteMaxRunes,
+	researchTitleMaxRunes, researchLocationMaxRunes, researchQueryMaxRunes, researchCutMarker,
+	researchMaxFileBytes>>20, researchNotesFilesMax, researchEchoMaxRunes)
 
 // RegisterResearchTools registers the research tool.
 func RegisterResearchTools(s *mcpserver.Server) {
@@ -215,16 +223,13 @@ func researchRun(mainRoot string, activeRoot func() (string, error), in Research
 	case researchActionCheck:
 		return researchCheck(mainRoot, activeRoot, in)
 	}
-	return researchCore(mainRoot, activeRoot, in)
+	return researchCore(mainRoot, in)
 }
 
-// researchCore checks the input of every action, then dispatches context and
-// write. researchRun dispatches note, merge and check before it. mainRoot
-// holds .sdlc-v2/research/. activeRoot is not read by context and write.
-func researchCore(mainRoot string, _ func() (string, error), in ResearchIn) (ResearchOut, error) {
-	if err := researchInputError(in); err != nil {
-		return ResearchOut{}, err
-	}
+// researchCore dispatches context and write. researchRun checks the input of
+// every action and dispatches note, merge and check before it. mainRoot holds
+// .sdlc-v2/research/.
+func researchCore(mainRoot string, in ResearchIn) (ResearchOut, error) {
 	switch in.Action {
 	case researchActionContext:
 		return researchContext(mainRoot, in)

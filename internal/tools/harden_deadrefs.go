@@ -177,9 +177,9 @@ func newDeadRefScanner(contentRoot string, cat toolCatalog, skips *[]string) *de
 		sc.pathsOK = true
 	}
 
-	skillsDir, known, note := loadDeadRefSkillNames()
-	if note != "" {
-		*skips = append(*skips, note)
+	skillsDir, known, err := loadDeadRefSkillNames()
+	if err != nil {
+		*skips = append(*skips, "flag and step checks skipped: "+err.Error())
 	} else {
 		sc.skillsDir = skillsDir
 		sc.known = known
@@ -191,8 +191,8 @@ func newDeadRefScanner(contentRoot string, cat toolCatalog, skips *[]string) *de
 // skill names in it. The plugin root comes from CLAUDE_PLUGIN_ROOT, else from
 // a walk up from the running executable's directory (the working directory
 // when the executable path is unknown), as resolveErrorReportSkill does. It
-// returns a skip note instead of the names when either step fails.
-func loadDeadRefSkillNames() (string, map[string]bool, string) {
+// returns an error instead of the names when either step fails.
+func loadDeadRefSkillNames() (string, map[string]bool, error) {
 	root := os.Getenv("CLAUDE_PLUGIN_ROOT")
 	if root == "" {
 		start := ""
@@ -206,14 +206,14 @@ func loadDeadRefSkillNames() (string, map[string]bool, string) {
 			found, ok = findPluginRootFrom(start)
 		}
 		if !ok {
-			return "", nil, "flag and step checks skipped: plugin root not found"
+			return "", nil, errors.New("plugin root not found")
 		}
 		root = found
 	}
 	dir := filepath.Join(root, "skills")
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return "", nil, fmt.Sprintf("flag and step checks skipped: read %s: %s", dir, err.Error())
+		return "", nil, fmt.Errorf("read %s: %w", dir, err)
 	}
 	known := map[string]bool{}
 	for _, e := range entries {
@@ -221,7 +221,7 @@ func loadDeadRefSkillNames() (string, map[string]bool, string) {
 			known[e.Name()] = true
 		}
 	}
-	return dir, known, ""
+	return dir, known, nil
 }
 
 // deadRefSources returns the rule texts in a fixed order: plan guardrails,

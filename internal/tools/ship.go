@@ -1592,11 +1592,13 @@ type ShipReportData struct {
 	BinaryVersion    map[string]string `json:"binaryVersion"`
 	// ReviewLedger accounts for every review finding: total is the review's
 	// own count, and each finding should be either fixed or deferred. It is
-	// nil (JSON null) when no review total was recorded; ReviewLedgerNote
-	// then says why.
+	// nil (JSON null) when no review total was recorded, or when data.healing
+	// is not an object; ReviewLedgerNote then says why, and a healing value
+	// that is not an object also adds one entry in Warnings.
 	ReviewLedger     *ShipReviewLedger `json:"reviewLedger"`
 	ReviewLedgerNote string            `json:"reviewLedgerNote,omitempty"`
-	// Healing is data.healing verbatim, or an empty map when absent.
+	// Healing is data.healing verbatim, or an empty map when absent or not
+	// an object.
 	Healing map[string]any `json:"healing"`
 	// InstructionSummary counts the instruction records of the run. Its lines
 	// are [] when no record failed, did not run or was decided. A damaged
@@ -1759,21 +1761,22 @@ func shipBuildReportData(data map[string]any, now time.Time) ShipReportData {
 		}
 	}
 
-	healing, _ := data["healing"].(map[string]any)
-	if healing == nil {
-		healing = map[string]any{}
-	}
-	ledger := shipBuildReviewLedger(healing, deferredFindings)
+	instrSum, warnings := instrSummary(data)
+
+	healing, healingErr := shipDataHealing(data)
+	var ledger *ShipReviewLedger
 	ledgerNote := ""
-	if ledger == nil {
+	if healingErr != nil {
+		healing = map[string]any{}
+		ledgerNote = healingErr.Error()
+		warnings = append(warnings, "Review ledger not built: "+healingErr.Error()+".")
+	} else if ledger = shipBuildReviewLedger(healing, deferredFindings); ledger == nil {
 		ledgerNote = shipReviewLedgerNote
 	}
 
-	instrSum, instrWarnings := instrSummary(data)
-
 	return ShipReportData{
 		InstructionSummary: instrSum,
-		Warnings:           instrWarnings,
+		Warnings:           warnings,
 		Bump:               bump,
 		BumpSource:         bumpSource,
 		PreRelease:         preRelease,

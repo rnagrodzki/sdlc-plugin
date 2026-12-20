@@ -16,15 +16,16 @@ import (
 //     when no later session-start exists.
 //
 // Every period is cut to the window. A wait of another session id counts 0.
-// ok is false when the wait log cannot be read. The caller then leaves
-// wait_ms out of the phase.
-func PhaseWaitMs(mainRoot string, sessionIDs []string, start, end time.Time) (ms int64, ok bool) {
-	records, _, err := ReadWaits(mainRoot)
+// err is the read error of the wait log; the caller then leaves wait_ms out
+// of the phase. warnings are the ReadWaits warnings (a skipped line, a log
+// read in part): the result counts only the records that were read.
+func PhaseWaitMs(mainRoot string, sessionIDs []string, start, end time.Time) (ms int64, warnings []string, err error) {
+	records, warnings, err := ReadWaits(mainRoot)
 	if err != nil {
-		return 0, false
+		return 0, nil, err
 	}
 	if !end.After(start) || len(sessionIDs) == 0 {
-		return 0, true
+		return 0, warnings, nil
 	}
 	wanted := make(map[string]bool, len(sessionIDs))
 	for _, id := range sessionIDs {
@@ -42,8 +43,7 @@ func PhaseWaitMs(mainRoot string, sessionIDs []string, start, end time.Time) (ms
 		}
 	}
 
-	type span struct{ from, to time.Time }
-	var spans []span
+	var spans []waitSpan
 	for _, r := range records {
 		if !wanted[r.Session] {
 			continue
@@ -61,12 +61,7 @@ func PhaseWaitMs(mainRoot string, sessionIDs []string, start, end time.Time) (ms
 			}
 			to = t
 		case WaitKindSessionEnd:
-			to = end
-			for _, s := range starts {
-				if s.After(from) && s.Before(to) {
-					to = s
-				}
-			}
+			to = sessionEndClose(from, end, starts)
 		default:
 			continue
 		}
@@ -77,22 +72,43 @@ func PhaseWaitMs(mainRoot string, sessionIDs []string, start, end time.Time) (ms
 			to = end
 		}
 		if to.After(from) {
-			spans = append(spans, span{from, to})
+			spans = append(spans, waitSpan{from, to})
 		}
 	}
+	return mergedSpanTotal(spans).Milliseconds(), warnings, nil
+}
 
+// waitSpan is one wait period, cut to the window.
+type waitSpan struct{ from, to time.Time }
+
+// sessionEndClose returns the end of the wait that a session-end at from
+// starts: the first session-start after from and before end, or end when
+// there is none.
+func sessionEndClose(from, end time.Time, starts []time.Time) time.Time {
+	to := end
+	for _, s := range starts {
+		if s.After(from) && s.Before(to) {
+			to = s
+		}
+	}
+	return to
+}
+
+// mergedSpanTotal returns the clock time that spans cover: overlapping spans
+// count one time only. It sorts spans in place.
+func mergedSpanTotal(spans []waitSpan) time.Duration {
 	sort.Slice(spans, func(i, j int) bool { return spans[i].from.Before(spans[j].from) })
 	var total time.Duration
-	var cur *span
+	var cur *waitSpan
 	for i := range spans {
 		s := spans[i]
 		if cur == nil {
-			cur = &span{s.from, s.to}
+			cur = &waitSpan{s.from, s.to}
 			continue
 		}
 		if s.from.After(cur.to) {
 			total += cur.to.Sub(cur.from)
-			cur = &span{s.from, s.to}
+			cur = &waitSpan{s.from, s.to}
 			continue
 		}
 		if s.to.After(cur.to) {
@@ -102,7 +118,7 @@ func PhaseWaitMs(mainRoot string, sessionIDs []string, start, end time.Time) (ms
 	if cur != nil {
 		total += cur.to.Sub(cur.from)
 	}
-	return total.Milliseconds(), true
+	return total
 }
 
 func parseWaitTime(s string) (time.Time, bool) {

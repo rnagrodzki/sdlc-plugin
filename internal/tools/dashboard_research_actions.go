@@ -36,16 +36,22 @@ var (
 	researchEvalSymlinks = filepath.EvalSymlinks // notes folder location check seam
 )
 
+// researchActionDir is the research folder relative to the repository root, as
+// the dashboard error texts show it.
+const researchActionDir = paths.DataDir + "/" + paths.ResearchSubdir + "/"
+
 // Suggestion texts of the research dashboard errors.
 const (
 	researchActionGoneSuggestion     = "Reload the page. The research file is gone."
 	researchActionLinkSuggestion     = "Change the status by hand in the target file."
 	researchActionFolderSuggestion   = "Remove the folder by hand."
-	researchActionStatusSuggestion   = "Pick in progress or paused."
 	researchActionSlugSuggestion     = "Send the slug of a research file of the list."
-	researchActionPermSuggestion     = "Check the permissions of .sdlc-v2/research/, then delete again."
+	researchActionPermSuggestion     = "Check the permissions of " + researchActionDir + ", then delete again."
 	researchActionNotesOutSuggestion = "Remove the notes folder by hand."
 )
+
+// researchActionStatusSuggestion names each status of ResearchMenuStatuses.
+var researchActionStatusSuggestion = "Pick " + strings.Join(ResearchMenuStatuses, " or ") + "."
 
 // researchActionSlugError returns the DomainError for a slug that is not a
 // research file name without the ".md" suffix, or nil for a good slug. The
@@ -59,7 +65,7 @@ func researchActionSlugError(slug string) error {
 	case slug == "." || slug == "..":
 		msg = fmt.Sprintf("The slug %q is not a file name", slug)
 	case slug != filepath.Base(slug) || strings.ContainsAny(slug, `/\`):
-		msg = fmt.Sprintf("The slug %q has a path separator. A slug is a file name in .sdlc-v2/research/", slug)
+		msg = fmt.Sprintf("The slug %q has a path separator. A slug is a file name in %s", slug, researchActionDir)
 	case strings.HasSuffix(slug, ".md"):
 		msg = fmt.Sprintf("The slug %q ends in .md. Send the file name without .md", slug)
 	case len(slug) > researchSlugMaxBytes:
@@ -80,7 +86,7 @@ func researchStatusError(status string) error {
 	if slices.Contains(ResearchMenuStatuses, status) {
 		return nil
 	}
-	msg := fmt.Sprintf("Status %s is not a status that the dashboard sets", status)
+	msg := fmt.Sprintf("Status %q is not a status that the dashboard sets", status)
 	if status == "complete" {
 		msg = "Status complete is set only by the research check action"
 	}
@@ -128,7 +134,7 @@ func DashboardSetResearchStatus(root, slug, status string) (DashboardPreplanStat
 			}
 		}
 		return DashboardPreplanStatusOut{}, researchInfra("Could not read the research file", rel, err,
-			"Check the permissions of .sdlc-v2/research/, then retry.")
+			"Check the permissions of "+researchActionDir+", then retry.")
 	}
 	if !info.Mode().IsRegular() {
 		return DashboardPreplanStatusOut{}, &mcpserver.DomainError{
@@ -165,13 +171,14 @@ func DashboardSetResearchStatus(root, slug, status string) (DashboardPreplanStat
 // folder of root and its notes folder <slug>.notes. The notes folder goes
 // first, so a failure never leaves a folder with no file; a second delete
 // finishes the work. A file that is already gone gives AlreadyGone and no
-// error; a notes folder that is still there is removed first. A symlink, as the
-// file or as the notes folder, is removed as a link: its target stays. A notes
-// folder that resolves outside the research folder is not removed.
+// error; a notes folder that is still there is removed first, and the message
+// says so. A symlink, as the file or as the notes folder, is removed as a link:
+// its target stays. A notes folder that resolves outside the research folder is
+// not removed.
 //
 // Errors: a bad slug, a folder in the place of the file and a notes folder that
-// resolves outside the research folder give a DomainError. A failed Lstat or
-// remove gives an InfraError.
+// resolves outside the research folder give a DomainError. A failed Lstat,
+// resolve or remove gives an InfraError.
 func DashboardDeleteResearch(root, slug string) (DashboardDeleteOut, error) {
 	if err := researchActionSlugError(slug); err != nil {
 		return DashboardDeleteOut{}, err
@@ -205,12 +212,21 @@ func DashboardDeleteResearch(root, slug string) (DashboardDeleteOut, error) {
 		return DashboardDeleteOut{}, err
 	}
 
+	// gone is the result for a file that is already gone. It names the notes
+	// folder when this call removed it.
+	gone := func() DashboardDeleteOut {
+		msg := fmt.Sprintf("The research file %s is already gone.", slug)
+		if notesRemoved {
+			msg += fmt.Sprintf(" Removed its notes folder %s.", notesName)
+		}
+		return DashboardDeleteOut{AlreadyGone: true, Message: msg}
+	}
 	if fileGone {
-		return DashboardDeleteOut{AlreadyGone: true, Message: fmt.Sprintf("The research file %s is already gone.", slug)}, nil
+		return gone(), nil
 	}
 	if err := researchDeleteRemove(path); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return DashboardDeleteOut{AlreadyGone: true, Message: fmt.Sprintf("The research file %s is already gone.", slug)}, nil
+			return gone(), nil
 		}
 		msg := fmt.Sprintf("Research file %s.md not removed: %s", slug, items.MaskLine(err.Error()))
 		if notesRemoved {
@@ -228,8 +244,10 @@ func DashboardDeleteResearch(root, slug string) (DashboardDeleteOut, error) {
 // folder dir. A missing notes folder is not an error (removed false). A symlink
 // is removed through researchDeleteRemove and its target stays. A folder is
 // removed through researchDeleteRemoveAll, after researchEvalSymlinks shows
-// that it lies inside dir; else nothing is removed and the result is a
-// DomainError. Any other kind of entry is left alone.
+// that it lies inside dir; a folder that resolves outside dir is not removed and
+// the result is a DomainError. A failed resolve of dir or of the notes folder
+// is an InfraError that carries the cause. Any other kind of entry is left
+// alone.
 func researchRemoveNotes(dir, notesName string) (removed bool, err error) {
 	notes := filepath.Join(dir, notesName)
 	failed := func(cause error) error {
@@ -254,16 +272,19 @@ func researchRemoveNotes(dir, notesName string) (removed bool, err error) {
 		return true, nil
 	case info.IsDir():
 		outside := &mcpserver.DomainError{
-			Msg:        fmt.Sprintf("Notes folder %s resolves outside .sdlc-v2/research/", notesName),
+			Msg:        fmt.Sprintf("Notes folder %s resolves outside %s", notesName, researchActionDir),
 			Suggestion: researchActionNotesOutSuggestion,
 		}
-		realDir, derr := researchEvalSymlinks(dir)
 		realNotes, nerr := researchEvalSymlinks(notes)
 		if errors.Is(nerr, fs.ErrNotExist) {
 			return false, nil
 		}
-		if derr != nil || nerr != nil {
-			return false, outside
+		if nerr != nil {
+			return false, failed(nerr)
+		}
+		realDir, derr := researchEvalSymlinks(dir)
+		if derr != nil {
+			return false, failed(derr)
 		}
 		if relPath, rerr := filepath.Rel(realDir, realNotes); rerr != nil || relPath == ".." ||
 			strings.HasPrefix(relPath, ".."+string(filepath.Separator)) || filepath.IsAbs(relPath) {

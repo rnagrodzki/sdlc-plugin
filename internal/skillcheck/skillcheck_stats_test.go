@@ -56,14 +56,18 @@ func TestStatsSkillSteps(t *testing.T) {
 	}
 }
 
-// TestStatsSkillSingleShot pins the single-shot rule: no state, no file, and a
+// TestStatsSkillSingleShot pins the single-shot rule: no run state, no repo
+// file, the registry write and server start of the dashboard call, and a
 // repeat of both calls on a new run.
 func TestStatsSkillSingleShot(t *testing.T) {
 	text := statsSkillsText(t)
 	rules := text[strings.Index(text, "## Rules"):]
 	setupSkillsAssertInOrder(t, "skills/stats/SKILL.md Rules", rules, []string{
-		"This skill is single-shot. It keeps no state, writes no file, and records nothing.",
-		"A new run after a stop or a compaction repeats the dashboard call and the count call, with no other effect.",
+		"This skill is single-shot. It keeps no run state, and it writes no repo file and no item.",
+		"it registers the repo in the dashboard registry",
+		"it starts the dashboard server, with its log file, when no server of this version answers.",
+		"A new run after a stop or a compaction repeats the dashboard call and the count call.",
+		"The repeat refreshes the registry file and starts no second server.",
 	})
 }
 

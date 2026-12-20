@@ -27,6 +27,11 @@ const (
 	statsOldDays = 30
 	// statsTitleMaxRunes is the length limit of the title of an old item.
 	statsTitleMaxRunes = 120
+	// statsHistoryNotRead starts each warning of an item history that is not
+	// read.
+	statsHistoryNotRead = "Item history not read: "
+	// statsGitNotFound is the warning of a git that is not installed.
+	statsGitNotFound = statsHistoryNotRead + "git not found."
 )
 
 // statsItemData holds the raw item values of one repo.
@@ -165,11 +170,11 @@ func statsItemHistory(root string) (map[string][]statsGitEvent, string) {
 	ignored, err := statsItemsIgnored(root)
 	switch {
 	case err != nil && errors.Is(err, exec.ErrNotFound):
-		return nil, "Item history not read: git not found."
+		return nil, statsGitNotFound
 	case err != nil:
-		return nil, "Item history not read: the ignore check failed: " + statsCause(err) + "."
+		return nil, statsHistoryNotRead + "the ignore check failed: " + statsCause(err) + "."
 	case ignored:
-		return nil, "Item history not read: git ignores the item folder."
+		return nil, statsHistoryNotRead + "git ignores the item folder."
 	}
 	return statsParseGitLog(out), ""
 }
@@ -179,13 +184,13 @@ func statsGitWarning(err error) string {
 	var exitErr *exec.ExitError
 	switch {
 	case errors.Is(err, execx.ErrOutputCap):
-		return "Item history not read: git log output is over 4 MiB."
+		return statsHistoryNotRead + "git log output is over 4 MiB."
 	case errors.Is(err, exec.ErrNotFound):
-		return "Item history not read: git not found."
+		return statsGitNotFound
 	case errors.As(err, &exitErr):
-		return "Item history not read: " + statsCause(errors.New(statsStderrLine(err, exitErr))) + "."
+		return statsHistoryNotRead + statsCause(errors.New(statsStderrLine(err, exitErr))) + "."
 	default:
-		return "Item history not read: " + statsCause(err) + "."
+		return statsHistoryNotRead + statsCause(err) + "."
 	}
 }
 
@@ -276,7 +281,7 @@ func statsItemsBlock(all []*statsItemData, now time.Time) DashboardStatsItems {
 	}
 	statsSortHigh(high)
 	for i, h := range high {
-		if i == statsOldestHighMax {
+		if i >= statsOldestHighMax {
 			break
 		}
 		b.OldestHigh = append(b.OldestHigh, h.row)

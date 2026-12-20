@@ -133,10 +133,14 @@ func Write(mainRoot string, r Record) error {
 	return fsx.AtomicWriteJSON(filepath.Join(dir, name), r)
 }
 
+// removeFile is the file remove of remove. Tests replace it to fail a remove
+// of a readable record without chmod.
+var removeFile = os.Remove
+
 // remove deletes one file. removed is false when no file existed, and then
 // err is nil: a missing file is not an error.
 func remove(path string) (removed bool, err error) {
-	if err := os.Remove(path); err != nil {
+	if err := removeFile(path); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return false, nil
 		}
@@ -157,9 +161,9 @@ func removeLogged(mainRoot, path string) (removed bool, err error) {
 	parsed := readErr == nil && json.Unmarshal(data, &r) == nil
 	removed, err = remove(path)
 	if removed && parsed && (r.Kind == history.WaitKindQuestion || r.Kind == history.WaitKindPermission) {
+		now := time.Now().UTC().Format(time.RFC3339)
 		_ = appendWait(mainRoot, history.WaitRecord{
-			Timestamp: time.Now().UTC().Format(time.RFC3339), Kind: r.Kind,
-			Session: r.SessionID, Start: r.AskedAt, End: time.Now().UTC().Format(time.RFC3339),
+			Timestamp: now, Kind: r.Kind, Session: r.SessionID, Start: r.AskedAt, End: now,
 		})
 	}
 	return removed, err

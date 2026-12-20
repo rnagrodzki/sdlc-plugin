@@ -567,11 +567,11 @@ func TestReadOnlyToolsWriteNothingTracked(t *testing.T) {
 				// context creates the research file and write rewrites it, both
 				// under the gitignored .sdlc-v2/research/: check the writes
 				// stay untracked.
-				out, err := researchCore(root, nil, ResearchIn{Action: "context", Topic: "auth flow"})
+				out, err := researchCore(root, ResearchIn{Action: "context", Topic: "auth flow"})
 				if err != nil {
 					t.Fatalf("research context: %v", err)
 				}
-				if _, err := researchCore(root, nil, ResearchIn{Action: "write", Topic: "auth flow",
+				if _, err := researchCore(root, ResearchIn{Action: "write", Topic: "auth flow",
 					Section: "Answer", Content: preplanContentPtr("Users sign in once.")}); err != nil {
 					t.Fatalf("research write: %v", err)
 				}

@@ -98,8 +98,8 @@ When a research run supports a proposal (see [Research run](../preplan.md)), the
 | Form | Where | Meaning |
 |---|---|---|
 | `Research: <research file path>.` | End of the `Reason` cell of the supported `Decisions` row, once for each supporting run, before any `Kept with warning:` or `Dropped by:` note | The research file is a source of the row. `/sdlc:plan` reads it as a source, not as a requirement. |
-| `Research paused: <research file path>, topic "<topic>".` | A bullet of `Open questions` | The run stopped before it finished. The next offer for the same answer reuses the topic. Your answer to the bullet removes it. |
-| `Research gaps: <n> in <research file path>.` | A bullet of `Open questions`, one for each research file | The run ended with `n` sub-questions that have no answer. A later run on the same file replaces the number. Your answer to the bullet removes it. |
+| `Research paused: <research file path>, topic "<topic>".` | A bullet of `Open questions` | The run stopped before it finished. The next offer for the same answer reuses the topic. A complete or partial run on the same file removes it. Your answer to the bullet removes it. |
+| `Research gaps: <n> in <research file path>.` | A bullet of `Open questions`, one for each research file | A complete or partial run ended with `n` sub-questions that have no answer. A later complete or partial run on the same file replaces the number, or removes the bullet when it has no gaps. A paused run leaves it as it is. Your answer to the bullet removes it. |
 
 A file with no `Research:` note and no `Research paused:` bullet is valid as before. The note sits inside the `Reason` cell, so format rules P4 to P6 and P9 accept all three forms with no change.
 

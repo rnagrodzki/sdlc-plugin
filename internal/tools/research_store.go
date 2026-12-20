@@ -69,6 +69,9 @@ var (
 	researchReadFile = os.ReadFile // read seam of every research file read
 	researchRename   = os.Rename   // rename seam of each temp-file write
 	researchReadDir  = os.ReadDir  // list seam: the research folder and the notes folder
+
+	researchCreateTemp = os.CreateTemp // temp-file seam of each temp-file write
+	researchChmod      = os.Chmod      // mode seam of each temp-file write
 )
 
 // researchDatePattern is the date prefix of a research file name, with the
@@ -268,7 +271,7 @@ func researchInfra(what, path string, cause error, suggestion string) error {
 // Status line is the first line outside a code fence that starts with
 // "**Status:** " in the first researchStatusHeadBytes bytes. The same status
 // as the file holds writes nothing. The new bytes go through a temp file in the
-// same folder and researchRename. Tasks 7, 9 and 19 share this writer.
+// same folder and researchRename. DashboardSetResearchStatus calls it.
 //
 // Errors: a status outside ResearchStatuses gives a DomainError. A file over
 // researchMaxFileBytes and a file with no Status line give a DataError. A
@@ -318,7 +321,7 @@ func researchSetStatus(path, status string) error {
 // same folder, then researchRename. The mode of the old file stays. A failure
 // removes the temp file and leaves the old file as it was.
 func researchWriteReplace(path string, data []byte, suggestion string) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".research-*.tmp")
+	tmp, err := researchCreateTemp(filepath.Dir(path), ".research-*.tmp")
 	if err != nil {
 		return researchInfra("research file", path+": write failed", err, suggestion)
 	}
@@ -330,7 +333,7 @@ func researchWriteReplace(path string, data []byte, suggestion string) error {
 	}
 	if werr == nil {
 		if info, serr := os.Stat(path); serr == nil {
-			werr = os.Chmod(tmpName, info.Mode().Perm())
+			werr = researchChmod(tmpName, info.Mode().Perm())
 		}
 	}
 	if werr != nil {
@@ -346,8 +349,9 @@ func researchWriteReplace(path string, data []byte, suggestion string) error {
 
 // researchUnmergedNotes counts the notes lines that merge.json does not list.
 // Each <worker-id>.jsonl file of notesDir counts, check.jsonl does not. See
-// the notes folder layout of the research file store: Task 14 writes the notes
-// files and merge.json, Tasks 7 and 14 read them through this function.
+// the notes folder layout of the research file store: researchNote writes the
+// notes files, researchMerge writes merge.json, and researchContext and the
+// merge build read them through this function.
 //
 // A missing notes folder gives 0. A missing merge.json counts every line. A
 // merge.json that does not parse counts every line and gives one warning. A
@@ -368,8 +372,8 @@ func researchUnmergedNotes(notesDir string) (count int, warnings []string, err e
 	}
 	if len(entries) > researchNotesFilesMax {
 		return 0, nil, &mcpserver.DataError{
-			Msg:        fmt.Sprintf("notes folder holds %d files, limit %d", len(entries), researchNotesFilesMax),
-			Suggestion: "Delete the notes folder of a paused run, then run the research skill again.",
+			Msg:        fmt.Sprintf("notes folder %s holds %d files, limit %d", notesDir, len(entries), researchNotesFilesMax),
+			Suggestion: researchNotesLimitSuggestion(notesDir),
 		}
 	}
 
@@ -405,8 +409,8 @@ func researchUnmergedNotes(notesDir string) (count int, warnings []string, err e
 		}
 		if tooBig {
 			return 0, nil, &mcpserver.DataError{
-				Msg:        fmt.Sprintf("notes file %s is %d bytes, limit %d", name, size, researchNotesFileMaxBytes),
-				Suggestion: "Delete the notes folder of a paused run, then run the research skill again.",
+				Msg:        fmt.Sprintf("notes file %s is %d bytes, limit %d", path, size, researchNotesFileMaxBytes),
+				Suggestion: researchNotesLimitSuggestion(path),
 			}
 		}
 		lines := researchCountLines(data)
@@ -459,7 +463,8 @@ func researchReadCheckRuns(notesDir string) (count int, warnings []string, err e
 			Kind string `json:"kind"`
 		}
 		if jerr := json.Unmarshal(l, &item); jerr != nil {
-			warnings = append(warnings, fmt.Sprintf("%s line %d does not parse", researchCheckFile, i+1))
+			warnings = append(warnings, fmt.Sprintf("%s line %d does not parse (%s): the line is skipped and does not count as a check run. Back up the file, then repair or delete the line by hand.",
+				path, i+1, items.MaskLine(jerr.Error())))
 			continue
 		}
 		if item.Kind == researchCheckRunKind {
@@ -469,8 +474,9 @@ func researchReadCheckRuns(notesDir string) (count int, warnings []string, err e
 	return count, warnings, nil
 }
 
-// ResearchDoc is a parsed research file. researchParse is the one parser;
-// every reader of a research file calls it and parses nothing on its own.
+// ResearchDoc is a parsed research file, built by researchParse. The dashboard
+// header scanners (dashboardResearchHeader, dashboardCardResearchScan) still
+// read the Started, Caller and Validation lines on their own.
 type ResearchDoc struct {
 	Status    string                    // first Status line outside a fence in the first 4096 bytes, "" when none
 	Questions []string                  // each **Question:** and **Added question:** line, file order

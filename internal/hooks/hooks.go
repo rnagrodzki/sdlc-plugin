@@ -47,6 +47,12 @@ type Event struct {
 	ToolResponse map[string]any
 }
 
+// Values of Event.Source that the handlers test.
+const (
+	sourceStartup = "startup"
+	sourceCompact = "compact"
+)
+
 // Output is a Handler's result. PlainText is written to stdout verbatim.
 // JSON, when non-nil, is encoded to stdout instead — the two are mutually
 // exclusive in practice, but the shape supports either since the hook
@@ -110,7 +116,7 @@ func Run(name string, stdin io.Reader, stdout io.Writer) int {
 // stdin, invalid JSON, or a top-level JSON value that isn't an object —
 // degrades to a zero-value Event with Source "startup", never an error.
 func readEvent(stdin io.Reader) (HookCtx, Event) {
-	event := Event{Source: "startup"}
+	event := Event{Source: sourceStartup}
 	var ctx HookCtx
 
 	if stdin == nil {

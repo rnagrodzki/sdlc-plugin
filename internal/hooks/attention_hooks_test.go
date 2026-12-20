@@ -685,3 +685,58 @@ func TestCloseSessionWaits_EmptySessionLogsNothing(t *testing.T) {
 		t.Errorf("logged %+v, want nothing", *got)
 	}
 }
+
+// TestCloseSessionWaits_LogPaths: the result of closeSessionWaits never depends
+// on the session-end log, and a delete error does not stop the log.
+func TestCloseSessionWaits_LogPaths(t *testing.T) {
+	t.Run("root does not resolve: nothing logged", func(t *testing.T) {
+		got := stubSessionWait(t, nil)
+		old := mainRootFunc
+		mainRootFunc = func() (string, error) { return "", errors.New("not a git repo") }
+		t.Cleanup(func() { mainRootFunc = old })
+
+		out, err := closeSessionWaits(HookCtx{SessionID: "s1"}, Event{})
+		if err != nil {
+			t.Fatalf("err = %v, want nil", err)
+		}
+		assertSilent(t, out)
+		if len(*got) != 0 {
+			t.Errorf("logged %+v, want nothing", *got)
+		}
+	})
+
+	t.Run("log failure keeps the result", func(t *testing.T) {
+		root := dataRoot(t)
+		withAttentionSeams(t, root, "feat/pw", nil)
+		seedAttention(t, root, attention.Record{Kind: attention.KindPermission, SessionID: "s1", Branch: "b"})
+		got := stubSessionWait(t, errors.New("disk full"))
+
+		out, err := closeSessionWaits(HookCtx{SessionID: "s1"}, Event{})
+		if err != nil {
+			t.Fatalf("err = %v, want nil", err)
+		}
+		assertSilent(t, out)
+		if len(*got) != 1 {
+			t.Errorf("log calls = %d, want 1", len(*got))
+		}
+		if files := attentionFiles(t, root); len(files) != 0 {
+			t.Errorf("attention files = %v, want none", files)
+		}
+	})
+
+	t.Run("delete error is returned and the session end is still logged", func(t *testing.T) {
+		root := dataRoot(t)
+		withAttentionSeams(t, root, "feat/pw", nil)
+		breakAttentionDir(t, root)
+		got := stubSessionWait(t, errors.New("disk full"))
+
+		out, err := closeSessionWaits(HookCtx{SessionID: "s1"}, Event{})
+		if err == nil || strings.Contains(err.Error(), "disk full") {
+			t.Fatalf("err = %v, want the delete error, not the log error", err)
+		}
+		assertSilent(t, out)
+		if len(*got) != 1 || (*got)[0].Kind != history.WaitKindSessionEnd {
+			t.Errorf("logged %+v, want one session-end", *got)
+		}
+	})
+}

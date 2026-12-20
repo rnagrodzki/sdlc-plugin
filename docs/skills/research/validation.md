@@ -51,7 +51,7 @@ Each claim holds a quote of at most 300 characters. The check compares the quote
 | not-found | The source loaded and the quote is not in it | The claim becomes `Gap: quote not found in S<n>: <claim>`, and the Validation line counts it |
 | unverified | The check could not compare | The Validation line counts it. A web quote that the verifier could not compare also gets `[unverified]` at the end of the claim. This does not stop `complete` |
 
-The tool checks the quotes of file and code sources. For a web source, the skill starts one verifier on the standard and deep tiers. It fetches each web source once, and the verifier sends one result for each quote. A page that does not load is unverified, not a false quote. When the verifier fails or does not stop, the web quotes stay unverified and the summary says the web quote check was not done.
+The tool checks the quotes of file and code sources. For a web source, the skill starts one verifier on the standard and deep tiers. It fetches each web source once, and the verifier sends one result for each quote. A page that does not load is unverified, not a false quote. The verifier fetches only an `http` or `https` URL on a public host, with no user name, password or secret in it; it marks the quotes of any other source unverified. The verifier is a model that judges each web quote from the page text, and the summary says so. The tool compares only file and code quotes itself. When the verifier fails or does not stop, the web quotes stay unverified and the summary says the web quote check was not done.
 
 The tool reads a file quote from the active worktree only:
 
