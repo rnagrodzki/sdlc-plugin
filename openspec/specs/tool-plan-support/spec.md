@@ -929,8 +929,12 @@ The `preplan_write` action SHALL replace the body under the first matching `## <
 - **THEN** the file has no `## Open questions` section
 
 #### Scenario: Open questions added
-- **WHEN** `section` is `Open questions`, `content` is `- Who owns the cut?` and the file has no `## Open questions` heading
+- **WHEN** `section` is `Open questions`, `content` is `- Who owns the cut?` the file has no `## Open questions` heading and no `## Working notes` heading
 - **THEN** the file has a `## Open questions` section after `## Decisions`
+
+#### Scenario: Open questions added after Working notes
+- **WHEN** `section` is `Open questions`, `content` is `- Who owns the cut?`, the file has no `## Open questions` heading and has a `## Working notes` section
+- **THEN** the file has a `## Open questions` section after `## Working notes`
 
 #### Scenario: File mode kept
 - **WHEN** the topic file has mode 0600 and a write succeeds
@@ -1285,11 +1289,15 @@ The `preplan_check` action SHALL return `contractChecked`: true when the contrac
 - **THEN** the output has no `contractMissing` field and no `contractStale` field
 
 ### Requirement: Working notes section of preplan_write
-The `preplan_write` action SHALL accept the section `Working notes`. It SHALL add an absent section after `## Decisions`, and after `## Open questions` when that section is there. An empty `content` SHALL delete the section. Each line of the body SHALL be a bullet `- <tag>: <text>` with the tag `idea:`, `finding:`, `draft:` or `check in progress:`. A body that breaks this rule, or a body of only spaces, SHALL be refused with rule P13 and a Suggestion.
+The `preplan_write` action SHALL accept the section `Working notes`. It SHALL add an absent section directly after `## Decisions`, so the section comes before `## Open questions` when that section is there. An empty `content` SHALL delete the section. Each line of the body SHALL be a bullet `- <tag>: <text>` with the tag `idea:`, `finding:`, `draft:` or `check in progress:`. A body that breaks this rule, or a body of only spaces, SHALL be refused with rule P13 and a Suggestion.
 
 #### Scenario: Add the section
 - **WHEN** a call sets `section` `Working notes` on a file with no such section
 - **THEN** the file has the section after `## Decisions` with the body
+
+#### Scenario: Add the section before Open questions
+- **WHEN** a call sets `section` `Working notes` on a file with a `## Open questions` section and no `## Working notes` section
+- **THEN** the file has the section after `## Decisions` and before `## Open questions`
 
 #### Scenario: Delete the section
 - **WHEN** a call sets `section` `Working notes` with an empty `content`

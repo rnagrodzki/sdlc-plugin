@@ -134,11 +134,11 @@ When the topic is ready, the skill SHALL set the status `ready for plan` with `p
 ### Requirement: Open questions only when open
 The skill SHALL keep a `## Open questions` section in the topic file only while at least one question has no answer.
 
-- The skill adds the section after `## Decisions` with the first bullet.
+- The skill adds the section with the first bullet: after `## Working notes` when that section is there, else after `## Decisions`.
 - The skill deletes the whole section with the last bullet.
 
 #### Scenario: First open question
-- **WHEN** the topic file has no `## Open questions` section and an answer opens a new question
+- **WHEN** the topic file has no `## Open questions` section and no `## Working notes` section, and an answer opens a new question
 - **THEN** the file has a `## Open questions` section after `## Decisions` with one bullet
 
 #### Scenario: Last question closed
