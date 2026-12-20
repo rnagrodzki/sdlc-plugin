@@ -506,6 +506,8 @@ func TestHandler_Routes(t *testing.T) {
 		{"GET", "/static/fonts/BarlowSemiCondensed-SemiBold.woff2", 200},
 		{"GET", "/api/snapshot", 200},
 		{"GET", "/api/health", 200},
+		// testOptions leaves Stats nil: the route answers 500 NOT_CONFIGURED.
+		{"GET", "/api/stats", 500},
 		{"GET", "/static/missing.js", 404},
 		{"GET", "/static/", 404},
 		{"GET", "/static/fonts/", 404},
@@ -517,6 +519,8 @@ func TestHandler_Routes(t *testing.T) {
 		{"GET", "/api/learning?repo=%2Frepo%2Fa&date=2026-10-08&heading=x", 404},
 		{"POST", "/", 405},
 		{"POST", "/api/snapshot", 405},
+		{"POST", "/api/stats", 405},
+		{"DELETE", "/api/stats", 405},
 		{"POST", "/api/events", 405},
 		{"DELETE", "/api/health", 405},
 		{"GET", "/api/stop", 405},
@@ -564,6 +568,44 @@ func TestHandler_Routes(t *testing.T) {
 			t.Errorf("%s %s = %d; want %d", tc.method, tc.path, rec.Code, tc.want)
 		}
 	}
+}
+
+// TestHandler_RoutesStats pins GET /api/stats: with Options.Stats set it answers 200
+// with the stats of the registered roots at the server time; with Stats nil it
+// answers 500 NOT_CONFIGURED.
+func TestHandler_RoutesStats(t *testing.T) {
+	t.Run("set", func(t *testing.T) {
+		at := time.Date(2026, 12, 14, 8, 12, 28, 0, time.UTC)
+		prev := now
+		now = func() time.Time { return at }
+		t.Cleanup(func() { now = prev })
+		o := testOptions(t, &fakeCollector{repo: "a"})
+		var gotRoots []string
+		var gotAt time.Time
+		o.Stats = func(roots []string, t time.Time) tools.DashboardStatsOut {
+			gotRoots, gotAt = roots, t
+			return tools.DashboardStatsOut{GeneratedAt: t.Format(time.RFC3339), Repos: []tools.DashboardStatsRepo{}}
+		}
+		h := newHandler(context.Background(), o, testToken, 4242, time.Unix(1000, 0).UTC(), func() {})
+		rec := do(h, "GET", "/api/stats", testHost, nil)
+		if rec.Code != 200 {
+			t.Fatalf("status = %d; want 200 (body %q)", rec.Code, rec.Body.String())
+		}
+		var out tools.DashboardStatsOut
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("body %q: %v", rec.Body.String(), err)
+		}
+		if out.GeneratedAt != "2026-12-14T08:12:28Z" {
+			t.Errorf("generatedAt = %q; want the server time", out.GeneratedAt)
+		}
+		if !reflect.DeepEqual(gotRoots, []string{"/repo/a"}) || !gotAt.Equal(at) {
+			t.Errorf("Stats got roots %v at %v; want [/repo/a] at %v", gotRoots, gotAt, at)
+		}
+	})
+	t.Run("nil", func(t *testing.T) {
+		h, _ := newTestHandler(t, nil)
+		wantAPIError(t, do(h, "GET", "/api/stats", testHost, nil), 500, codeNotConfigured)
+	})
 }
 
 func TestHandler_HealthAndSnapshot(t *testing.T) {

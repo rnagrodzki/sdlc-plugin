@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/rnagrodzki/sdlc-plugin/internal/commstyle"
+	"github.com/rnagrodzki/sdlc-plugin/internal/history"
 	"github.com/rnagrodzki/sdlc-plugin/internal/items"
 	"github.com/rnagrodzki/sdlc-plugin/internal/openspec"
 	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
@@ -3313,5 +3314,98 @@ func mustWriteFile(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestSessionStart_WaitLogSources: each row of the session start table, through
+// the appendSessionWait seam and a real prune of both logs.
+func TestSessionStart_WaitLogSources(t *testing.T) {
+	old := time.Now().UTC().AddDate(-2, 0, 0).Format(time.RFC3339)
+	cases := []struct {
+		source     string
+		wantLogged bool
+		wantPruned bool
+	}{
+		{"startup", true, true},
+		{"clear", true, false},
+		{"compact", false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.source, func(t *testing.T) {
+			root := dataRoot(t)
+			withAttentionSeams(t, root, "feat/x", nil)
+			if err := history.AppendWait(root, history.WaitRecord{Timestamp: old, Kind: history.WaitKindSessionStart, Session: "old", Start: old}); err != nil {
+				t.Fatal(err)
+			}
+			if err := history.AppendUsage(root, history.UsageRecord{Timestamp: old}); err != nil {
+				t.Fatal(err)
+			}
+			got := stubSessionWait(t, nil)
+
+			if lines := waitLogPhase(tc.source, "s1"); len(lines) != 0 {
+				t.Errorf("lines = %v, want none", lines)
+			}
+			if tc.wantLogged != (len(*got) == 1) {
+				t.Fatalf("logged %d records, want logged=%v", len(*got), tc.wantLogged)
+			}
+			if tc.wantLogged {
+				r := (*got)[0]
+				if r.Kind != history.WaitKindSessionStart || r.Session != "s1" || r.Start == "" || r.End != "" {
+					t.Errorf("record = %+v, want a session-start for s1", r)
+				}
+			}
+			waits, _, _ := history.ReadWaits(root)
+			usage, _, _ := history.ReadUsage(root)
+			wantKept := 1
+			if tc.wantPruned {
+				wantKept = 0
+			}
+			if len(waits) != wantKept || len(usage) != wantKept {
+				t.Errorf("after %s: %d waits, %d usage records, want %d each", tc.source, len(waits), len(usage), wantKept)
+			}
+		})
+	}
+}
+
+// TestSessionStart_WaitLogEmptySession: no session ID, no record, no prune.
+func TestSessionStart_WaitLogEmptySession(t *testing.T) {
+	root := dataRoot(t)
+	withAttentionSeams(t, root, "feat/x", nil)
+	got := stubSessionWait(t, nil)
+	waitLogPhase("startup", "")
+	if len(*got) != 0 {
+		t.Errorf("logged %+v, want nothing", *got)
+	}
+}
+
+// TestSessionStart_WaitLogFailureKeepsOutput: a failing appendSessionWait or a
+// panicking one leaves the session start output unchanged.
+func TestSessionStart_WaitLogFailureKeepsOutput(t *testing.T) {
+	root := dataRoot(t)
+	withAttentionSeams(t, root, "feat/x", nil)
+	chdir(t, root)
+
+	stubSessionWait(t, nil)
+	base, err := sessionStart(HookCtx{SessionID: "s1"}, Event{Source: "clear"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	stubSessionWait(t, errors.New("disk full"))
+	failed, err := sessionStart(HookCtx{SessionID: "s1"}, Event{Source: "clear"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if failed.PlainText != base.PlainText || failed.ExitCode != base.ExitCode {
+		t.Errorf("output changed on a log failure:\n%q\nvs\n%q", failed.PlainText, base.PlainText)
+	}
+
+	appendSessionWait = func(string, history.WaitRecord) error { panic("boom") }
+	panicked, err := sessionStart(HookCtx{SessionID: "s1"}, Event{Source: "clear"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if panicked.PlainText != base.PlainText {
+		t.Errorf("output changed on a log panic:\n%q\nvs\n%q", panicked.PlainText, base.PlainText)
 	}
 }

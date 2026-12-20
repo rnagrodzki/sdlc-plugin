@@ -21,10 +21,9 @@ import (
 )
 
 // The research tool: the input check of every action, and the context and
-// write actions. The note and merge actions are in research_notes.go. The
-// check action comes with Task 19; until then the dispatch default refuses
-// it. The research file store (research_store.go) owns the file names, the
-// parser and the status line.
+// write actions. The note and merge actions are in research_notes.go, the
+// check action in research_check.go. The research file store
+// (research_store.go) owns the file names, the parser and the status line.
 
 const (
 	// researchSectionMaxBytes is the largest content of one write.
@@ -80,7 +79,7 @@ const (
 	researchNoFileSuggestion     = "Run the context action for the topic first."
 	researchFreshSuggestion      = "Start a fresh file with context and fresh true."
 	researchStatusLineSuggestion = "Add a **Status:** line near the top of the research file by hand, then try again."
-	researchNoHandlerSuggestion  = "Build Tasks 14 and 19 of the plan."
+	researchNoHandlerSuggestion  = "Send the action through the research tool handler (researchRun)."
 )
 
 // ResearchIn is the input of the research tool.
@@ -198,9 +197,12 @@ func RegisterResearchTools(s *mcpserver.Server) {
 	)
 }
 
-// researchRun is the body of the research tool handler. The note and merge
-// actions have their own output types (ResearchNoteOut, ResearchMergeOut), so
-// it returns any; researchCore stays the typed path of context and write.
+// researchRun is the body of the research tool handler. The note, merge and
+// check actions have their own output types (ResearchNoteOut,
+// ResearchMergeOut, ResearchCheckOut), so it returns any; researchCore stays
+// the typed path of context and write. activeRoot resolves the active
+// worktree for the file quotes of the check action; the handler passes
+// worktree.ActiveRoot.
 func researchRun(mainRoot string, activeRoot func() (string, error), in ResearchIn) (any, error) {
 	if err := researchInputError(in); err != nil {
 		return nil, err
@@ -210,16 +212,16 @@ func researchRun(mainRoot string, activeRoot func() (string, error), in Research
 		return researchNote(mainRoot, in)
 	case researchActionMerge:
 		return researchMerge(mainRoot, in)
+	case researchActionCheck:
+		return researchCheck(mainRoot, activeRoot, in)
 	}
 	return researchCore(mainRoot, activeRoot, in)
 }
 
 // researchCore checks the input of every action, then dispatches context and
-// write. researchRun dispatches note and merge before it. mainRoot holds
-// .sdlc-v2/research/. activeRoot resolves the active worktree for the check
-// action (Task 19).
-func researchCore(mainRoot string, activeRoot func() (string, error), in ResearchIn) (ResearchOut, error) {
-	_ = activeRoot // Task 19: researchCheck(mainRoot, activeRoot, in)
+// write. researchRun dispatches note, merge and check before it. mainRoot
+// holds .sdlc-v2/research/. activeRoot is not read by context and write.
+func researchCore(mainRoot string, _ func() (string, error), in ResearchIn) (ResearchOut, error) {
 	if err := researchInputError(in); err != nil {
 		return ResearchOut{}, err
 	}

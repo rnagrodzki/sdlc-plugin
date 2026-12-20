@@ -537,11 +537,12 @@ func TestResearchPreplanParity(t *testing.T) {
 		})
 	}
 
-	// The note and merge cases of the no-file row: the same class as
+	// The note, merge and check cases of the no-file row: the same class as
 	// preplan_write, with the research Suggestion.
 	for _, in := range []ResearchIn{
 		{Action: "note", Topic: topic, WorkerID: "w1", Items: []ResearchNoteItem{{Kind: "gap", Q: "Q1", Text: "No source."}}},
 		{Action: "merge", Topic: topic},
+		{Action: "check", Topic: topic},
 	} {
 		t.Run("no file/"+in.Action, func(t *testing.T) {
 			preplanRoot := rtoolRoot(t)
@@ -839,13 +840,6 @@ func TestResearchWriteReopens(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestResearchCheckDispatchDefault(t *testing.T) {
-	root := rtoolRoot(t)
-	rtoolContext(t, root, "topic")
-	_, err := researchRun(root, nil, ResearchIn{Action: "check", Topic: "topic"})
-	rtoolWantErr(t, err, "domain", "research: action check has no handler", researchNoHandlerSuggestion)
 }
 
 func TestResearchContextDuplicateRow(t *testing.T) {

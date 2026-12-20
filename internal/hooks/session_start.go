@@ -18,6 +18,7 @@ import (
 	"github.com/rnagrodzki/sdlc-plugin/internal/execx"
 	"github.com/rnagrodzki/sdlc-plugin/internal/frontmatter"
 	"github.com/rnagrodzki/sdlc-plugin/internal/gitx"
+	"github.com/rnagrodzki/sdlc-plugin/internal/history"
 	"github.com/rnagrodzki/sdlc-plugin/internal/items"
 	"github.com/rnagrodzki/sdlc-plugin/internal/openspec"
 	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
@@ -87,6 +88,9 @@ func sessionStart(ctx HookCtx, event Event) (Output, error) {
 	resume = append(resume, safeStringsPhase("git", gitContextPhase)...)
 	resume = append(resume, safeStringsPhase("jira-cache", jiraCachePhase)...)
 	resume = append(resume, safeStringsPhase("ship-config", shipConfigPhase)...)
+	// waitLogPhase returns no lines. safeStringsPhase recovers a panic, so a
+	// log or prune failure never changes this output.
+	_ = safeStringsPhase("wait-log", func() []string { return waitLogPhase(event.Source, ctx.SessionID) })
 
 	// Fires on every compaction, independent of pipeline/sidecar state: a
 	// compacted SKILL.md body loses its deferred-tool references, so any
@@ -102,6 +106,29 @@ func sessionStart(ctx HookCtx, event Event) (Output, error) {
 	lines = append(lines, resume...)
 
 	return Output{PlainText: strings.Join(lines, "\n") + "\n", ExitCode: 0}, nil
+}
+
+// waitLogPhase logs the session start and prunes the history logs by source:
+// startup logs and prunes, clear logs only, compact does nothing. It returns no
+// lines, and every error is ignored.
+func waitLogPhase(source, sid string) []string {
+	if source == "compact" || sid == "" {
+		return nil
+	}
+	mainRoot, err := mainRootFunc()
+	if err != nil {
+		return nil
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	_ = appendSessionWait(mainRoot, history.WaitRecord{Timestamp: now, Kind: history.WaitKindSessionStart, Session: sid, Start: now})
+	if source != "startup" {
+		return nil
+	}
+	cutoff := time.Now().AddDate(0, -history.RetentionMonths, 0)
+	historyDir := paths.HistoryDir(mainRoot)
+	_, _ = history.PruneOlderThan(filepath.Join(historyDir, history.UsageFile), cutoff)
+	_, _ = history.PruneOlderThan(filepath.Join(historyDir, history.WaitsFile), cutoff)
+	return nil
 }
 
 // safeStringsPhase runs fn and recovers any panic, logging it to stderr and

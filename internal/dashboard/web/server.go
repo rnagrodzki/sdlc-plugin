@@ -87,7 +87,7 @@ var (
 
 // Options configures Serve. Every function field is required except Stop,
 // Archive, ClearCache, DeletePreplan, SetPreplanStatus, DeleteResearch,
-// SetResearchStatus, DeleteRuns, DismissWait, RunDetail, SessionDetail, ItemGet, ItemSave and ItemDelete. A route whose function field is nil answers 500 with a
+// SetResearchStatus, DeleteRuns, DismissWait, RunDetail, SessionDetail, ItemGet, ItemSave, ItemDelete and Stats. A route whose function field is nil answers 500 with a
 // suggestion instead of failing at start.
 type Options struct {
 	Port    int
@@ -103,6 +103,9 @@ type Options struct {
 	// Collect builds the snapshot of roots (production: a closure over
 	// tools.CollectDashboardSnapshot with the binary's version).
 	Collect func(roots []string, now time.Time) tools.DashboardSnapshot
+	// Stats builds the stats of roots (production: tools.DashboardStats).
+	// GET /api/stats calls it.
+	Stats func(roots []string, now time.Time) tools.DashboardStatsOut
 	// Listen opens the listener (production: net.Listen).
 	Listen func(network, addr string) (net.Listener, error)
 	// Health calls GET /api/health on 127.0.0.1:port (production:
@@ -167,7 +170,7 @@ type Options struct {
 // WithToolRoutes returns o with every route function set to the tools
 // function that production uses: Archive, ClearCache, the
 // delete, status and dismiss functions, the two detail functions, the four
-// Setup functions, and the three item functions.
+// Setup functions, the three item functions, and Stats.
 // ClearCache calls clearCache (production: tools.ClearCache) with
 // dashboard.LogPath(), the file that receives the output of the server when it
 // runs in the background. "sdlc dashboard serve" and the browser e2e test both
@@ -193,6 +196,7 @@ func WithToolRoutes(o Options, clearCache func(root, serverLog string, now time.
 	o.ItemGet = tools.DashboardItemGet
 	o.ItemSave = tools.DashboardItemSave
 	o.ItemDelete = tools.DashboardItemDelete
+	o.Stats = tools.DashboardStats
 	return o
 }
 
@@ -358,6 +362,7 @@ func newHandler(ctx context.Context, o Options, token string, pid int, startedAt
 		files.ServeHTTP(w, r)
 	})
 	h.mux.HandleFunc("GET /api/snapshot", h.serveSnapshot)
+	h.mux.HandleFunc("GET /api/stats", h.serveStats)
 	h.mux.HandleFunc("GET /api/events", h.serveEvents)
 	h.mux.HandleFunc("GET /api/health", h.serveHealth)
 	h.mux.HandleFunc("GET /api/run-detail", h.serveRunDetail)
@@ -403,6 +408,18 @@ func (h *handler) serveHealth(w http.ResponseWriter, _ *http.Request) {
 
 func (h *handler) serveSnapshot(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, h.snapshot())
+}
+
+// serveStats returns the stats of every registered root. It only reads, so it
+// needs no token. Each repo carries its own error, so the route has no error
+// of its own beyond a missing Options.Stats.
+func (h *handler) serveStats(w http.ResponseWriter, _ *http.Request) {
+	if h.o.Stats == nil {
+		writeNotConfigured(w, "Stats")
+		return
+	}
+	t := now()
+	writeJSON(w, http.StatusOK, h.o.Stats(h.rootPaths(t), t))
 }
 
 // snapshot collects the current snapshot of every registered root. A

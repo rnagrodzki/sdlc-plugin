@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/rnagrodzki/sdlc-plugin/internal/history"
 )
 
 // testNow is the fixed clock that every List call in these tests uses.
@@ -946,4 +948,115 @@ func listOrder(records []Record) string {
 		parts = append(parts, r.SessionID+"/"+r.ToolUseID)
 	}
 	return strings.Join(parts, ",")
+}
+
+// stubAppendWait replaces the wait log writer for the test and returns the
+// records it receives.
+func stubAppendWait(t *testing.T, err error) *[]history.WaitRecord {
+	t.Helper()
+	var got []history.WaitRecord
+	old := appendWait
+	appendWait = func(_ string, r history.WaitRecord) error {
+		got = append(got, r)
+		return err
+	}
+	t.Cleanup(func() { appendWait = old })
+	return &got
+}
+
+// TestDeleteLogsClosedWait: each of the 4 delete sites logs one record with
+// start and end.
+func TestDeleteLogsClosedWait(t *testing.T) {
+	const asked = "2026-10-09T11:59:00Z"
+	q := question("s1", "tu1")
+	q.AskedAt = asked
+	p := permission("s1")
+	p.AskedAt = asked
+
+	cases := []struct {
+		name string
+		kind string
+		run  func(root string) error
+	}{
+		{"DeleteRecord", KindQuestion, func(root string) error {
+			_, err := DeleteRecord(root, KindQuestion, "s1", "tu1")
+			return err
+		}},
+		{"DeleteQuestion", KindQuestion, func(root string) error { return DeleteQuestion(root, "s1", "tu1") }},
+		{"DeletePermission", KindPermission, func(root string) error { return DeletePermission(root, "s1") }},
+		{"DeleteSession", KindQuestion, func(root string) error { return DeleteSession(root, "s1") }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			if tc.kind == KindQuestion {
+				mustWrite(t, root, q)
+			} else {
+				mustWrite(t, root, p)
+			}
+			got := stubAppendWait(t, nil)
+			if err := tc.run(root); err != nil {
+				t.Fatal(err)
+			}
+			if len(*got) != 1 {
+				t.Fatalf("logged %d records, want 1: %+v", len(*got), *got)
+			}
+			r := (*got)[0]
+			if r.Kind != tc.kind || r.Session != "s1" || r.Start != asked || r.End == "" || r.Timestamp == "" {
+				t.Errorf("record = %+v, want kind %s session s1 start %s and an end", r, tc.kind, asked)
+			}
+			if names := fileNames(t, root); len(names) != 0 {
+				t.Errorf("files left: %v", names)
+			}
+		})
+	}
+}
+
+// TestDeleteLogFailureStillDeletes: a failing appendWait never keeps the file.
+func TestDeleteLogFailureStillDeletes(t *testing.T) {
+	root := t.TempDir()
+	mustWrite(t, root, question("s1", "tu1"))
+	got := stubAppendWait(t, os.ErrPermission)
+	if err := DeleteQuestion(root, "s1", "tu1"); err != nil {
+		t.Fatalf("err = %v, want nil", err)
+	}
+	if len(*got) != 1 {
+		t.Errorf("appendWait calls = %d, want 1", len(*got))
+	}
+	if names := fileNames(t, root); len(names) != 0 {
+		t.Errorf("files left: %v, want none", names)
+	}
+}
+
+// TestDeleteUnparsedRecordNoLog: a record file with bad JSON is deleted and no
+// wait record is logged.
+func TestDeleteUnparsedRecordNoLog(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(Dir(root), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(Dir(root), "s1-tu1.json"), []byte("{not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := stubAppendWait(t, nil)
+	if err := DeleteSession(root, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	if len(*got) != 0 {
+		t.Errorf("logged %+v, want nothing", *got)
+	}
+	if names := fileNames(t, root); len(names) != 0 {
+		t.Errorf("files left: %v, want none", names)
+	}
+}
+
+// TestWaitKindMatchesAttentionKind keeps the kind constants of both packages
+// equal.
+func TestWaitKindMatchesAttentionKind(t *testing.T) {
+	if KindQuestion != history.WaitKindQuestion {
+		t.Errorf("KindQuestion %q != history.WaitKindQuestion %q", KindQuestion, history.WaitKindQuestion)
+	}
+	if KindPermission != history.WaitKindPermission {
+		t.Errorf("KindPermission %q != history.WaitKindPermission %q", KindPermission, history.WaitKindPermission)
+	}
 }

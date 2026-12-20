@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/rnagrodzki/sdlc-plugin/internal/attention"
+	"github.com/rnagrodzki/sdlc-plugin/internal/history"
 	"github.com/rnagrodzki/sdlc-plugin/internal/paths"
 )
 
@@ -609,4 +610,78 @@ func TestHooksJSON_WiresRegistryHooks(t *testing.T) {
 			t.Errorf("hook = %v async %v timeout %d, want async close-permission-wait timeout 10", h.Args, h.Async, h.Timeout)
 		}
 	})
+}
+
+// stubSessionWait replaces appendSessionWait for the test and returns the
+// records it receives.
+func stubSessionWait(t *testing.T, err error) *[]history.WaitRecord {
+	t.Helper()
+	var got []history.WaitRecord
+	old := appendSessionWait
+	appendSessionWait = func(_ string, r history.WaitRecord) error {
+		got = append(got, r)
+		return err
+	}
+	t.Cleanup(func() { appendSessionWait = old })
+	return &got
+}
+
+// TestCloseSessionWaits_LogsSessionEnd: SessionEnd logs one session-end. A
+// prompt hook logs none.
+func TestCloseSessionWaits_LogsSessionEnd(t *testing.T) {
+	root := dataRoot(t)
+	withAttentionSeams(t, root, "feat/pw", nil)
+	seedAttention(t, root,
+		attention.Record{Kind: attention.KindPermission, SessionID: "s1", Branch: "b"},
+		attention.Record{Kind: attention.KindQuestion, SessionID: "s1", ToolUseID: "tu1", Branch: "b"},
+	)
+	got := stubSessionWait(t, nil)
+
+	if _, err := closePermissionWait(HookCtx{SessionID: "s1"}, Event{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(*got) != 0 {
+		t.Fatalf("a permission close logged a session record: %+v", *got)
+	}
+
+	if _, err := closeSessionWaits(HookCtx{SessionID: "s1"}, Event{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(*got) != 1 {
+		t.Fatalf("session end logged %d records, want 1: %+v", len(*got), *got)
+	}
+	r := (*got)[0]
+	if r.Kind != history.WaitKindSessionEnd || r.Session != "s1" || r.Start == "" || r.End != "" {
+		t.Errorf("record = %+v, want a session-end for s1 with a start and no end", r)
+	}
+
+	// The closed permission and question went to the real log writer under the
+	// temp root, each with an end.
+	waits, _, err := history.ReadWaits(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds := map[string]bool{}
+	for _, w := range waits {
+		if w.End == "" {
+			t.Errorf("wait %+v has no end", w)
+		}
+		kinds[w.Kind] = true
+	}
+	if len(waits) != 2 || !kinds[history.WaitKindPermission] || !kinds[history.WaitKindQuestion] {
+		t.Errorf("waits = %+v, want one closed permission and one closed question", waits)
+	}
+}
+
+// TestCloseSessionWaits_EmptySessionLogsNothing: no session ID, no record.
+func TestCloseSessionWaits_EmptySessionLogsNothing(t *testing.T) {
+	root := dataRoot(t)
+	withAttentionSeams(t, root, "feat/pw", nil)
+	got := stubSessionWait(t, nil)
+	if _, err := closeSessionWaits(HookCtx{}, Event{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(*got) != 0 {
+		t.Errorf("logged %+v, want nothing", *got)
+	}
 }
