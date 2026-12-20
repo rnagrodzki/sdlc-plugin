@@ -785,22 +785,6 @@ A failed panel or card call MUST NOT stop the run. The skill SHALL print one war
 - **THEN** the skill prints no warning
 - **AND** the pipeline continues
 
-### Requirement: Step card at each ship step
-After item 7b `begin-step` of each step after the first step of the invocation, the ship skill SHALL call `dashboard_card` with `runId` and `snapshot` true. A step that gets no `begin-step` (a step absent from `flags.steps`, commit-fixes, rebase) SHALL get no step card.
-
-#### Scenario: Commit step starts
-- **WHEN** the step `commit` starts and it is not the first step of the invocation
-- **THEN** the skill calls `dashboard_card` with `runId` and `snapshot` true
-
-#### Scenario: Execute step
-- **WHEN** the run has the step `execute`
-- **THEN** `execute` is the first step of the invocation, so it gets no step card
-- **AND** the live start card shows it
-
-#### Scenario: First step of the invocation
-- **WHEN** a step is the first step of the invocation
-- **THEN** the skill makes no step card call, because the live start card covers it
-
 ### Requirement: Dashboard link fallback in ship
 When a card `next` tells the skill to call `dashboard` `ensure`, the ship skill SHALL call it at most once in the run, with `runId` and no `open`. The skill MUST NOT open a browser. When the card result has `dashboardUrl`, the text block already ends with the link, so the skill SHALL make no ensure call and print no second `Dashboard:` line.
 
@@ -926,3 +910,27 @@ After the `pr` step is completed, the skill SHALL write no failure log entry. It
 - **WHEN** the result of the `pr` step has the line `Lesson: the repository needs a ticket key in the title`
 - **THEN** the skill records that line with `decide` on step `pr`
 - **AND** it does not call `learnings_log`
+
+### Requirement: Milestone card after execute, review and pr
+In a run that this invocation started, after item 7d `complete-step` with success of the step `execute`, `review` or `pr`, the ship skill SHALL call `dashboard_card` with `runId` and `snapshot` true. No other step SHALL get a middle card. A resume SHALL make no milestone card call.
+
+#### Scenario: Execute step succeeds
+- **WHEN** the step `execute` completes with success
+- **THEN** the skill calls `dashboard_card` with `runId` and `snapshot` true
+
+#### Scenario: Commit step
+- **WHEN** the step `commit` starts or ends
+- **THEN** the skill makes no card call
+
+#### Scenario: Step fails
+- **WHEN** a step fails
+- **THEN** the skill makes no milestone card call
+- **AND** the end card follows the failure route
+
+#### Scenario: Review completes a second time
+- **WHEN** the user re-runs review and it completes with success again
+- **THEN** the skill calls `dashboard_card` with `snapshot` true again
+
+#### Scenario: Resume
+- **WHEN** ship runs with `--resume` or an auto-detected resume
+- **THEN** the skill makes no milestone card call
