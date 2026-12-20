@@ -362,7 +362,7 @@ func TestPreplanSkillWorkingNotes(t *testing.T) {
 		// Flow rows 1 to 5.
 		"| 1 | Call `plan_support({ action: \"preplan_context\", topic: \"<topic>\" })`. Print `Topic file: [<base name>](<preplanFile>)` | Step 2.",
 		"| 2 | Read `preplanFile`. If `preplanCreated` is true, write the argument as an `idea:` note. If it is false, call `preplan_write` with `topicStatus: \"in progress\"` (also on a `planned` file), convert an old-form file with `preplan_write`, list the open questions and the Working notes as not checked.",
-		"| 3 | Ask one question with AskUserQuestion, from the first gap. Write each new finding or draft to Working notes before the next code read or question.",
+		"| 3 | Ask one question with AskUserQuestion, from the first gap. If an answer needs outside facts, offer a research run first (see **Research run**). Write each new finding or draft to Working notes before the next code read or question.",
 		"| 4 | Check every live proposal against each guardrail. In a pass with a warning question, write the `check in progress:` note to Working notes before the first warning question. Write the Decisions body after each warning answer. Write the other kept and drop notes and prune the `Smallest cut:` line in one `preplan_write` call for `## Decisions` at the end of the pass. Then, only after a pass with a warning question, remove the `check in progress:` note from Working notes.",
 		"Delete Working notes with `preplan_write`, then call `plan_support({ action: \"preplan_write\", topic: \"<topic>\", topicStatus: \"ready for plan\" })`. Keep `readyTopicFiles`, `readyLeftOut` and `summary`. Then show the end card (see **Topic card**). Glob",
 
@@ -454,6 +454,203 @@ func TestPreplanSkillWorkingNotes(t *testing.T) {
 		"Step 5 deletes the section. `/sdlc:plan` skips it.",
 		"| `planned` | `/sdlc:plan` used the file, or you set the status from the dashboard menu. When `/sdlc:plan` marks the file, the `**Plan:**` line under the Status line names the plan file. A file set from the menu has no Plan line. A new preplan run sets `in progress`. |",
 		"| P13 | `Working notes` |",
+	} {
+		hardenSkillsAssertOnce(t, "docs/skills/preplan/topic-file.md", topic, want)
+	}
+}
+
+// preplanSkillsResearchTable returns the rows of the table that follows the
+// line that starts with intro, as lists of trimmed cells, with the header row
+// first. It fails the test when the line or the table is missing.
+func preplanSkillsResearchTable(t *testing.T, skill, intro string) [][]string {
+	t.Helper()
+	lines := strings.Split(skill, "\n")
+	start := -1
+	for i, line := range lines {
+		if strings.HasPrefix(line, intro) {
+			start = i + 1
+			break
+		}
+	}
+	if start < 0 {
+		t.Fatalf("preplan/SKILL.md has no line that starts with %q", intro)
+	}
+	var rows [][]string
+	for _, line := range lines[start:] {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" && len(rows) == 0 {
+			continue
+		}
+		if !strings.HasPrefix(trimmed, "|") {
+			break
+		}
+		cells := flagParitySplitCells(trimmed)
+		// The split keeps an empty cell before the first pipe and after the last.
+		cells = cells[1 : len(cells)-1]
+		for i := range cells {
+			cells[i] = strings.TrimSpace(cells[i])
+		}
+		if strings.Trim(cells[0], "-: ") == "" {
+			continue
+		}
+		rows = append(rows, cells)
+	}
+	if len(rows) < 2 {
+		t.Fatalf("the table after %q has no data row", intro)
+	}
+	return rows
+}
+
+// TestPreplanSkillResearchWriteOrder pins the write order table of the
+// research run in the preplan SKILL.md, and the re-entry rule. No skill run
+// can make call 2 fail on purpose, so this test pins the order of the calls in
+// the text: for each reply, call 1 is the write that a stop leaves behind in
+// the file, and the re-entry cell says how the next run finds it.
+func TestPreplanSkillResearchWriteOrder(t *testing.T) {
+	const rel = "skills/preplan/SKILL.md"
+	skill := executeSkillsReadFile(t, filepath.Join(executeSkillsRepoRoot(t), rel))
+
+	rows := preplanSkillsResearchTable(t, skill, "Write order of one research reply.")
+	header := rows[0]
+	col := map[string]int{}
+	for i, cell := range header {
+		col[cell] = i
+	}
+	for _, name := range []string{"Reply", "Call 1", "Call 2", "File after a failure of call 2", "Detection on re-entry"} {
+		if _, ok := col[name]; !ok {
+			t.Fatalf("write order table has no column %q: header %v", name, header)
+		}
+	}
+	if col["Call 1"] >= col["Call 2"] {
+		t.Errorf("write order table lists Call 2 (column %d) before Call 1 (column %d)", col["Call 2"], col["Call 1"])
+	}
+
+	// For each reply: a text that call 1 must hold, a text that call 2 must
+	// hold, a text of the file-after cell and a text of the re-entry cell.
+	type want struct{ call1, call2, after, detect string }
+	wants := map[string]want{
+		"paused": {
+			call1:  "`Research paused:` bullet",
+			call2:  "with no note",
+			after:  "the bullet is in the file",
+			detect: "Step 3 gap order asks the bullet",
+		},
+		"complete or partial, gaps above 0": {
+			call1:  "`Research gaps:` bullet",
+			call2:  "`Research:` note",
+			after:  "the bullet is in the file",
+			detect: "Step 3 gap order asks the bullet",
+		},
+		"complete or partial, no gaps": {
+			call1:  "`Research:` note",
+			call2:  "other changed section",
+			after:  "the note is in the row",
+			detect: "Step 4 pass reads the row",
+		},
+	}
+	if len(rows)-1 != len(wants) {
+		t.Errorf("write order table has %d data rows, want %d (paused, gaps above 0, no gaps)", len(rows)-1, len(wants))
+	}
+	for _, row := range rows[1:] {
+		reply := row[col["Reply"]]
+		w, ok := wants[reply]
+		if !ok {
+			t.Errorf("write order table has an unexpected reply row %q", reply)
+			continue
+		}
+		call1, call2 := row[col["Call 1"]], row[col["Call 2"]]
+		if !strings.Contains(call1, w.call1) {
+			t.Errorf("reply %q: call 1 = %q, want it to hold %q", reply, call1, w.call1)
+		}
+		if !strings.Contains(call2, w.call2) {
+			t.Errorf("reply %q: call 2 = %q, want it to hold %q", reply, call2, w.call2)
+		}
+		if call1 == call2 {
+			t.Errorf("reply %q: call 1 and call 2 must be two different writes: %q and %q", reply, call1, call2)
+		}
+		if got := row[col["File after a failure of call 2"]]; !strings.Contains(got, w.after) {
+			t.Errorf("reply %q: file-after cell = %q, want it to hold %q", reply, got, w.after)
+		}
+		if got := row[col["Detection on re-entry"]]; !strings.Contains(got, w.detect) {
+			t.Errorf("reply %q: re-entry cell = %q, want it to hold %q", reply, got, w.detect)
+		}
+	}
+
+	// The retry rule and the re-entry rule.
+	for _, want := range []string{
+		"The same table applies to a retry, and to a run after a resume of preplan.",
+		"Re-entry rule. Preplan starts research before it writes the result. A stop or a compaction between the two leaves a research file and no note in the topic file:",
+		"- The next offer for the same answer sends the same `--topic`. The research skill finds the newest file of the topic and continues it. It starts no second file.",
+		"- A `Research paused:` bullet whose research file is gone starts a new run with the same topic.",
+	} {
+		hardenSkillsAssertOnce(t, rel, skill, want)
+	}
+}
+
+// TestPreplanSkillResearchRun pins the research run of the preplan skill: the
+// offer, the call with the topic file as context, the rows of the reply table
+// and of the bullet life table, the rows of the Flow and write tables that name
+// the run, the sub-agent exception, and the docs of the same flow.
+func TestPreplanSkillResearchRun(t *testing.T) {
+	const rel = "skills/preplan/SKILL.md"
+	pluginRoot := executeSkillsRepoRoot(t)
+	skill := executeSkillsReadFile(t, filepath.Join(pluginRoot, rel))
+	repoRoot := filepath.Dir(filepath.Dir(pluginRoot))
+
+	for _, want := range []string{
+		"\n### Research run\n",
+		"Offer a research run when an answer needs outside facts",
+		"Options: run research, answer without research, cancel.",
+		`Skill(sdlc:research, "--caller preplan:<topic> --topic \"<t>\" --question \"<q>\" --context \"<preplanFile>\"")`,
+		"A later offer for the same answer sends the same `<t>`.",
+		"| after an answer | write the section | if the answer needs outside facts, offer a research run first |",
+		"| write | the section only | the section, plus the note or the bullet of the reply table |",
+		// The reply table.
+		"| `Research file: <path>` | keep the path | the `Research:` note or the `Research paused:` bullet |",
+		"| `Status: complete` or `Status: partial` | write `Research: <path>.` in the Reason cell of the supported row, before any check note | Step 4 and plan Step 1 |",
+		"| `Status: paused` | print `Research <topic>: paused.` Add the `Research paused:` bullet. Write the section with no note | the Step 3 gap order, through the bullet |",
+		"| `Gaps: <n>` with n above 0 | print `Research <topic>: <n> gaps.` Add one `## Open questions` bullet `Research gaps: <n> in <path>.`, in place of an earlier bullet with the same path | the Step 3 gap order, through the bullet |",
+		"| `Gaps: 0` | remove a `Research gaps:` bullet with the same path, if one exists | no step |",
+		"| `Summary: <text>` | print the text to the user before the next question | no step. The line goes to the user only |",
+		"| `Resume: <command>` | print the command to the user |",
+		"| `Workers failed: <ids>` or `Workers not stopped: <ids>` | print `Research <topic>: ` and the line as it is |",
+		"| `Research error:` line | print the line. Write the section with no note | no step. The line goes to the user only |",
+		"| no return lines | print `Research returned no result.` Write the section with no note | no step |",
+		// The bullet life table.
+		"| research reply `Status: paused` | added | stays |",
+		"| research reply with `Gaps: <n>`, n above 0, same path | removed | replaced with the new n. One bullet for each path |",
+		"| research reply with `Gaps: 0`, same path | removed | removed |",
+		"| the user answers the bullet in Step 3 (accept the gaps, or skip the research) | removed | removed. The answer goes into the section that it fills |",
+		"| the answer starts a new research run on the same topic | removed | replaced by the reply of that run (rows above) |",
+		"| the research file changes outside preplan (a later `/sdlc:research` run) | stays until the next reply or answer |",
+		// The note and the bullets.
+		"`Research paused: <research file path>, topic \"<topic>\".`",
+		"`Research gaps: <n> in <research file path>.`",
+		"The `Research:` note ends the Reason cell once for each supporting run, before any `Kept with warning:` or `Dropped by:` note.",
+		"Step 3 deletes only the `Kept with warning:` note when an answer changes a proposal, so the `Research:` note stays.",
+		// The Flow row, the write row and the sub-agent rule.
+		"If an answer needs outside facts, offer a research run first (see **Research run**).",
+		"After a research reply, the calls follow the write order of **Research run**",
+		"- This skill starts no sub-agents. Exception: the workers of the research skill, which run in the foreground.",
+	} {
+		hardenSkillsAssertOnce(t, rel, skill, want)
+	}
+
+	docs := executeSkillsReadFile(t, filepath.Join(repoRoot, "docs", "skills", "preplan.md"))
+	for _, want := range []string{
+		"\n### Research run\n",
+		"it offers a research run first (see [Research run](#research-run))",
+		"A bullet is an open question, so the skill asks it after the earlier gaps.",
+		"- [/sdlc:research](research.md)",
+	} {
+		hardenSkillsAssertOnce(t, "docs/skills/preplan.md", docs, want)
+	}
+	topic := executeSkillsReadFile(t, filepath.Join(repoRoot, "docs", "skills", "preplan", "topic-file.md"))
+	for _, want := range []string{
+		"\n### Research note and bullets\n",
+		"| `Research: <research file path>.` |",
+		"| `Research paused: <research file path>, topic \"<topic>\".` |",
+		"| `Research gaps: <n> in <research file path>.` |",
 	} {
 		hardenSkillsAssertOnce(t, "docs/skills/preplan/topic-file.md", topic, want)
 	}

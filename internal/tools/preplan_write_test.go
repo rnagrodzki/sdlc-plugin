@@ -698,3 +698,50 @@ func TestPreplanWrite_PlannedTopicCases(t *testing.T) {
 		}
 	})
 }
+
+// TestPreplanWriteAcceptsResearchNote pins that rules P4 to P6 and P9 accept
+// the text that the preplan skill writes after a research run: the
+// `Research:` note in a Reason cell, before a kept or dropped note, and the
+// `Research paused:` and `Research gaps:` bullets. It also pins that the
+// decisions-table rule of the structure check still parses the row, because the
+// note sits inside the cell.
+func TestPreplanWriteAcceptsResearchNote(t *testing.T) {
+	const path = ".sdlc-v2/research/2026-12-20-vendor-limit.md"
+	decisions := "| # | Decision | Reason |\n|---|---|---|\n" +
+		"| 1 | Use the vendor batch API | Limit is 100 per call. Research: " + path + ". |\n" +
+		"| 2 | Poll every minute | Research: " + path + ". Kept with warning: g1. |\n" +
+		"| 3 | Dropped: Push every second | Research: " + path + ". Dropped by: g2. |\n\n" +
+		"Smallest cut: #1, #2."
+	paused := "- Research paused: " + path + ", topic \"vendor limit\".\n- Research gaps: 2 in " + path + "."
+
+	root := t.TempDir()
+	file := writePreplanTopic(t, root, "auth-flow.md", preplanWriteSkeleton)
+	for _, in := range []PlanSupportIn{
+		preplanWriteIn("Open questions", paused, ""),
+		preplanWriteIn("Decisions", decisions, ""),
+	} {
+		if _, err := planSupportCore(root, root, in); err != nil {
+			t.Fatalf("preplan_write section %q: %v, want success", in.Section, err)
+		}
+	}
+
+	got, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"Research: " + path + ". Kept with warning: g1. |",
+		"Research: " + path + ". Dropped by: g2. |",
+		"- Research paused: " + path + ", topic \"vendor limit\".\n",
+		"- Research gaps: 2 in " + path + ".\n",
+	} {
+		if !strings.Contains(string(got), want) {
+			t.Errorf("topic file lacks %q after the writes:\n%s", want, got)
+		}
+	}
+	for _, f := range preplanStructureFindings(got) {
+		if f.Rule == preplanRuleDecisionsTable {
+			t.Errorf("structure finding %+v: the note in a Reason cell must keep the row at 3 cells", f)
+		}
+	}
+}

@@ -37,7 +37,7 @@ What happens:
 | Step 0: Announce and take the topic | skill | Prints the announce line and takes the topic from the argument. It asks for the topic when the argument is empty. | The topic name | no | always |
 | Step 1: Load the guardrails and the topic file | tool | Calls `preplan_context` to load the plan guardrails and to create the topic file, or to add the absent section headings. Prints a link to the topic file. | The guardrails and the topic file path | no | always |
 | Step 2: Read the topic file | skill | Reads the topic file, sets the status to `in progress` and converts an old-form file. On a new topic file it writes the argument as an `idea:` note. It lists the notes of an earlier run as not checked. Then shows the start card. | The gaps in the topic file | no | always |
-| Step 3: Ask one question | skill | Asks one question about the first gap and writes the answer into its section. It asks one contract question at a time, for the first live proposal with no contract answer. | An updated topic file section | no | until no section is empty or the user is done |
+| Step 3: Ask one question | skill | Asks one question about the first gap and writes the answer into its section. When an answer needs outside facts, it offers a research run first (see [Research run](#research-run)). It asks one contract question at a time, for the first live proposal with no contract answer. | An updated topic file section | no | until no section is empty or the user is done |
 | Step 4: Check the proposals against the guardrails | skill | Checks each live proposal against the guardrails. It writes the Decisions section after each answer to a warning question. It reworks or drops a proposal that breaks an `error` guardrail. It removes the numbers of dropped and moved proposals from `Contracts` and writes the new shapes of a reworked proposal there (see [Effect on the Contracts section](preplan/guardrail-check.md#effect-on-the-contracts-section)). It tells you about each number in `Contracts` that is not a live proposal. It goes on to the handoff only when each live proposal has a contract answer. | A topic file with a `**Guardrail check:**` line | no | after each Step 3 answer |
 | Step 5: Hand off to plan | skill | Deletes the Working notes before it sets the status. Then it sets the status to `ready for plan`, shows the end card and asks what to do next: start `/sdlc:plan`, start a new idea, or stop. When `openspec/config.yaml` exists, it also offers `Check against OpenSpec`: it prints the report of `/sdlc:verify-requirements`, changes no file and asks again (see [Hand off to plan](preplan/dialogue.md#hand-off-to-plan)). | A topic file with the status `ready for plan` | no | the check passes with a contract answer for each live proposal and no empty section, or you choose the handoff with empty sections |
 
@@ -49,6 +49,21 @@ What happens:
 | Ends | After Step 5, when the user starts plan, starts a new idea or stops. The user can cancel at any step, and the status becomes `paused`. A tool error in Step 1 or Step 2, the `idea:` note write included, stops the run without `paused`: the status stays as the file holds it. A failed Working notes delete in Step 5 stops before the `ready for plan` write, so the status stays `in progress`. When the user stops, starts a different new idea or cancels the new topic question, the skill prints the [next-step message](preplan/dialogue.md#next-step-message). |
 | Asks the user | One question at a time, for the topic when it is absent and then for each gap in the topic file. |
 | Resume | Run `/sdlc:preplan <topic>` again. The topic file is the only state, so the skill continues from it. |
+
+### Research run
+
+When one of your answers needs facts from outside the repo, such as a limit of a vendor or the behavior of a library, the skill offers a research run before it writes the answer. You can run research, answer without research, or cancel. A run calls [/sdlc:research](research.md) with the topic file as context. The research workers run in the foreground, so the skill waits for them. This is the one case where preplan starts workers.
+
+After the run, the skill writes the answer into its section. What the topic file holds depends on how the run ended:
+
+| Research ended | Topic file | Chat |
+|---|---|---|
+| complete, no gaps | `Research: <path>.` at the end of the Reason cell of the supported Decisions row | The summary text. |
+| complete or partial, with gaps | The `Research:` note, and an `Open questions` bullet `Research gaps: <n> in <path>.` | `Research <topic>: <n> gaps.` |
+| paused | An `Open questions` bullet `Research paused: <path>, topic "<topic>".` and no note | `Research <topic>: paused.` and the command to resume. |
+| error, or no result | No note. | The error line, or `Research returned no result.` |
+
+A bullet is an open question, so the skill asks it after the earlier gaps. Your answer to a bullet, whether you accept the gaps or skip the research, removes it. A new offer for the same answer reuses the topic of a paused run, so research continues the same file and starts no second file.
 
 ### Topic card
 
@@ -104,4 +119,5 @@ Use this after you chose "Stop" at the handoff, or when the plan skill stopped w
 ## Related skills
 
 - [/sdlc:plan](plan.md) — Plans the work after the topic file is ready. Use it directly when your requirements are already clear.
+- [/sdlc:research](research.md) — Researches a question with checked sources. Preplan calls it when an answer needs outside facts.
 - [/sdlc:verify-requirements](verify-requirements.md) — Checks a topic file with no dialogue and prints a report of findings.

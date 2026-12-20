@@ -1228,3 +1228,69 @@ func TestPlanSkillTopicFilesMark(t *testing.T) {
 		t.Errorf("%s: want the Preplan topic file block, then the Topic file record, then the Step 7 Topic files block", rel)
 	}
 }
+
+// TestPlanSkillResearchQuestion checks the research run of plan Step 1: one
+// question before each run, the --auto row with asked=no, the literal caller
+// value, the RS<n> item for every reply state, and the no-second-run rules of
+// a resume. No harness runs the skill with a live research call, so the pins
+// hold the text of each route.
+func TestPlanSkillResearchQuestion(t *testing.T) {
+	const rel = "skills/plan/SKILL.md"
+	data, err := os.ReadFile(filepath.Join(planSkillsRepoRoot(t), rel))
+	if err != nil {
+		t.Fatalf("read %s: %v", rel, err)
+	}
+	content := string(data)
+
+	for _, want := range []string{
+		// The question, its options and the --auto row.
+		"**Research run:** For a requirement that needs outside facts, ask one AskUserQuestion after the explorers return. Restate the topic, the question, the sub-question count and the worker cap. Options: **Run research (Recommended)**, **Skip**.",
+		"On **Run research**, call `Skill(sdlc:research, \"--caller plan:<runId> --topic \\\"<t>\\\" --question \\\"<q>\\\"\")`. On **Skip**, record the requirement as not researched. Record a `D<n>` item for the answer.",
+		"Under `--auto`, ask no question: start the run and add one `## Deviations & assumptions` row with `asked=no`.",
+
+		// The caller value is a literal, never user text.
+		"The `--caller` value is the literal `plan:<runId>`, with `runId` from `plan_prepare`. No user text and no requirement text fills it.",
+
+		// The RS<n> item, written alone for every reply.
+		"Record one `RS<n>` item for each reply, in the order of the reply table below. Each `RS<n>` write runs alone.",
+		`plan_support({ action: "evidence_record", runId: "<runId>", writerId: "main", items: [{ id: "RS<n>", summary: "<the research question>", ref: "<research file path>", body: "topic: <topic>; status: <status>; gaps: <n>" }] })`,
+
+		// One row for each reply state.
+		"| `Research file: <path>` | the `ref` of the `RS<n>` item | Step 2 Research Findings cites the file |",
+		"| `Status: complete` or `Status: partial` | the status in the body. Use the file | Step 2. Each gap becomes an open risk in Research Findings |",
+		"| `Status: paused` | the status in the body. Record the requirement as not researched | Step 2 lists the requirement as not researched |",
+		"| `Resume: <command>` | print the command to the user | no step. The line goes to the user only. A resumed plan run uses the topic, not this line |",
+		"| `Workers failed: <ids>` or `Workers not stopped: <ids>` | print `Research <topic>: ` and the line. Copy the line into the body | Step 2 lists the failed sub-questions as open risks |",
+		"| `Research error:` line or no lines | record `RS<n>` with status error | Step 2 lists the requirement as not researched |",
+
+		// Re-entry after a compaction.
+		"- A `D<n>` item that approves a research run, and no `RS<n>` item with its topic: start research again with the same `--topic`. The research skill continues the newest file of the topic.",
+		"- An `RS<n>` item with the topic: reuse it. Start no second run.",
+		"Reuse each `RS<n>` topic of the `evidence_digest` index, and start no second research run for it.",
+
+		// The RS<n> items are sources, not requirements.
+		"Leave out the `RS<n>` items. They are research sources, not requirements.",
+		"`{REQUIREMENTS_CHECKLIST}` — the `main` R-items (same call as Step 3), without the `RS<n>` items",
+
+		// Topic-file readers.
+		"A `Research: <path>.` note in a Reason cell is a source of the row, not a requirement: no R-item comes from it",
+		"A `Research paused: <path>, topic \"<topic>\".` bullet and a `Research gaps: <n> in <path>.` bullet are open questions too.",
+	} {
+		hardenSkillsAssertOnce(t, rel, content, want)
+	}
+
+	// The caller of the call is the literal plan:<runId>, and nothing else in
+	// the skill passes a --caller value.
+	if n := strings.Count(content, "--caller "); n != 1 {
+		t.Errorf("%s: %d mentions of %q, want 1 (the literal plan:<runId> call)", rel, n, "--caller ")
+	}
+
+	// The research question sits in Step 1, after the Checkpoint paragraph and
+	// before the fromOpenspecDirect enrichment.
+	step1 := strings.Index(content, "## Step 1 (CONSUME)")
+	run := strings.Index(content, "**Research run:**")
+	enrich := strings.Index(content, "**`fromOpenspecDirect` enrichment:**")
+	if step1 < 0 || run <= step1 || enrich <= run {
+		t.Errorf("%s: want the Step 1 heading, then the Research run paragraph, then the fromOpenspecDirect enrichment", rel)
+	}
+}

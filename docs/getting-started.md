@@ -142,6 +142,7 @@ Each stage of a change maps to one skill. Run them in order, or let
 | Stage | Skill | When to use it |
 |---|---|---|
 | Preplan | [`/preplan`](skills/preplan.md) | Shape an idea into a topic file, with each proposal checked against the plan guardrails. Pass the file to `/plan`, not to `/ship` or `/execute`: both stop on it. |
+| Research (optional) | [`/research`](skills/research.md) | Optional: answer a question about outside facts with a research file that the tool checks. `/preplan` and `/plan` can call it. |
 | Check requirements (optional) | [`/verify-requirements`](skills/verify-requirements.md) | Optional, before `/plan`: find gaps and conflicts in a topic file, a file, a Jira ticket or a GitHub issue, with no dialogue. |
 | Plan | `/plan` | Turn a requirement, spec, or description into a task-decomposed implementation plan. |
 | Save the spec | `/openspec-save <plan-file>` | After `/plan` staged an OpenSpec change, save it as its own branch, commit, and PR. Merge that PR first, then run `/ship` on a new branch from the default branch. |
@@ -154,6 +155,7 @@ Each stage of a change maps to one skill. Run them in order, or let
 | Jira | `/jira` | Create, read, or update Jira issues linked to the work. |
 | After a failure | `/harden` | Propose guardrail changes so the same pipeline failure can't recur. |
 | After a run | `/deferred` | Triage findings that were saved but not fixed — review findings and issue drafts earlier runs recorded and left open. |
+| Look back | [`/stats`](skills/stats.md) | See item, skill-use, phase-time and issue numbers for all registered repos on the Stats tab of the dashboard. |
 
 For detailed documentation on each skill (flags, examples, tips), see the
 [Skill Reference](skills/README.md).

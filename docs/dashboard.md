@@ -16,8 +16,8 @@ stays listed for up to 7 days without a new session, or until its
 `.sdlc-v2` directory disappears (`internal/dashboard/registry.go`'s `Roots`
 self-cleans both cases).
 
-The header has five tabs: Pipelines, Activity, History, Preplans, and Setup. A repo filter
-under the header applies to Pipelines, Activity, History, and Preplans. The Setup tab has its own repo bar
+The header has seven tabs: Pipelines, Activity, History, Preplans, Research, Stats, and Setup. A repo filter
+under the header applies to Pipelines, Activity, History, Preplans, and Research. The Stats and Setup tabs hide it. The Setup tab has its own repo bar
 (see [Setup tab](#setup-tab)). With no repo chip on, the page
 shows all repos. The header also has a **Clear cache** button (see
 [Clear cache files](#clear-cache-files)) and a **Stop server** button.
@@ -96,8 +96,8 @@ For each registered repo, the page shows:
   120 characters before it reaches the page. A session shows as "active" when
   its newest evidence line is less than 30 minutes old.
 - **Activity tab** — the repo's open deferred issues, high priority first,
-  every failure log entry, the newest first, and a
-  Preplans box. See [Activity tab: items](#activity-tab-items) for the
+  every failure log entry, the newest first, a
+  Preplans box, and a Research box. See [Activity tab: items](#activity-tab-items) for the
   filter, the selection, the edit and the delete of the two item lists. The box has one row for each topic file that the Preplans
   tab lists: the newest 100 files of each repo, and older files add a
   warning. A file with an unreadable head has no row, and so has a file
@@ -127,6 +127,16 @@ For each registered repo, the page shows:
   A row of the Preplans box is read only: the status menu and the bin icon
   stay on the Preplans tab. See `repos[].preplans[]` in the
   [Snapshot contract](#snapshot-contract).
+  The Research box shows the newest 5 research files of the repos in scope,
+  by start time. Rows with no valid start time go last. The box heading shows
+  the count of these rows. A row has two lines. The first line is the topic,
+  or the slug when the topic is empty. The second line joins the status, the
+  caller, the start date and the repo name with ` · `, and leaves out an
+  empty part. A row whose summary cannot be read shows `summary unreadable` in
+  place of the status, the caller and the date. The box has a link to the
+  Research tab. With no research file it shows `No research`. A row is read
+  only: the status menu and the bin icon stay on the Research tab. See
+  `repos[].research[]` in the [Snapshot contract](#snapshot-contract).
 - **History tab** — the 50 newest runs of `runs.jsonl`, newest first, failed
   ship runs too. Each row shows the outcome, kind, branch, repo, finish time,
   plan time, ship time and total time. Outcome chips with counts filter the
@@ -151,6 +161,21 @@ For each registered repo, the page shows:
   `1h 20m`. A status change or any other edit of the file is a change, so
   the duration grows with each one. It is not the time spent on the topic.
   A row with no duration shows `—` and goes last in both duration orders. See `durationMs` in the [Snapshot contract](#snapshot-contract).
+- **Research tab** — the research files of each repo, newest first. Each
+  row shows the topic, status, caller and start time. A row whose summary
+  cannot be read shows `summary unreadable`. The status of an `in progress`
+  or `paused` row is a menu with these two values. A `polishing`,
+  `complete` or `partial` row shows its status as text: only the research
+  skill sets those statuses. Each row has a bin icon (see
+  [Delete an item](#delete-an-item)). The Activity tab shows the newest 5
+  research files in a Research box. See `repos[].research[]` in the
+  [Snapshot contract](#snapshot-contract).
+- **Stats tab** — read-only numbers for all registered repos: one total and
+  one row for each repo. Blocks: items opened and closed by week, oldest open
+  high items, skill use by user and by skill, phase times with the work and
+  wait split, and issues for each ship run. A block with no data shows
+  `No data`. A repo that cannot be read shows its cause. The tab reads
+  `GET /api/stats` when you open it.
 - **Setup tab** — one form for the config of one repo. The form shows each
   option of the plugin with its value, and it saves the changed values into
   the config files of the repo. The count on the tab is the number of unsaved
@@ -158,7 +183,7 @@ For each registered repo, the page shows:
 
 A link `#<pipeline id>` scrolls to that block. `#<pipeline id>/<n>` also
 opens the block and selects step n of its track, counted from 0. `#activity`,
-`#history`, `#preplans` and `#setup` open that tab.
+`#history`, `#preplans`, `#research`, `#stats` and `#setup` open that tab.
 
 The page updates itself: it opens a server-sent-events stream
 (`GET /api/events`). One shared loop collects the snapshot every 2 seconds
@@ -539,9 +564,9 @@ holds it.
 
 ## Delete an item
 
-A bin icon deletes one item for good. Two kinds of row have it: a topic file
-on the Preplans tab, and an item (a deferred item or a learning) on the
-Activity tab. A row with an empty key has no bin icon: a topic file row with an
+A bin icon deletes one item for good. Three kinds of row have it: a topic file
+on the Preplans tab, a research file on the Research tab, and an item (a
+deferred item or a learning) on the Activity tab. A row with an empty key has no bin icon: a topic file row with an
 empty `slug`. A deferred item and a failure log entry always have an id, so
 their bin icon always shows. The page has no undo and no trash. Use
 [Archive a run](#archive-a-run) for a pipeline run. The delete of items has
@@ -550,6 +575,7 @@ more rules in [Activity tab: items](#activity-tab-items).
 | Row | Bin tooltip | Delete removes | The page sends | The match |
 |---|---|---|---|---|
 | Preplan topic file | "Delete this preplan and its topic file" | The file `<repo>/.sdlc-v2/preplan/<slug>.md` | `slug` | The file name without `.md` |
+| Research file | "Delete this research file and its working folder" | The file `<repo>/.sdlc-v2/research/<slug>.md` and its notes folder `<slug>.notes` | `slug` | The file name without `.md` |
 | Deferred item, learning | "Delete this deferred item for good", "Delete this learning for good" | The files of the group in `<repo>/.sdlc-v2/items/` | `ids` | The item id |
 
 A delete is not a resolve. Its files are gone. Git restores them only when a
@@ -563,6 +589,10 @@ Delete preplan "<topic>"?
 This deletes the topic file: .sdlc-v2/preplan/<slug>.md
 You cannot undo this.
 
+Delete research "<topic>"?
+This deletes the research file <slug>.md and its working folder.
+You cannot undo this.
+
 Delete 1 item?
 
 Delete 64 items? 5 are not in git yet, so you cannot restore them.
@@ -571,8 +601,10 @@ Delete 1 item? It is not in git yet, so you cannot restore it.
 ```
 
 A topic file with the status `in progress` adds a fourth line: "A preplan
-session can still use this topic file." Any status can be deleted. The
-`<topic>` is the topic of the row, else the slug.
+session can still use this topic file." A research file with the status
+`in progress` adds the line "A research run can still use this file."
+Any status can be deleted. The `<topic>` is the topic of the row, else the
+slug.
 
 What Delete does:
 
@@ -585,12 +617,21 @@ What Delete does:
   the rule. A folder in the place of the topic file gets `BAD_REQUEST` too: the server
   does not remove a folder. A symbolic link is removed as a link, and its
   target stays.
+- **Research** — The slug follows the rules of the preplan slug, and it has
+  at most 240 bytes. The server removes the notes folder first, then the
+  research file, so a failure never leaves a folder with no file. A second
+  delete finishes the work. A folder in the place of the research file gets
+  `BAD_REQUEST`. A notes folder that resolves outside
+  `.sdlc-v2/research/` gets `BAD_REQUEST`, and the server removes nothing.
+  A symbolic link, as the file or as the notes folder, is removed as a link,
+  and its target stays.
 - **Item** — The server deletes the repeats first, then the root item. An id
   of a repeat closes the whole group. An id that has no file counts in
   `alreadyGone`. A file over 64 KiB goes into `failed`. The other items stay
   deleted.
 
-The preplan delete answers `200` with `{"deleted","alreadyGone","message"}`.
+The preplan delete and the research delete answer `200` with
+`{"deleted","alreadyGone","message"}`.
 `deleted` is `true` when this request removed the file. `alreadyGone` is
 `true` when no file matched, for example because another session removed it
 first. This is a success, not an error. The row leaves the page with the next
@@ -608,8 +649,8 @@ error of the delete itself has one of these codes:
 
 | Code | HTTP status | Cause | What to do |
 |---|---|---|---|
-| `BAD_REQUEST` | 400 | A field is missing. Or the slug is not a file name. Or the path of the topic file is a folder. | Reload the page. If a folder holds the path, remove the folder by hand. |
-| `DELETE_FAILED` | 500 | A read, a write, or a remove of the topic file failed. | Read the suggestion in the message. It names the permission to check, or the file to edit by hand. |
+| `BAD_REQUEST` | 400 | A field is missing. Or the slug is not a file name. Or the path of the topic file or the research file is a folder. Or a research notes folder resolves outside `.sdlc-v2/research/`. | Reload the page. If a folder holds the path, remove the folder by hand. |
+| `DELETE_FAILED` | 500 | A read, a write, or a remove of the topic file, the research file or its notes folder failed. | Read the suggestion in the message. It names the permission to check, or the file to edit by hand. |
 | `ITEM_INVALID` | 400 | An id has a wrong form, or the list is empty, or the list holds more than 500 ids. Or an item file has a bad header. | Reload the page. The request deletes nothing. |
 | `ITEM_GONE` | 404 | The item has no file (read and save). | Close the viewer. The item is closed. |
 | `ITEM_CHANGED` | 409 | The file changed after the page read it (save). | Read the new text, then apply the edit again. |
@@ -621,12 +662,13 @@ item: the second one gets `ITEM_CHANGED`. `items.Create` writes a new item and
 
 ## Change a preplan status, delete History rows, dismiss a wait
 
-Three more controls change a file on disk. The page has no undo for any of
+Four more controls change a file on disk. The page has no undo for any of
 them.
 
 | Control | Where | Question before the change | Route | The server changes |
 |---|---|---|---|---|
 | Status menu | Each row of the Preplans tab | None | `POST /api/preplan-status` | The `**Status:**` line of `<repo>/.sdlc-v2/preplan/<slug>.md` |
+| Status menu | Each `in progress` or `paused` row of the Research tab | None | `POST /api/research-status` | The `**Status:**` line of `<repo>/.sdlc-v2/research/<slug>.md` |
 | Delete selected | The History tab | One confirm | `POST /api/history-delete` | The matching lines of `<repo>/.sdlc-v2/history/runs.jsonl` |
 | Dismiss | The banner bar of the card of a lone wait, at the top of the feed | None | `POST /api/wait-dismiss` | One wait record in `<repo>/.sdlc-v2/evidence/attention/` |
 
@@ -660,6 +702,34 @@ The server answers `200` with `{"changed","status","message"}`. `changed` is
 `true` when this request rewrote the line. No lock exists: the preplan skill
 can write the same file, and the last write wins.
 
+On an error, the dialog shows the message and the suggestion, with a Close
+button. The menu goes back to the status of the last snapshot.
+
+### Change a research status
+
+The status of an `in progress` or `paused` row of the Research tab is a menu
+with the tooltip "Change the status of this research file". The menu lists
+`in progress` and `paused`. A row with any other status (`polishing`,
+`complete`, `partial`) shows the status as text and has no menu: the research
+skill and its check set those statuses, and the dashboard does not. A choice
+sends one request and asks no question.
+
+What the server does:
+
+- **Slug and status check** — The slug follows the rules of the
+  [research delete](#delete-an-item). The status must be `in progress` or
+  `paused`. Any other value gets `BAD_REQUEST`. The value `complete` gets a
+  message that only the research check sets it.
+- **Rewrite** — The same writer as the preplan status rewrites the
+  `**Status:**` line only. Every other byte of the file stays the same.
+- **Same status** — The server writes nothing. The answer is `200` with
+  `changed` set to `false`.
+- **Research file that the server does not rewrite** — A missing file, a
+  folder, and a symbolic link get `BAD_REQUEST`. A file with no
+  `**Status:**` line, and a file over the size limit, get `DELETE_FAILED`.
+
+The server answers `200` with `{"changed","status","message"}`. No lock
+exists: the research skill can write the same file, and the last write wins.
 On an error, the dialog shows the message and the suggestion, with a Close
 button. The menu goes back to the status of the last snapshot.
 
@@ -748,7 +818,7 @@ success, not an error.
 On an error, the dialog shows the message and the suggestion, and the card
 stays.
 
-### Errors of these three controls
+### Errors of these four controls
 
 An error leaves the row or the card on the page, and the
 menu goes back to the status of the last snapshot. After a failed History
@@ -760,8 +830,52 @@ when the server does not answer. The other errors of the routes are in
 
 | Code | HTTP status | Cause | What to do |
 |---|---|---|---|
-| `BAD_REQUEST` | 400 | A field is missing or breaks the rules above. Or the topic file, the History file, or a History line is gone. | Reload the page, then try again. |
-| `DELETE_FAILED` | 500 | A read, a write, or a remove failed. Or a file is larger than 8 MiB. Or a topic file has no `**Status:**` line in its first 4 KiB. Or `runs.jsonl` changed during two tries. | Read the suggestion in the message. It names the permission to check, or the file to edit by hand. |
+| `BAD_REQUEST` | 400 | A field is missing or breaks the rules above. Or the topic file, the research file, the History file, or a History line is gone. | Reload the page, then try again. |
+| `DELETE_FAILED` | 500 | A read, a write, or a remove failed. Or a file is larger than 8 MiB. Or a topic file or a research file has no `**Status:**` line. Or `runs.jsonl` changed during two tries. | Read the suggestion in the message. It names the permission to check, or the file to edit by hand. |
+
+## Stats tab
+
+The Stats tab shows numbers about past work for all registered repos. It is
+read only: it has no control that changes a file. The page reads
+`GET /api/stats` when you open the tab and shows the answer. The repo filter
+does not apply, so the tab always covers every registered repo. A linked
+worktree and its main repo give one row.
+
+Each block has one row for the total, then one row for each repo. The total
+pools the values of the readable repos: an average or a median of the total
+comes from the pooled values, not from the sum of the repo rows.
+
+| Block | What it shows | Where the numbers come from |
+|---|---|---|
+| Items | Deferred items: the share closed with the count, the open count, the open items over 30 days, the median age, the opened and closed items of the last 12 weeks as bars, and the oldest open items of severity high or critical | The files of `.sdlc-v2/items/` and the git history of that folder |
+| Pipelines | The count of ship runs and plan runs. One run counts one time | `.sdlc-v2/history/runs.jsonl` |
+| Skills | Each skill of the plugin, with the starts by you and the starts by another skill, and the date since the records exist | `.sdlc-v2/history/usage.jsonl` and the `SKILL.md` files of the plugin |
+| Phases | For each phase of a plan or ship run: the count of runs, the average and the median time, and the work and wait split | The `phases` of the rows of `runs.jsonl`. A row holds `wait_ms` when the wait log could be read at the end of the run |
+| Issues | The ship runs that hold issue counts, with the average and the median of the issues found, fixed and left open | The `issues` of the ship rows of `runs.jsonl` |
+
+The wait time of a phase comes from `.sdlc-v2/history/waits.jsonl`. The ship
+or plan run reads it once, when the run ends, and keeps the result in its
+history row. The tab never reads the wait file itself. The tab reads the 10000
+newest rows of `runs.jsonl`.
+
+What the page shows when data is missing:
+
+- **A block with no data** — The cells read `No data`. A skill that no one
+  started shows `Not used`.
+- **No git history** — The items block shows the open counts and leaves the
+  closed share, the weekly bars and the closed counts empty. The repo adds a
+  warning.
+- **A repo that cannot be read** — Its row shows the cause, for example
+  `Folder not found.` or `Run history not read: <cause>.`. A repo with a
+  partial read keeps the blocks that were read, and shows the cause under its
+  name. The other repos are not affected.
+- **An unreadable usage log** — The Skills block shows the cause in place of
+  the rows.
+
+The route answers `200` with `{"generatedAt","totals","repos"}`. Each entry
+of `repos` has `root`, `name`, `error`, `warnings` and `stats`. `stats` is
+`null` only when the repo folder cannot be read. A block with no source is
+`null`, and an empty list is `[]`, never `null`.
 
 ## Setup tab
 
@@ -1368,7 +1482,9 @@ port = 7385         # 1024-65535, loopback only
 | `<repo>/.sdlc-v2/reports/*` | ship, execute | run reports. Clear cache class `orphan-reports` deletes the ones that no run owns |
 | `<repo>/.sdlc-v2/items/*.md` | ship_state `defer` and `deferred_add`; `learnings_log`; `mcp_failure_record`; server | item files: deferred items and failure log entries. The server edits and deletes them (see [Activity tab: items](#activity-tab-items)) |
 | `<repo>/.sdlc-v2/preplan/<slug>.md` | plan_support `preplan_context`, `preplan_check` and `preplan_write`; server | preplan topic files. The server deletes one file (see [Delete an item](#delete-an-item)) or rewrites its `**Status:**` line (see [Change a preplan status](#change-a-preplan-status)) |
+| `<repo>/.sdlc-v2/research/<slug>.md`, `<slug>.notes/` | research tool; server | research files and their notes folders. The server deletes a file with its notes folder (see [Delete an item](#delete-an-item)) or rewrites its `**Status:**` line (see [Change a research status](#change-a-research-status)) |
 | `<repo>/.sdlc-v2/history/runs.jsonl` | ship_state `history_record` and `fail`; plan_mark `done`; server | run history. The server rewrites it without the checked rows (see [Delete History rows](#delete-history-rows)) |
+| `<repo>/.sdlc-v2/history/usage.jsonl`, `<repo>/.sdlc-v2/history/waits.jsonl` | skill usage hook, attention hooks | skill starts, and waits for the user with session starts and ends. The Stats tab reads `usage.jsonl`. The run history keeps the wait time of each phase (see [Stats tab](#stats-tab)) |
 | `<repo>/.sdlc-v2/evidence/attention/*.json` | hooks `block-askuserquestion-auto`, `record-permission-wait`; server | one record for each open wait. The server deletes one record (see [Dismiss a wait](#dismiss-a-wait)) |
 | `<repo>/.sdlc-v2/config.toml` | setup tools; server | project config. The server rewrites the changed keys (see [Setup tab](#setup-tab)) |
 | `<repo>/.github/scripts/*.cjs`, `<repo>/.github/workflows/*.yml` | `scaffold_ci`; server | CI script files. A save of the `version` section creates each missing file, except when releases are off. It does not change an existing file (see [Save](#save)) |
@@ -1379,12 +1495,12 @@ port = 7385         # 1024-65535, loopback only
 `~/.sdlc-cache` is `paths.CacheDir()`: `$SDLC_CACHE_DIR` when set, else the
 user's home directory, shared with `sdlc-launcher.sh`. `dashboard.Dir()`
 joins `dashboard` onto that root for the first three paths above. The last
-thirteen paths do not live under `~/.sdlc-cache/dashboard/`. See
+fifteen paths do not live under `~/.sdlc-cache/dashboard/`. See
 [Archive a run](#archive-a-run), [Clear cache files](#clear-cache-files),
 [Delete an item](#delete-an-item),
 [Change a preplan status](#change-a-preplan-status),
 [Delete History rows](#delete-history-rows), and
-[Dismiss a wait](#dismiss-a-wait), and [Setup tab](#setup-tab) for the rules of the last thirteen paths.
+[Dismiss a wait](#dismiss-a-wait), and [Setup tab](#setup-tab) for the rules of the last fifteen paths.
 
 - **`server.json`** is written once the listener binds and is removed when
   the server stops — but only by the process whose own PID still matches
@@ -1415,14 +1531,15 @@ names pass. On its own, this check does **not** stop a cross-origin `POST`
 from a browser tab open on another site: a page can issue a request that
 correctly targets `127.0.0.1:<port>` and still originate from anywhere.
 
-Eleven `POST` routes change files: `POST /api/stop`, `POST /api/run-archive`,
+13 `POST` routes change files: `POST /api/stop`, `POST /api/run-archive`,
 `POST /api/cache-clear`, `POST /api/preplan-delete`, `POST /api/item-save`,
 `POST /api/item-delete`, `POST /api/preplan-status`,
+`POST /api/research-delete`, `POST /api/research-status`,
 `POST /api/history-delete`, `POST /api/wait-dismiss`, `POST /api/setup-save`
 and `POST /api/setup-create`. Each one checks the
 Origin and the token. Every other route is `GET`, including the read-only
 `GET /api/item`, `GET /api/run-detail`, `GET /api/session-detail`,
-`GET /api/setup-fields` and `GET /api/setup-state`.
+`GET /api/stats`, `GET /api/setup-fields` and `GET /api/setup-state`.
 `GET /` additionally serves `index.html` with its `{{SDLC_TOKEN}}` placeholder
 replaced by this server start's token (`Cache-Control: no-store`, so the
 token is never cached) — only a client that has actually loaded the page has
@@ -1462,6 +1579,8 @@ has no body, so it skips these two checks.
 | `POST /api/item-save` | Saves the text, and for a deferred item the priority, of one item. See [Activity tab: items](#activity-tab-items). | Origin, token, JSON content type, body of 256 KiB or less. The body is `{"repo", "id", "version", "body", "priority"}`. `repo`, `id`, `version` and `body` are required, and `body` is not empty and has at most 32 KiB. `priority` is `high`, `medium` or `low`, and an absent value keeps the stored one. The body of the request holds no other field. A `version` that differs from the file gets `409` and changes nothing. |
 | `POST /api/item-delete` | Deletes the files of 1 to 500 items. See [Activity tab: items](#activity-tab-items). | Origin, token, JSON content type, body of 64 KiB or less. The body is `{"repo", "ids"}`. Both are required. An absent or empty list, a bad id, or more than 500 ids gets `400` with `ITEM_INVALID` and deletes nothing. A repeated id counts one time. An id with no file counts in `alreadyGone`. |
 | `POST /api/preplan-status` | Sets the `**Status:**` line of one preplan topic file. See [Change a preplan status](#change-a-preplan-status). | Origin, token, JSON content type, body of 8 KiB or less. The body is `{"repo", "slug", "status"}`. All are required. `status` is `in progress`, `ready for plan`, `paused` or `planned`. |
+| `POST /api/research-delete` | Deletes one research file and its notes folder. See [Delete an item](#delete-an-item). | Origin, token, JSON content type, body of 8 KiB or less. The body is `{"repo", "slug"}`. Both are required. `slug` has at most 240 bytes. |
+| `POST /api/research-status` | Sets the `**Status:**` line of one research file. See [Change a research status](#change-a-research-status). | Origin, token, JSON content type, body of 8 KiB or less. The body is `{"repo", "slug", "status"}`. All are required. `status` is `in progress` or `paused`. |
 | `POST /api/history-delete` | Deletes the `runs.jsonl` lines that match the keys. See [Delete History rows](#delete-history-rows). | Same. The body is `{"repo", "rows"}`. `rows` holds 1 to 50 keys `{"kind", "branch", "endedAt"}`. `repo`, `rows`, and `kind` and `endedAt` of each key are required. |
 | `POST /api/wait-dismiss` | Deletes one wait record. See [Dismiss a wait](#dismiss-a-wait). | Same. The body is `{"repo", "kind", "sessionId", "toolUseId"}`. `repo`, `kind` and `sessionId` are required. `kind` is `question` or `permission`. A question needs `toolUseId`. A permission has none. |
 | `POST /api/setup-save` | Saves the changed fields, the guardrail changes and the instruction lists of the Setup form. See [Setup tab](#setup-tab). | Origin, token, JSON content type, body of 1 MiB or less. The body is `{"repo", "changes", "targets", "guardrails", "instructions"}`. `repo` is required. A save needs at least one entry in `changes`, `guardrails` or `instructions`. |
@@ -1469,6 +1588,7 @@ has no body, so it skips these two checks.
 | `GET /api/item?repo=…&id=…` | Returns the full text, the fields and the `version` of one item. See [Detail viewer](#detail-viewer). | No Origin check and no token: the route only reads, like `GET /api/snapshot`. `repo` and `id` are required, as for `run-detail`. A missing file gets `404` with `ITEM_GONE`. |
 | `GET /api/run-detail?repo=…&id=…` | Returns the full steps and issues of one run. See [Detail on open](#detail-on-open). | No Origin check and no token: the route only reads. `repo` and `id` are required. `id` is at most 256 bytes and `repo` is at most 4096 bytes. A longer value gets `400` with the code `BAD_REQUEST`. |
 | `GET /api/session-detail?repo=…&id=…` | Returns the timeline and command groups of one session. | Same as `run-detail`. |
+| `GET /api/stats` | Returns the stats of every registered repo: `{"generatedAt","totals","repos"}`. See [Stats tab](#stats-tab). | No Origin check and no token: the route only reads, like `GET /api/snapshot`. It takes no query. It writes nothing. |
 | `GET /api/setup-fields` | Returns the setup sections and the fields of each one. | No Origin check and no token: the route only reads. |
 | `GET /api/setup-state?repo=…` | Returns the config state and the values of one repo. | Same as `run-detail`. `repo` is required. |
 
@@ -1483,15 +1603,15 @@ with a wrong method (`405`) answer with plain text. The Setup routes add more co
 
 | Status | Code | Cause | Route |
 |---|---|---|---|
-| 403 | `FORBIDDEN_ORIGIN`, `FORBIDDEN_TOKEN` | The Origin or the token check failed | The eleven `POST` routes |
+| 403 | `FORBIDDEN_ORIGIN`, `FORBIDDEN_TOKEN` | The Origin or the token check failed | The 13 `POST` routes |
 | 415 | `BAD_CONTENT_TYPE` | The content type is not `application/json` | Archive, clear, delete, item routes, status, dismiss, setup save, setup create |
 | 413 | `BODY_TOO_LARGE` | The body is over 8 KiB. For item delete, the body is over 64 KiB. For setup save, the body is over 1 MiB. For item save, the body is over 256 KiB. | Archive, clear, delete, item routes, status, dismiss, setup save, setup create |
 | 400 | `BAD_BODY` | The server could not read the body | Archive, clear, delete, item routes, status, dismiss, setup save, setup create |
-| 400 | `BAD_REQUEST` | The body is not a JSON object of the shape of the route. Or `repo` or `runId` is missing (archive). Or `repo` is missing (clear). Or `repo` or `slug` is missing, or `slug` is not a file name, or the topic path is a folder (preplan delete). Or `repo` or `id` is missing (`GET /api/item`). Or `repo` or `id` is missing or too long (run detail, session detail). Or the `slug` or the `status` breaks a rule, or the topic file is gone, a folder or a link (preplan status). Or `rows` is empty or holds more than 50 keys, a key is not valid, or a key matches no line (History delete). Or `kind`, `sessionId` or `toolUseId` breaks a rule (wait dismiss). Or `repo` is missing, or a Setup save breaks a request rule of [Save](#save) (setup save). Or `repo` is missing (setup state, setup create). | Archive, clear, delete, item routes, status, dismiss, run detail, session detail, setup state, setup save, setup create |
+| 400 | `BAD_REQUEST` | The body is not a JSON object of the shape of the route. Or `repo` or `runId` is missing (archive). Or `repo` is missing (clear). Or `repo` or `slug` is missing, or `slug` is not a file name, or the topic path or the research path is a folder, or a research notes folder resolves outside `.sdlc-v2/research/` (preplan delete, research delete). Or `repo` or `id` is missing (`GET /api/item`). Or `repo` or `id` is missing or too long (run detail, session detail). Or the `slug` or the `status` breaks a rule, or the topic file or the research file is gone, a folder or a link (preplan status, research status). Or `rows` is empty or holds more than 50 keys, a key is not valid, or a key matches no line (History delete). Or `kind`, `sessionId` or `toolUseId` breaks a rule (wait dismiss). Or `repo` is missing, or a Setup save breaks a request rule of [Save](#save) (setup save). Or `repo` is missing (setup state, setup create). | Archive, clear, delete, item routes, status, dismiss, run detail, session detail, setup state, setup save, setup create |
 | 404 | `REPO_NOT_FOUND` | `repo` is not a repo that the page shows. | Archive, clear, delete, item routes, status, dismiss, run detail, session detail, setup state, setup save, setup create |
-| 500 | `NOT_CONFIGURED` | The server runs without the function of the route. This is a wiring defect. | Archive, clear, delete, item routes, status, dismiss, run detail, session detail, setup fields, setup state, setup save, setup create |
+| 500 | `NOT_CONFIGURED` | The server runs without the function of the route. This is a wiring defect. | Archive, clear, delete, item routes, status, dismiss, run detail, session detail, stats, setup fields, setup state, setup save, setup create |
 | 500 | `CLEAR_FAILED` | Clear cannot read the repo folder | Clear |
-| 500 | `DELETE_FAILED` | The file could not be read or written. The suggestion names the fix. | Delete (preplan), status, dismiss |
+| 500 | `DELETE_FAILED` | The file could not be read or written. The suggestion names the fix. | Delete (preplan, research), status, dismiss |
 | 400 | `ITEM_INVALID` | An item id has a wrong form, a list of ids is empty or too long, a save breaks a rule of the body, or the item file has a bad header | Item routes |
 | 404 | `ITEM_GONE` | The item has no file | Item read, item save |
 | 409 | `ITEM_CHANGED` | The file changed after the page read it. The save changes nothing. | Item save |
@@ -1681,6 +1801,37 @@ flowchart LR
   classDef new fill:#1f7a3a,stroke:#0b3d1c,color:#ffffff,stroke-width:2px
   classDef changed fill:#8a6d00,stroke:#4a3a00,color:#ffffff,stroke-width:2px
 ```
+
+### Changed flow 7 (seven tabs, Research box, Stats tab)
+
+```mermaid
+flowchart TB
+  subgraph Before
+    direction TB
+    B1[Five tabs] --> B2[Activity tab with a Preplans box]
+    B2 --> B3[Snapshot frame draws again the Pipelines and History tabs]
+  end
+  subgraph After
+    direction TB
+    A1[Seven tabs: Research and Stats added]:::changed --> A2[Activity tab with Preplans and Research boxes]:::changed
+    A2 --> A3[Snapshot frame also draws again the Activity boxes]:::changed
+    A1 --> A4[Stats tab reads the stats route]:::new
+  end
+  Before ~~~ After
+  classDef new fill:#1f7a3a,stroke:#0b3d1c,color:#ffffff,stroke-width:2px
+  classDef changed fill:#8a6d00,stroke:#4a3a00,color:#ffffff,stroke-width:2px
+```
+
+Before:
+1. The page has five tabs.
+2. The Activity tab has a Preplans box.
+3. A snapshot frame does not draw the Activity boxes again.
+
+After:
+1. The page has seven tabs. Research and Stats are new (changed).
+2. The Activity tab has a Preplans box and a Research box (changed).
+3. A snapshot frame draws the Activity boxes again (changed).
+4. The Stats tab reads the stats route when the user opens it (new).
 
 ## T3 Code
 
@@ -1941,8 +2092,9 @@ collector reads the data, and the tool action that writes it.
 | `repos[].sessions[].commandGroups` | Absent in the page snapshot. `GET /api/session-detail` returns it. One `{label, programs[], count, share, majority, lastAt}` for each command group, over every command of the session, not only the newest 50 events. The largest group comes first. `[]` in the detail when the session has no command, never `null`. See [Session command groups](#session-command-groups). | Collector, derived from the command entries of the evidence files |
 | `repos[].deferred[]` | The open deferred items of `.sdlc-v2/items/`, high priority first, then oldest first. Each item has `id`, `priority`, `description`, `created`, `source`, `severity`, `file`, `line`, `reason`, `repeats`, `repeatIds` and `inGit`. `repeats` counts the later items that repeat this one, and `repeatIds` lists their ids, oldest first. `inGit` is `true` when the last commit of the branch holds every file of the group, repeats included. A value that the record lacks is `""`, or `0` for `line`, never `null`. A `description` of more than 2000 characters is cut to 2000 characters, then `…`. `GET /api/item` returns the full text. | ship_state `defer` and `deferred_add`; execute_state `issue-draft` |
 | `repos[].learnings[]` | Every failure log entry of `.sdlc-v2/items/`, the newest first. Each entry has `id`, `created`, `date`, `heading`, `runId`, `branch`, `repeats`, `repeatIds` and `inGit`, as for `repos[].deferred[]`. The full text comes from `GET /api/item`. | `learnings_log`; `mcp_failure_record` |
-| `repos[].warnings` | Read problems that do not block an archive: an unread preplan folder or topic file, a `**Started:**` line that does not parse, a count of topic files older than the newest 100, an unread `runs.jsonl` or execute state for plan times, an unread attention folder (`Attention folder unread: ...`), a count of open waits older than the newest 50 lone waits (`N older open waits not shown`), a topic file of more than 262144 bytes (256 KiB) (`Preplan <slug> summary not read: the file is <n> bytes, the limit is 262144 bytes`, where `<n>` is the size of the file), a link to a regular file in place of a topic file (`Preplan <slug> summary not read: not a regular file`), a summary read that failed (`Preplan <slug> summary not read: <error>`, where `<error>` is the error text of the operating system). Each of these three `summary not read` warnings keeps the row and sets all six `unread` names of `repos[].preplans[]`. `[]` when none, never `null`. | Collector, derived |
+| `repos[].warnings` | Read problems that do not block an archive: an unread preplan folder or topic file, a `**Started:**` line that does not parse, a count of topic files older than the newest 100, an unread `runs.jsonl` or execute state for plan times, an unread attention folder (`Attention folder unread: ...`), a count of open waits older than the newest 50 lone waits (`N older open waits not shown`), a topic file of more than 262144 bytes (256 KiB) (`Preplan <slug> summary not read: the file is <n> bytes, the limit is 262144 bytes`, where `<n>` is the size of the file), a link to a regular file in place of a topic file (`Preplan <slug> summary not read: not a regular file`), a summary read that failed (`Preplan <slug> summary not read: <error>`, where `<error>` is the error text of the operating system). An unread research folder (`Research folder not read: <error>`). Each of these three `summary not read` warnings keeps the row and sets all six `unread` names of `repos[].preplans[]`. `[]` when none, never `null`. | Collector, derived |
 | `repos[].preplans[]` | The newest 100 `.md` files of `.sdlc-v2/preplan/`, newest first, ties by slug. Each item has `slug` (the file name without `.md`), `topic`, `status`, `path`, `updatedAt` (the change time of the file), `durationMs`, `goal`, `live`, `kept`, `dropped`, `lastCheckAt`, `openQuestions`, `gaps`, `smallestCut`, and `unread`. The collector finds `topic`, `status`, and the Started line in the first 4 KiB (4096 bytes) of each file. It ignores the rest of the file for these three. It reads the whole file for the summary fields (`goal` to `unread`), up to 256 KiB (262144 bytes). A file of more than 256 KiB is not read: the row stays, all six `unread` names are set, and the file adds one warning (see `repos[].warnings`). A file that went away after the head read has no row and adds no warning. `topic` is the text after `# Preplan:`, else the slug. `status` is the text after `**Status:**`, else `""`. Both are redacted and cut at 120 characters, like the timeline text. `durationMs` is a number of milliseconds, always present: the change time of the file minus the UTC RFC 3339 time on the `**Started:**` line. A status change or any other edit moves the change time, so the value grows with each change; it is not the time spent on the topic. It is `0` when the file has no Started line, when the line does not parse, or when the start is equal to or later than the change time. A line that does not parse also adds the warning `Preplan <slug> start time not read: "<text>" (expected RFC 3339; duration shown as 0)`. A missing line adds no warning. `[]` when none, never `null`. `goal` is the first sentence of `## Goal` (the text of its first paragraph up to the first period followed by a space, else the whole first paragraph), redacted and cut at 120 characters, and `""` when the section is absent or empty. `live`, `kept`, and `dropped` count the rows of the `## Decisions` table. `live` is every row that starts with neither `Dropped:` nor `Moved:`. `kept` is the live rows whose Reason holds `Kept with warning:`. `dropped` is the rows that start with `Dropped:`. A `Moved:` row is in no count. `lastCheckAt` is the `Last check:` time of the `**Guardrail check:**` line, as a UTC RFC 3339 time, and `""` when unread or never checked. The collector finds that line in the first 4 KiB of the file and ignores the rest of the file for it. `openQuestions` is the number of bullets in `## Open questions`, and `0` when the section is absent. `gaps` names each skeleton section that is absent or empty, without `## `. `smallestCut` is `set` when `## Decisions` has a valid `Smallest cut:` line, else `not set`. `unread` lists the parts that the collector did not read or that failed the check, in this order: `goal`, `proposals` (`live`, `kept`, and `dropped`), `smallestCut`, `lastCheck` (`lastCheckAt`), `openQuestions`, and `gaps`. A section fails the check when its body breaks a rule of the format check that `preplan_write` uses (see [Format rules](skills/preplan/topic-file.md#format-rules)). `lastCheck` is also unread when the `**Guardrail check:**` line in the first 4 KiB has no valid `Last check:` time, or when the file holds the legacy `## Guardrail check` section. A file with no `**Guardrail check:**` line in the first 4 KiB and no legacy section was never checked: `lastCheck` is not unread and `lastCheckAt` is `""`. A check line that starts after the first 4 KiB counts as no line, as it does for `preplan_check`. A code fence that is open at the end of the file hides each `## ` heading after it. Then `gaps` is unread, and so is each part whose heading is not found: `goal`, `proposals` with `smallestCut`, or `openQuestions`. An absent heading with no open fence is not unread: its fields keep their empty values. The field of an unread part is empty: `""`, `0`, `[]`, or `not set`. `gaps` and `unread` are `[]` when empty, never `null`. | plan_support `preplan_context` (skeleton and Started line), then the preplan skill through `preplan_write` and `preplan_check` |
+| `repos[].research[]` | The newest 100 `.md` files of `.sdlc-v2/research/`, newest change first, ties by slug (the later name first). A notes folder (`<slug>.notes`), a folder, a link and any other file that is not regular have no row. Each item has `slug` (the file name without `.md`, so a file with a suffix such as `.2` is its own row), `topic`, `status`, `startedAt`, `caller` and `unread`. The collector reads only the head of each file (the first 4 KiB). `topic` is the text of the first `# ` title, else the slug. `status` is the text after `**Status:**`. `startedAt` is the text after `**Started:**`. `caller` is the text after `**Caller:**`, and `""` when the file has none. The first line of each kind wins, and a line inside a code fence does not count. Each value is redacted and cut at 120 characters, like the timeline text. `unread` is `true` when the head has no status line or no started line: the row then keeps the file name as its topic and the page shows `summary unreadable`. A folder that cannot be listed gives `[]` and one warning (see `repos[].warnings`). A missing folder gives `[]` and no warning. `[]` when none, never `null`. | Collector, derived from the research tool |
 | `pipelines[].planStartedAt` | Ship blocks only: `linkedPlan.startedAt` of the ship state, else the `started_at` of the joined plan row (see [How runs join a ship block](#how-runs-join-a-ship-block)). Absent when no plan is linked. | ship_state `complete-step` of `execute` (`linkedPlan`); plan_mark `done` (the plan row) |
 
 **Interrupted run or malformed harden record.** A harden run writes a

@@ -35,7 +35,7 @@ A small change (2-3 files) gets a lightweight plan: no exploration and no review
 | Step | Actor | What it does | Hands over | Optional | When |
 |---|---|---|---|---|---|
 | Step 0: Mode and setup | skill | Detects plan mode, gathers the requirements, runs the OpenSpec gate check, routes the plan by scope and writes the plan file skeleton. Then shows the start card. | The plan file skeleton and the routing | no | always |
-| Step 1: Requirements and exploration | agent | Asks the discovery questions and explores the codebase with background explorers. Records each topic file path and topic name for the Step 7 mark. | The recorded requirements and findings | no | always. A lightweight plan (2-3 files) skips the exploration |
+| Step 1: Requirements and exploration | agent | Asks the discovery questions and explores the codebase with background explorers. Runs `/sdlc:research` for a requirement that needs outside facts. Records each topic file path and topic name for the Step 7 mark. | The recorded requirements and findings | no | always. A lightweight plan (2-3 files) skips the exploration |
 | Step 2: Decompose into tasks | skill | Splits the requirements into tasks with complexity, risk and dependencies. | The task list in the plan file | no | always |
 | Step 3: Critique the plan | agent | Checks the plan with the gate checks and the review lanes. | A list of issues | no | always |
 | Step 4: Improve and approve | skill | Fixes the issues of Step 3 and shows the plan to the user. | The revised plan | no | always |
@@ -106,6 +106,7 @@ When two files contradict each other, it asks one question for each conflict.
 ## Related skills
 
 - [/sdlc:preplan](preplan.md): shape an idea into a topic file before the plan run.
+- [/sdlc:research](research.md): answer a question about outside facts with a checked research file. Step 1 calls it.
 - [/sdlc:verify-requirements](verify-requirements.md): check the requirements before a plan run.
 - [/sdlc:execute](execute.md): take the plan file and implement it wave by wave.
 - [/sdlc:ship](ship.md): run the plan file through the full pipeline, with `/sdlc:execute` as the first step.
