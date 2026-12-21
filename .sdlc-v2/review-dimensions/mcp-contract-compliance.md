@@ -113,6 +113,7 @@ and `mcp-output-drives-behavior` guardrails.
   or how to confirm the work is done. An untyped `errors.New` or
   `fmt.Errorf` return for this outcome, or reliance on the
   `defaultRecovery` fallback, is a finding.
+- An `*Out` that states a refusal, a failed check or an unknown result in a verdict field (`ok`, a status, a `Details` text) and not as a typed error MUST set `Next` to a recovery step for each cause that reaches the value. A cause with no step is a finding. A diff that widens what a verdict value means (a new cause for `ok` false, a new status member) MUST update, in the same change, the `jsonschema_description` of the field, the description of each input that selects it, and each reader of the value. A test per cause calls the registered tool and asserts the whole `Next`. This extends the no-op bullet above, which covers empty outcomes and not failed verdicts. Example: a tag-ancestry check whose git-error and unknown-tag outcomes returned `ok` false with a `Details` text and no recovery step, after `ok` was widened to cover them.
 - A `Suggestion` MUST name a recovery action the caller can perform. The named
   tool or action MUST accept the input that failed and MUST be able to change
   the failing condition. A `Suggestion` that sends the caller to a tool that
