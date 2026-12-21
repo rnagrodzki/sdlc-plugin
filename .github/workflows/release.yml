@@ -47,3 +47,35 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GORELEASER_CURRENT_TAG: ${{ github.ref_name }}
+
+  # Moves the stable and rc branches to this tag. It runs after goreleaser, so a
+  # branch never names a version whose binary is absent. The push needs the
+  # release App: the App is on the bypass list of the channel branch rulesets.
+  move-channel-branches:
+    needs: goreleaser
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read # the push uses the App token
+    concurrency:
+      group: channel-branches
+      cancel-in-progress: false
+    steps:
+      - name: Require the release App
+        if: ${{ vars.RELEASE_APP_CLIENT_ID == '' }}
+        run: |
+          echo "::error::Set vars.RELEASE_APP_CLIENT_ID. GITHUB_TOKEN cannot force-push protected branches."
+          exit 1
+
+      - id: release-token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          token: ${{ steps.release-token.outputs.token }}
+
+      - name: Move the channel branches
+        run: node .github/scripts/move-channel-branches.cjs "$GITHUB_REF_NAME"
