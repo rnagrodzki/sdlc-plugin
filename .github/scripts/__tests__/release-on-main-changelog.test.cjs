@@ -33,7 +33,8 @@ function mkTmpDir(prefix) {
 }
 
 function initGitRepo(dir) {
-  execSync('git init -q', { cwd: dir });
+  // Name the branch: the tests read origin/main, and a CI runner defaults to master.
+  execSync('git init -q -b main', { cwd: dir });
   execSync('git config user.email "test@example.com"', { cwd: dir });
   execSync('git config user.name "Test"', { cwd: dir });
   fs.writeFileSync(path.join(dir, 'file.txt'), 'x', 'utf8');
