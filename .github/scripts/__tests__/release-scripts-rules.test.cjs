@@ -7,6 +7,8 @@
  *     Go test TestPrReleaseFindNextRC also runs).
  *   - A git or gh failure is reported with its cause. It never reads as
  *     "tag absent" or "no merged PR".
+ *   - The release-commit helpers have the same source text in
+ *     release-on-main.cjs and promote-release.cjs.
  */
 
 const { test, describe } = require('node:test');
@@ -78,6 +80,31 @@ function writeConfig(dir) {
   fs.writeFileSync(path.join(dir, '.sdlc-v2', 'config.toml'),
     '[version]\n[version.tag]\nenabled = true\nprefix = "v"\n');
 }
+
+describe('release-commit helpers are the same in release-on-main and promote-release', () => {
+  const source = (name) => fs.readFileSync(path.join(__dirname, '..', name), 'utf8');
+
+  /** The one block that starts with `start` at a line start and ends with `end`. */
+  function block(script, start, end) {
+    const parts = source(script).split(`\n${start}`);
+    assert.equal(parts.length, 2, `${script}: want one "${start}", got ${parts.length - 1}`);
+    const stop = parts[1].indexOf(end);
+    assert.notEqual(stop, -1, `${script}: no end of "${start}"`);
+    return start + parts[1].slice(0, stop + end.length);
+  }
+
+  for (const [start, end] of [
+    ['const RELEASE_SOURCE_TRAILER = ', ';\n'],
+    ['const RELEASE_CHAIN_MAX_HOPS = ', ';\n'],
+    ['function replaceVersion(', '\n}\n'],
+    ['function createReleaseCommit(', '\n}\n'],
+    ['function resolveSourceCommit(', '\n}\n'],
+  ]) {
+    test(start.trim(), () => {
+      assert.equal(block('promote-release.cjs', start, end), block('release-on-main.cjs', start, end));
+    });
+  }
+});
 
 describe('one RC tag rule', () => {
   assert.ok(ROWS.length > 0);

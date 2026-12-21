@@ -6,11 +6,18 @@
  *
  * Deletes the Release object only — never passes `--cleanup-tag` to
  * `gh release delete`, so git tags are never removed. Drafts are left alone
- * (not real releases yet, no assets to reclaim from a scheduled sweep).
+ * (not real releases yet, no assets to reclaim from a scheduled sweep), and so
+ * are releases whose tag `parseReleaseTag` refuses.
+ *
+ * Stable and RC releases are counted apart:
+ *   - stable: the newest keepStable are kept, the rest are deleted.
+ *   - RC whose base is at or below the highest stable version: deleted (the
+ *     series is closed, also when its own final release was pruned earlier).
+ *   - RC of an open series: the newest keepRc are kept, the rest are deleted.
  *
  * Usage:
- *   node .github/scripts/release-cleanup.cjs [keepCount]
- *   keepCount defaults to 10.
+ *   node .github/scripts/release-cleanup.cjs [keepStable] [keepRc]
+ *   keepStable defaults to 10, keepRc defaults to 5.
  *
  * Requires the `gh` CLI, authenticated (GH_TOKEN/GITHUB_TOKEN in env).
  * Uses only Node.js built-in modules. No npm install required.
@@ -19,21 +26,46 @@
 'use strict';
 
 const { execFileSync } = require('node:child_process');
+const { parseReleaseTag, compareReleaseVersions } = require('./release-tags.cjs');
 
 const DEFAULT_KEEP_COUNT = 10;
+const DEFAULT_KEEP_RC_COUNT = 5;
+
+const newestFirst = (a, b) => new Date(b.createdAt) - new Date(a.createdAt);
 
 /**
- * Pick which releases to delete: sort by createdAt (newest first), keep the
- * first keepCount, return the rest. Drafts are excluded from both the kept
- * and deleted sets — they carry no published assets to reclaim.
+ * Pick which releases to delete. Drafts and tags that parseReleaseTag refuses
+ * are kept. Stable releases and RC releases of open series are each trimmed to
+ * their own newest-N pool; RC releases of closed series are all deleted.
  * @param {{tagName: string, createdAt: string, isDraft: boolean}[]} releases
- * @param {number} keepCount
+ * @param {{keepStable: number, keepRc: number}} keep
  * @returns {{tagName: string, createdAt: string, isDraft: boolean}[]}
  */
-function selectReleasesToDelete(releases, keepCount) {
-  const published = releases.filter(r => !r.isDraft);
-  const sorted = [...published].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-  return sorted.slice(keepCount);
+function selectReleasesToDelete(releases, { keepStable, keepRc }) {
+  const stable = [];
+  const rc = [];
+  for (const r of releases) {
+    if (r.isDraft) continue;
+    const parsed = parseReleaseTag(r.tagName);
+    if (!parsed) continue;
+    (parsed.rc === null ? stable : rc).push({ release: r, base: parsed.base });
+  }
+
+  let highestStable = null;
+  for (const { base } of stable) {
+    if (highestStable === null || compareReleaseVersions(base, highestStable) > 0) highestStable = base;
+  }
+
+  const stableReleases = stable.map(e => e.release).sort(newestFirst);
+  const closedRc = [];
+  const openRc = [];
+  for (const { release, base } of rc) {
+    const closed = highestStable !== null && compareReleaseVersions(base, highestStable) <= 0;
+    (closed ? closedRc : openRc).push(release);
+  }
+  openRc.sort(newestFirst);
+
+  return [...stableReleases.slice(keepStable), ...closedRc, ...openRc.slice(keepRc)];
 }
 
 function listReleases() {
@@ -49,21 +81,27 @@ function deleteRelease(tagName) {
 }
 
 function main() {
-  const keepCount = process.argv[2] ? Number(process.argv[2]) : DEFAULT_KEEP_COUNT;
-  if (!Number.isInteger(keepCount) || keepCount < 0) {
+  const keepStable = process.argv[2] ? Number(process.argv[2]) : DEFAULT_KEEP_COUNT;
+  if (!Number.isInteger(keepStable) || keepStable < 0) {
     process.stderr.write(`Invalid keepCount: ${process.argv[2]}\n`);
+    process.exit(1);
+  }
+  const keepRc = process.argv[3] ? Number(process.argv[3]) : DEFAULT_KEEP_RC_COUNT;
+  if (!Number.isInteger(keepRc) || keepRc < 1) {
+    process.stderr.write('Invalid keepRc: expected a whole number of 1 or more\n');
     process.exit(1);
   }
 
   const releases = listReleases();
-  const toDelete = selectReleasesToDelete(releases, keepCount);
+  const toDelete = selectReleasesToDelete(releases, { keepStable, keepRc });
+  const summary = `${releases.length} release(s) found, keeping ${keepStable} stable and ${keepRc} open-series RC.`;
 
   if (toDelete.length === 0) {
-    console.log(`${releases.length} release(s) found, keeping ${keepCount}. Nothing to delete.`);
+    console.log(`${summary} Nothing to delete.`);
     return;
   }
 
-  console.log(`${releases.length} release(s) found, keeping ${keepCount}. Deleting ${toDelete.length}:`);
+  console.log(`${summary} Deleting ${toDelete.length}:`);
   for (const r of toDelete) {
     console.log(`  ${r.tagName} (created ${r.createdAt})`);
     deleteRelease(r.tagName);
@@ -75,4 +113,4 @@ function main() {
 // this file as a module (e.g. from tests) must not trigger a live CI run.
 if (require.main === module) { main(); }
 
-module.exports = { selectReleasesToDelete, DEFAULT_KEEP_COUNT };
+module.exports = { selectReleasesToDelete, DEFAULT_KEEP_COUNT, DEFAULT_KEEP_RC_COUNT };

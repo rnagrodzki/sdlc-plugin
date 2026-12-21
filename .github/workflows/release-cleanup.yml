@@ -1,6 +1,8 @@
-# Deletes old GitHub Releases (and their binary assets) to reclaim storage,
-# keeping the 10 most recent. Never passes --cleanup-tag, so git tags are
-# never removed — see release-cleanup.cjs.
+# Deletes old GitHub Releases (and their binary assets) to reclaim storage.
+# Stable and RC releases are counted apart: the 10 newest stable releases and
+# the 5 newest RC releases of open series are kept, and every RC whose base is
+# at or below the highest stable version is deleted. Never passes
+# --cleanup-tag, so git tags are never removed — see release-cleanup.cjs.
 #
 # Release deletion is not a branch-ref operation, so it is unaffected by the
 # "Main" ruleset (see docs on release-on-main.cjs / promote-release.cjs's
@@ -29,6 +31,6 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Delete old releases
-        run: node .github/scripts/release-cleanup.cjs 10
+        run: node .github/scripts/release-cleanup.cjs 10 5
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
