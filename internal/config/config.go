@@ -311,6 +311,9 @@ type VersionFileConfig struct {
 	Enabled  bool   `json:"enabled" toml:"enabled"`
 	Path     string `json:"path" toml:"path"`
 	FileType string `json:"fileType" toml:"fileType"`
+	// ReleaseCommit puts each release tag on a release commit that sets the
+	// version file to the tag version. Needs Enabled and Tag.Enabled.
+	ReleaseCommit bool `json:"releaseCommit" toml:"releaseCommit"`
 }
 
 // VersionChangelogConfig is the changelog release path: prepending a
@@ -447,6 +450,9 @@ func parseVersionSection(raw map[string]any) (*VersionSection, error) {
 		if s, ok := vfRaw["fileType"].(string); ok {
 			v.VersionFile.FileType = s
 		}
+		if b, ok := vfRaw["releaseCommit"].(bool); ok {
+			v.VersionFile.ReleaseCommit = b
+		}
 	}
 	if clRaw, ok := raw["changelog"].(map[string]any); ok {
 		if b, ok := clRaw["enabled"].(bool); ok {
@@ -465,6 +471,9 @@ func parseVersionSection(raw map[string]any) (*VersionSection, error) {
 	applyVersionDefaults(v)
 	v.ReleasesOff = VersionReleasesOff(raw)
 
+	if v.VersionFile.ReleaseCommit && (!v.VersionFile.Enabled || !v.Tag.Enabled) {
+		return nil, fmt.Errorf("config: version.versionFile.releaseCommit = true needs version.versionFile.enabled = true and version.tag.enabled = true. Set both to true, or set releaseCommit to false")
+	}
 	if !v.Tag.Enabled && !v.VersionFile.Enabled && !v.ReleasesOff {
 		return nil, fmt.Errorf(
 			"config: version section requires at least one of tag.enabled or versionFile.enabled to be true. " +

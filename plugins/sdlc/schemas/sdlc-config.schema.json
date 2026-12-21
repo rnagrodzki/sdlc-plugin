@@ -68,6 +68,11 @@
               "type": "string",
               "enum": ["package.json", "cargo.toml", "pyproject.toml", "pubspec.yaml", "plugin.json", "version-file"],
               "description": "Format of the version file."
+            },
+            "releaseCommit": {
+              "type": "boolean",
+              "default": false,
+              "description": "When true, each release tag (RC and final) is placed on a release commit that sets the version file to the tag version. Needs versionFile.enabled and tag.enabled both true; any other pair with releaseCommit = true is a config error."
             }
           },
           "additionalProperties": false

@@ -868,6 +868,78 @@ func TestParseVersionSection_RequiresTagOrVersionFile(t *testing.T) {
 	}
 }
 
+// TestParseVersionSection_ReleaseCommit covers the releaseCommit key: it loads
+// with both switches on, defaults to false when absent or non-bool, and is
+// refused with any other pair of switches (releases off included).
+func TestParseVersionSection_ReleaseCommit(t *testing.T) {
+	build := func(tag, file bool, rc any) map[string]any {
+		vf := map[string]any{"enabled": file, "path": "package.json", "fileType": "package.json"}
+		if rc != nil {
+			vf["releaseCommit"] = rc
+		}
+		return map[string]any{
+			"tag":         map[string]any{"enabled": tag},
+			"versionFile": vf,
+		}
+	}
+
+	t.Run("true with both switches loads", func(t *testing.T) {
+		v, err := parseVersionSection(build(true, true, true))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !v.VersionFile.ReleaseCommit {
+			t.Error("ReleaseCommit = false, want true")
+		}
+	})
+
+	t.Run("absent loads as false", func(t *testing.T) {
+		v, err := parseVersionSection(build(true, true, nil))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if v.VersionFile.ReleaseCommit {
+			t.Error("ReleaseCommit = true, want false")
+		}
+	})
+
+	t.Run("non-bool loads as false", func(t *testing.T) {
+		v, err := parseVersionSection(build(true, true, "true"))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if v.VersionFile.ReleaseCommit {
+			t.Error("ReleaseCommit = true for string value, want false")
+		}
+	})
+
+	refused := []struct {
+		name      string
+		tag, file bool
+	}{
+		{"versionFile off", true, false},
+		{"tag off", false, true},
+		{"releases off", false, false},
+	}
+	for _, tc := range refused {
+		t.Run("true refused with "+tc.name, func(t *testing.T) {
+			_, err := parseVersionSection(build(tc.tag, tc.file, true))
+			if err == nil {
+				t.Fatal("expected error, got nil")
+			}
+			if !strings.Contains(err.Error(), "version.versionFile.releaseCommit = true needs") {
+				t.Errorf("error = %q, want releaseCommit message", err)
+			}
+		})
+	}
+
+	t.Run("false keeps any pair", func(t *testing.T) {
+		if _, err := parseVersionSection(build(true, false, false)); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+}
+
 // TestParseVersionSection_OldShapeRejection covers every documented
 // old-shape marker: top-level "mode", string "versionFile", top-level
 // "changelogMethod", boolean "changelog", and top-level "rcAutoContinue".

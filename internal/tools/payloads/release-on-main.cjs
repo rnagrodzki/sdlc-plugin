@@ -14,7 +14,7 @@
  *
  * Config shape (nested sub-objects under version):
  *   version.tag       { enabled, prefix }
- *   version.versionFile  { enabled, path, fileType }
+ *   version.versionFile  { enabled, path, fileType, releaseCommit }
  *   version.changelog { enabled, file }
  *   version.method    "push" | "pr" (governs file-writing paths)
  *
@@ -46,6 +46,12 @@ const RELEASE_ON_MAIN_SCRIPT_VERSION = 12;
 
 /** Max PRs fetched for release notes; hitting it means the notes may be incomplete. */
 const PR_NOTES_LIMIT = 1000;
+
+/** Trailer of a release commit. It names the commit that the release commit was made from. */
+const RELEASE_SOURCE_TRAILER = 'Sdlc-Release-Source';
+
+/** Max release commits between a tag and its source commit. */
+const RELEASE_CHAIN_MAX_HOPS = 5;
 
 /** Allowed characters in a branch name passed to git push. */
 const SAFE_REF = /^[A-Za-z0-9._\/-]+$/;
@@ -245,6 +251,7 @@ function releasesOff(version) {
  * Returns the validated config object with normalized sub-objects, or null
  * if no config file exists. The returned object has releasesOff: true when
  * both switches are written as false; that case skips the "at least one" check.
+ * versionFile.releaseCommit = true needs both switches on, or the script exits 1.
  */
 function readVersionConfig(repoRoot) {
   const currentPath = path.join(repoRoot, '.sdlc-v2', 'config.toml');
@@ -280,12 +287,22 @@ function readVersionConfig(repoRoot) {
     : { enabled: false, prefix: '' };
 
   const versionFile = config.versionFile && typeof config.versionFile === 'object'
-    ? { enabled: config.versionFile.enabled === true, path: config.versionFile.path || '', fileType: config.versionFile.fileType || '' }
-    : { enabled: false, path: '', fileType: '' };
+    ? { enabled: config.versionFile.enabled === true, path: config.versionFile.path || '', fileType: config.versionFile.fileType || '', releaseCommit: config.versionFile.releaseCommit === true }
+    : { enabled: false, path: '', fileType: '', releaseCommit: false };
 
   const changelog = config.changelog && typeof config.changelog === 'object'
     ? { enabled: config.changelog.enabled === true, file: config.changelog.file || 'CHANGELOG.md' }
     : { enabled: false, file: 'CHANGELOG.md' };
+
+  // Same rule and text as the Go config check (internal/config/config.go).
+  // Runs before the releases-off exemption, so both switches false is refused too.
+  if (versionFile.releaseCommit && (!versionFile.enabled || !tag.enabled)) {
+    process.stderr.write(
+      'config: version.versionFile.releaseCommit = true needs version.versionFile.enabled = true ' +
+      'and version.tag.enabled = true. Set both to true, or set releaseCommit to false\n'
+    );
+    process.exit(1);
+  }
 
   const off = releasesOff(config);
 
@@ -547,6 +564,103 @@ function writeVersionToFile(config, repoRoot, newVer) {
 }
 
 // ---------------------------------------------------------------------------
+// Release commit — a commit off the branch whose version file names the tag
+// ---------------------------------------------------------------------------
+
+/**
+ * Return content with its version set to `version`. Pure: reads and writes no
+ * file. Throws for an unknown or empty fileType and for content with no
+ * version, so a release commit never holds a wrong version.
+ */
+function replaceVersion(content, fileType, version) {
+  const type = String(fileType || '').toLowerCase();
+  const noVersion = () => new Error(`replaceVersion: no version found in the ${type} content`);
+
+  if (type === 'version-file') {
+    if (!content.trim()) throw noVersion();
+    return `${version}\n`;
+  }
+
+  const isJson = type === 'package.json' || type === 'plugin.json';
+  let pattern;
+  if (isJson) {
+    pattern = /("version"\s*:\s*")[^"]+/;
+  } else if (type === 'cargo.toml' || type === 'pyproject.toml') {
+    pattern = /(^[ \t]*version[ \t]*=[ \t]*")[^"\n]+/m;
+  } else if (type === 'pubspec.yaml') {
+    pattern = /(^[ \t]*version[ \t]*:[ \t]*)\S+/m;
+  } else {
+    throw new Error(`replaceVersion: unknown version file type "${fileType}"`);
+  }
+
+  if (!pattern.test(content)) throw noVersion();
+  const updated = content.replace(pattern, (_, before) => before + version);
+  // The first "version" key of a JSON file can belong to a nested object.
+  if (isJson && JSON.parse(updated).version !== version) {
+    throw new Error(`replaceVersion: the first "version" key of the ${type} content is not the top-level one`);
+  }
+  return updated;
+}
+
+/**
+ * Create a commit on top of parentSha that changes only the version file.
+ * Uses git plumbing with a temporary index, so HEAD, the index and the working
+ * tree do not change. The commit is local: the caller tags and pushes it.
+ * Returns the SHA of the new commit.
+ */
+function createReleaseCommit({ repoRoot, parentSha, filePath, fileType, version, tag }) {
+  const parent = execOrThrow('git', ['rev-parse', '--verify', `${parentSha}^{commit}`], { cwd: repoRoot });
+
+  // One entry: "<mode> blob <sha>\t<path>". The path is the one git stores.
+  const entry = execOrThrow('git', ['ls-tree', '-z', '--full-tree', parent, '--', filePath], { cwd: repoRoot });
+  const m = entry.match(/^(100\d{3}) blob ([0-9a-f]+)\t([^\0]+)\0?$/);
+  if (!m) throw new Error(`createReleaseCommit: ${filePath} is not a regular file in commit ${parent}`);
+  const [, mode, blob, storedPath] = m;
+
+  // Not execOrThrow: it trims the output, and the file content must stay exact.
+  const content = execFileSync('git', ['cat-file', 'blob', blob], { cwd: repoRoot, encoding: 'utf8', stdio: 'pipe' });
+  const newBlob = execOrThrow('git', ['hash-object', '-w', '--stdin'],
+    { cwd: repoRoot, input: replaceVersion(content, fileType, version) });
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-commit-'));
+  try {
+    const opts = { cwd: repoRoot, env: { ...process.env, GIT_INDEX_FILE: path.join(tmpDir, 'index') } };
+    execOrThrow('git', ['read-tree', parent], opts);
+    execOrThrow('git', ['update-index', '--cacheinfo', `${mode},${newBlob},${storedPath}`], opts);
+    const tree = execOrThrow('git', ['write-tree'], opts);
+    return execOrThrow('git', ['commit-tree', tree, '-p', parent, '-F', '-'],
+      { cwd: repoRoot, input: `release: ${tag}\n\n${RELEASE_SOURCE_TRAILER}: ${parent}\n` });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Follow the release-commit trailers from sha to the first commit with no
+ * trailer. Returns sha when that commit has no trailer. Throws when git fails,
+ * when a trailer does not hold exactly one full SHA, and when the chain has
+ * more than RELEASE_CHAIN_MAX_HOPS hops.
+ */
+function resolveSourceCommit(sha, repoRoot) {
+  let current = sha;
+  for (let hops = 0; ; hops++) {
+    const source = execOrThrow(
+      'git',
+      ['log', '-1', `--format=%(trailers:key=${RELEASE_SOURCE_TRAILER},valueonly)`, current],
+      { cwd: repoRoot }
+    );
+    if (!source) return current;
+    if (!/^[0-9a-f]{40}$/.test(source)) {
+      throw new Error(`resolveSourceCommit: commit ${current} has a bad ${RELEASE_SOURCE_TRAILER} trailer: "${source}"`);
+    }
+    if (hops === RELEASE_CHAIN_MAX_HOPS) {
+      throw new Error(`resolveSourceCommit: the release chain has more than ${RELEASE_CHAIN_MAX_HOPS} hops (stopped at ${current})`);
+    }
+    current = source;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Changelog
 // ---------------------------------------------------------------------------
 
@@ -633,8 +747,11 @@ function findLastFinalTag(repoRoot, tagPrefix) {
 function collectNotesSinceTag(repoRoot, tag) {
   if (!tag) return [];
 
-  // Get the date of the tag
-  const tagDate = exec('git', ['log', '-1', '--format=%cI', tag], { cwd: repoRoot });
+  // Get the date of the source commit of the tag. A release commit is newer:
+  // its date would drop the PRs merged between the source commit and the release.
+  const tagSha = tagCommit(tag, repoRoot);
+  const srcSha = tagSha && resolveSourceCommit(tagSha, repoRoot);
+  const tagDate = srcSha && exec('git', ['log', '-1', '--format=%cI', srcSha], { cwd: repoRoot });
   if (!tagDate) throw new Error(`collectNotesSinceTag: cannot read date of tag ${tag}`);
 
   // Find all merged PRs since this date
@@ -845,16 +962,18 @@ function isAncestor(ancestor, descendant, repoRoot) {
 
 /**
  * Check if a tag already exists and is reachable from HEAD (ancestor or equal).
+ * A tag on a release commit is off the branch, so its source commit is checked.
  * Returns 'reachable' | 'unreachable' | 'missing'. Throws when git fails.
  */
 function checkTagState(tag, repoRoot) {
   const tagSha = tagCommit(tag, repoRoot);
   if (!tagSha) return 'missing';
 
-  if (isAncestor(tagSha, 'HEAD', repoRoot)) return 'reachable';
+  const srcSha = resolveSourceCommit(tagSha, repoRoot);
+  if (isAncestor(srcSha, 'HEAD', repoRoot)) return 'reachable';
   // Also check the reverse: HEAD is an ancestor of tag commit (re-run after
   // version-bump commit was made).
-  return isAncestor('HEAD', tagSha, repoRoot) ? 'reachable' : 'unreachable';
+  return isAncestor('HEAD', srcSha, repoRoot) ? 'reachable' : 'unreachable';
 }
 
 // ---------------------------------------------------------------------------
@@ -1240,10 +1359,15 @@ if (require.main === module) {
 module.exports = {
   RELEASE_ON_MAIN_SCRIPT_VERSION,
   PR_NOTES_LIMIT,
+  RELEASE_SOURCE_TRAILER,
+  RELEASE_CHAIN_MAX_HOPS,
   SAFE_REF,
   releasesOff,
   readVersionConfig,
   runRelease,
+  replaceVersion,
+  createReleaseCommit,
+  resolveSourceCommit,
   prependChangelog,
   checkTagState,
   pushFilesViaPR,

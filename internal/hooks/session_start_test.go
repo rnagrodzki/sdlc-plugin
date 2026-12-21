@@ -698,7 +698,7 @@ func TestSessionStart_HeaderLines_PluginRootResolved(t *testing.T) {
 	t.Setenv("HOME", realPath(t, t.TempDir()))
 
 	mustMkdirAll(t, filepath.Join(dir, ".claude-plugin"))
-	mustWriteFile(t, filepath.Join(dir, ".claude-plugin", "plugin.json"), `{"name":"sdlc"}`)
+	mustWriteFile(t, filepath.Join(dir, ".claude-plugin", "plugin.json"), `{"name":"sdlc","version":"9.9.9"}`)
 	mustMkdirAll(t, filepath.Join(dir, "skills", "plan"))
 	mustWriteFile(t, filepath.Join(dir, "skills", "plan", "SKILL.md"), "---\nuser-invocable: true\n---\nbody\n")
 
@@ -710,12 +710,200 @@ func TestSessionStart_HeaderLines_PluginRootResolved(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sessionStart returned error: %v", err)
 	}
-	if !strings.Contains(out.PlainText, "sdlc: v9.9.9 (commit unknown, built unknown) (1 skills loaded)") {
+	if !strings.Contains(out.PlainText, "sdlc: v9.9.9 (plugin v9.9.9, commit unknown, built unknown) (1 skills loaded)") {
 		t.Errorf("version/skills line missing or wrong:\n%s", out.PlainText)
 	}
 	if !strings.Contains(out.PlainText, "sdlc plugin root: "+dir) {
 		t.Errorf("plugin-root line missing or wrong:\n%s", out.PlainText)
 	}
+}
+
+func strRef(s string) *string { return &s }
+
+func TestSessionStart_Header_PluginVersionMismatchWarns(t *testing.T) {
+	dir := realPath(t, t.TempDir())
+	chdir(t, dir)
+	t.Setenv("HOME", realPath(t, t.TempDir()))
+
+	mustMkdirAll(t, filepath.Join(dir, ".claude-plugin"))
+	mustWriteFile(t, filepath.Join(dir, ".claude-plugin", "plugin.json"), `{"name":"sdlc","version":"9.9.9"}`)
+
+	orig := PluginVersion
+	PluginVersion = "1.2.3"
+	t.Cleanup(func() { PluginVersion = orig })
+
+	out, err := sessionStart(HookCtx{}, Event{Source: "startup"})
+	if err != nil {
+		t.Fatalf("sessionStart returned error: %v", err)
+	}
+	lines := strings.Split(out.PlainText, "\n")
+	header := "sdlc: v1.2.3 (plugin v9.9.9, commit unknown, built unknown) (0 skills loaded)"
+	warning := "sdlc: binary v1.2.3 does not match plugin v9.9.9 — run /plugin marketplace update, then claude plugin update sdlc, then re-open the session"
+	if lines[0] != header {
+		t.Errorf("line 0 = %q, want %q", lines[0], header)
+	}
+	if lines[1] != warning {
+		t.Errorf("line 1 = %q, want the mismatch warning %q", lines[1], warning)
+	}
+}
+
+func TestSessionStart_Header_PluginVersionEqualNoWarning(t *testing.T) {
+	dir := realPath(t, t.TempDir())
+	chdir(t, dir)
+	t.Setenv("HOME", realPath(t, t.TempDir()))
+
+	mustMkdirAll(t, filepath.Join(dir, ".claude-plugin"))
+	mustWriteFile(t, filepath.Join(dir, ".claude-plugin", "plugin.json"), `{"name":"sdlc","version":"9.9.9"}`)
+
+	orig := PluginVersion
+	PluginVersion = "9.9.9"
+	t.Cleanup(func() { PluginVersion = orig })
+
+	out, err := sessionStart(HookCtx{}, Event{Source: "startup"})
+	if err != nil {
+		t.Fatalf("sessionStart returned error: %v", err)
+	}
+	if strings.Contains(out.PlainText, "does not match plugin") {
+		t.Errorf("equal versions printed a mismatch warning:\n%s", out.PlainText)
+	}
+}
+
+// Each row of the plugin.json failure table prints "plugin v?" and no warning,
+// and the hook returns no error.
+func TestSessionStart_Header_PluginJSONFailureRows(t *testing.T) {
+	pad := func(body string, size int) string {
+		return body + strings.Repeat(" ", size-len(body))
+	}
+	validBody := `{"name":"sdlc","version":"9.9.9"}`
+	cases := []struct {
+		name    string
+		content *string // nil: plugin.json is a directory
+	}{
+		{"unreadable (a directory)", nil},
+		{"over the size cap", strRef(pad(validBody, pluginJSONMaxBytes+1))},
+		{"bad JSON", strRef(`{"version":`)},
+		{"version absent", strRef(`{"name":"sdlc"}`)},
+		{"version not a string", strRef(`{"version":9}`)},
+		{"version fails the shape", strRef(`{"version":"v1.2"}`)},
+		{"version over the text cap", strRef(`{"version":"1.2.3-` + strings.Repeat("a", versionTextMax) + `"}`)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := realPath(t, t.TempDir())
+			chdir(t, dir)
+			t.Setenv("HOME", realPath(t, t.TempDir()))
+
+			mustMkdirAll(t, filepath.Join(dir, ".claude-plugin"))
+			manifest := filepath.Join(dir, ".claude-plugin", "plugin.json")
+			if tc.content == nil {
+				mustMkdirAll(t, manifest)
+			} else {
+				mustWriteFile(t, manifest, *tc.content)
+			}
+			if got := readPluginJSONVersion(dir); got != "?" {
+				t.Errorf("readPluginJSONVersion = %q, want %q", got, "?")
+			}
+
+			// A directory is no manifest to the root walk, so only the rows with
+			// a regular file run the whole hook.
+			if tc.content == nil {
+				return
+			}
+			t.Setenv("CLAUDE_PLUGIN_ROOT", dir)
+			orig := PluginVersion
+			PluginVersion = "9.9.9"
+			t.Cleanup(func() { PluginVersion = orig })
+
+			out, err := sessionStart(HookCtx{}, Event{Source: "startup"})
+			if err != nil {
+				t.Fatalf("sessionStart returned error: %v", err)
+			}
+			if !strings.Contains(out.PlainText, "sdlc: v9.9.9 (plugin v?, commit unknown, built unknown)") {
+				t.Errorf("header missing %q:\n%s", "plugin v?", out.PlainText)
+			}
+			if strings.Contains(out.PlainText, "does not match plugin") {
+				t.Errorf("failure row printed a mismatch warning:\n%s", out.PlainText)
+			}
+		})
+	}
+
+	t.Run("absent", func(t *testing.T) {
+		if got := readPluginJSONVersion(realPath(t, t.TempDir())); got != "?" {
+			t.Errorf("readPluginJSONVersion = %q, want %q", got, "?")
+		}
+	})
+}
+
+func TestReadPluginJSONVersion_ExactCapIsRead(t *testing.T) {
+	dir := realPath(t, t.TempDir())
+	mustMkdirAll(t, filepath.Join(dir, ".claude-plugin"))
+	body := `{"version":"1.2.3"}`
+	mustWriteFile(t, filepath.Join(dir, ".claude-plugin", "plugin.json"), body+strings.Repeat(" ", pluginJSONMaxBytes-len(body)))
+	if got := readPluginJSONVersion(dir); got != "1.2.3" {
+		t.Errorf("readPluginJSONVersion of a file of exactly pluginJSONMaxBytes = %q, want %q", got, "1.2.3")
+	}
+}
+
+func TestReadPluginJSONVersion_PreRelease(t *testing.T) {
+	dir := realPath(t, t.TempDir())
+	mustMkdirAll(t, filepath.Join(dir, ".claude-plugin"))
+	mustWriteFile(t, filepath.Join(dir, ".claude-plugin", "plugin.json"), `{"version":"0.8.0-rc.1"}`)
+	if got := readPluginJSONVersion(dir); got != "0.8.0-rc.1" {
+		t.Errorf("readPluginJSONVersion = %q, want %q", got, "0.8.0-rc.1")
+	}
+}
+
+func TestResolvePluginRoot_EnvFirst(t *testing.T) {
+	envRoot := realPath(t, t.TempDir())
+	mustMkdirAll(t, filepath.Join(envRoot, ".claude-plugin"))
+	mustWriteFile(t, filepath.Join(envRoot, ".claude-plugin", "plugin.json"), `{"name":"sdlc"}`)
+
+	cwdRoot := realPath(t, t.TempDir())
+	mustMkdirAll(t, filepath.Join(cwdRoot, ".claude-plugin"))
+	mustWriteFile(t, filepath.Join(cwdRoot, ".claude-plugin", "plugin.json"), `{"name":"sdlc"}`)
+	chdir(t, cwdRoot)
+	t.Setenv("HOME", realPath(t, t.TempDir()))
+
+	t.Run("env root with a manifest wins", func(t *testing.T) {
+		t.Setenv("CLAUDE_PLUGIN_ROOT", envRoot)
+		got, ok := resolvePluginRoot()
+		if !ok || got != envRoot {
+			t.Errorf("resolvePluginRoot = (%q, %v), want (%q, true)", got, ok, envRoot)
+		}
+	})
+
+	t.Run("env root without a manifest is ignored", func(t *testing.T) {
+		t.Setenv("CLAUDE_PLUGIN_ROOT", realPath(t, t.TempDir()))
+		got, ok := resolvePluginRoot()
+		if !ok || got != cwdRoot {
+			t.Errorf("resolvePluginRoot = (%q, %v), want (%q, true)", got, ok, cwdRoot)
+		}
+	})
+}
+
+func TestMarketplacePluginSource_ObjectSourceSkipped(t *testing.T) {
+	dir := realPath(t, t.TempDir())
+	mustMkdirAll(t, filepath.Join(dir, ".claude-plugin"))
+	mustMkdirAll(t, filepath.Join(dir, "plugins", "sdlc", ".claude-plugin"))
+	mustWriteFile(t, filepath.Join(dir, "plugins", "sdlc", ".claude-plugin", "plugin.json"), `{"name":"sdlc"}`)
+
+	t.Run("object source is skipped", func(t *testing.T) {
+		mustWriteFile(t, filepath.Join(dir, ".claude-plugin", "marketplace.json"),
+			`{"plugins":[{"name":"sdlc","source":{"source":"git-subdir","url":"https://example.invalid/x.git","path":"plugins/sdlc"}}]}`)
+		if got, ok := marketplacePluginSource(dir, "sdlc"); ok {
+			t.Errorf("marketplacePluginSource = (%q, true), want not found", got)
+		}
+	})
+
+	t.Run("string source works", func(t *testing.T) {
+		mustWriteFile(t, filepath.Join(dir, ".claude-plugin", "marketplace.json"),
+			`{"plugins":[{"name":"sdlc","source":"./plugins/sdlc"}]}`)
+		got, ok := marketplacePluginSource(dir, "sdlc")
+		want := filepath.Join(dir, "plugins", "sdlc")
+		if !ok || got != want {
+			t.Errorf("marketplacePluginSource = (%q, %v), want (%q, true)", got, ok, want)
+		}
+	})
 }
 
 // ---------------------------------------------------------------------------
@@ -880,7 +1068,7 @@ func TestBinarySkewPhase_UnstampedBuildIsSilent(t *testing.T) {
 func TestSessionStart_BinarySkewLineFollowsVersionLine(t *testing.T) {
 	dir, head := selfHostFixture(t)
 	mustMkdirAll(t, filepath.Join(dir, ".claude-plugin"))
-	mustWriteFile(t, filepath.Join(dir, ".claude-plugin", "plugin.json"), `{"name":"sdlc"}`)
+	mustWriteFile(t, filepath.Join(dir, ".claude-plugin", "plugin.json"), `{"name":"sdlc","version":"9.9.9"}`)
 	mustMkdirAll(t, filepath.Join(dir, "skills", "plan"))
 	mustWriteFile(t, filepath.Join(dir, "skills", "plan", "SKILL.md"), "---\nuser-invocable: true\n---\nbody\n")
 
@@ -903,7 +1091,7 @@ func TestSessionStart_BinarySkewLineFollowsVersionLine(t *testing.T) {
 
 		lines := run(t)
 		want := []string{
-			"sdlc: v9.9.9 (commit " + stale + ", built unknown) (1 skills loaded)",
+			"sdlc: v9.9.9 (plugin v9.9.9, commit " + stale + ", built unknown) (1 skills loaded)",
 			skewLine(stale, head),
 			"Plan mode routing: always invoke plan via the Skill tool when plan mode is active.",
 		}
@@ -1366,7 +1554,7 @@ func TestDeferredBacklogPhase_ReadsNoDeferredJSON(t *testing.T) {
 func TestSessionStart_DeferredBacklogLineFollowsSkewLine(t *testing.T) {
 	dir, head := selfHostFixture(t)
 	mustMkdirAll(t, filepath.Join(dir, ".claude-plugin"))
-	mustWriteFile(t, filepath.Join(dir, ".claude-plugin", "plugin.json"), `{"name":"sdlc"}`)
+	mustWriteFile(t, filepath.Join(dir, ".claude-plugin", "plugin.json"), `{"name":"sdlc","version":"9.9.9"}`)
 	mustMkdirAll(t, filepath.Join(dir, "skills", "plan"))
 	mustWriteFile(t, filepath.Join(dir, "skills", "plan", "SKILL.md"), "---\nuser-invocable: true\n---\nbody\n")
 
@@ -1393,7 +1581,7 @@ func TestSessionStart_DeferredBacklogLineFollowsSkewLine(t *testing.T) {
 
 		lines := run(t)
 		want := []string{
-			"sdlc: v9.9.9 (commit " + stale + ", built unknown) (1 skills loaded)",
+			"sdlc: v9.9.9 (plugin v9.9.9, commit " + stale + ", built unknown) (1 skills loaded)",
 			skewLine(stale, head),
 			backlogLine("2", "items"),
 			planRouting,
@@ -1409,7 +1597,7 @@ func TestSessionStart_DeferredBacklogLineFollowsSkewLine(t *testing.T) {
 
 		lines := run(t)
 		want := []string{
-			"sdlc: v9.9.9 (commit " + head[:7] + ", built unknown) (1 skills loaded)",
+			"sdlc: v9.9.9 (plugin v9.9.9, commit " + head[:7] + ", built unknown) (1 skills loaded)",
 			backlogLine("2", "items"),
 			planRouting,
 		}

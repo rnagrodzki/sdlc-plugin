@@ -1,0 +1,93 @@
+# Spec Delta
+
+## MODIFIED Requirements
+
+### Requirement: Generic field loop
+For sections with empty `delegatedTo`, the skill SHALL ask exactly one AskUserQuestion per field that survives gating, in manifest order, and SHALL NOT batch or reorder fields.
+
+#### Scenario: Rules of the loop
+- **WHEN** the skill walks the fields of such a section
+- **THEN** each rule of this list applies:
+
+- Prompt `field.label`, helper text `field.description`, choices `field.options` (free text when empty), default `field.default`.
+- When the user asks what the field means, the skill calls `setup_prepare({explain: "<section.id>.<field.name>"})`, shows the details and examples, and asks the same question again.
+- When that `explain` call returns an error, the skill shows the error message and asks the same question again.
+- The skill holds no option text of its own. Each option string comes from `setup_prepare`.
+- `github.expectedAccount` defaults to `remoteOwner` from `setup_prepare`.
+- A field with `whenStepInActiveSteps` is skipped unless that step is one of the selected names of the `ship.steps` answer.
+- `version`: skip `tag.prefix` when `tag.enabled` is no; skip `versionFile.path` and `versionFile.fileType` when `versionFile.enabled` is no; skip `versionFile.releaseCommit` and write `false` when `tag.enabled` or `versionFile.enabled` is no; skip the changelog file when `changelog.enabled` is no; omit an empty `preRelease`.
+- When `confirmDetected` is `true` (only `version`), the first question is that of "No-release choice".
+- `yes, detected settings` writes the detected values without a new `preRelease`. With no detected file, the version file path is off.
+- `skip` writes nothing for the section.
+- The skill does not convert a `flag-set` answer to a table. `setup_write_sections` does the conversion.
+
+| Field type | Stored value |
+|---|---|
+| `enum` | Selected option |
+| `multi-select` | Array of selected options |
+| `flag-set` | Asked as a multi-select question; the skill sends the array of selected options, and `setup_write_sections` stores it as a table of every option → `true` or `false` |
+| `boolean` | `yes` → `true`, `no` → `false`; `rebase` keeps `auto`/`skip`/`prompt` |
+| `string` | Entered text; omitted when empty and optional |
+| `number` | Integer; re-asked when outside `min`/`max` |
+| `list` | Comma-split, trimmed array |
+| `list` (`narrativeRules`, `instructions`) | One entry per line; empty lines dropped |
+
+#### Scenario: Ship-step gated field
+- **WHEN** a field has `whenStepInActiveSteps: "verify-pipeline"`
+- **AND** the user's `ship.steps` answer does not include `verify-pipeline` among the selected names
+- **THEN** the skill does not ask that field
+- **AND** does not write a value for it
+
+#### Scenario: Detected version accepted
+- **WHEN** `package.json` was detected
+- **AND** the user answers `yes, detected settings`
+- **THEN** the `version` value has `tag.enabled: true` and `versionFile.enabled: true`
+- **AND** has no new `preRelease`
+
+#### Scenario: User asks what an option means
+- **WHEN** the skill asks the `rebase` field of the `ship` section
+- **AND** the user asks what the option means
+- **THEN** the skill calls `setup_prepare({explain: "ship.rebase"})`
+- **AND** shows the details and examples
+- **AND** asks the `rebase` question again
+
+#### Scenario: Flag-set answer sent as an array
+- **WHEN** the user selects `execute`, `review` and `harden` for the `steps` field of the `ship` section
+- **THEN** the skill sends `"steps": ["execute","review","harden"]` to `setup_write_sections`
+- **AND** the `ship` summary line shows the selected steps in pipeline order
+
+### Requirement: No-release choice
+For the `version` section, the skill SHALL first ask `Does this repo make releases? Detected: <version file, file type, tag prefix>.` with the options `yes, detected settings`, `yes, customize`, `no releases` and `skip`. Each written value SHALL hold every stored `version` key that the answer does not change. The recommended option SHALL be `no releases` when the stored `[version]` turns releases off, else `yes, detected settings`.
+
+#### Scenario: Written value for each answer
+- **WHEN** the user gives one answer of this table
+- **THEN** the skill writes the `version` value of the row
+
+| Answer | Written `version` value |
+|---|---|
+| `yes, detected settings` | the detected values; a stored `preRelease` stays, and a new one is not added; with no detected version file, `versionFile.releaseCommit` is `false` |
+| `yes, customize` | the field answers; "no" for both switches counts as `no releases` |
+| `no releases` | `tag.enabled`, `versionFile.enabled`, `versionFile.releaseCommit` and `changelog.enabled` are `false` |
+| `skip` | nothing; the stored `[version]` still decides if releases are off |
+
+#### Scenario: No releases
+- **WHEN** the user answers `no releases`
+- **THEN** the skill asks no other `version` field
+- **AND** the preview shows `version.tag.enabled`, `version.versionFile.enabled` and `version.changelog.enabled` as `false`
+
+#### Scenario: Both switches off in customize
+- **WHEN** the user answers `yes, customize` and then "no" for `tag.enabled` and `versionFile.enabled`
+- **THEN** the written value is the same as for `no releases`
+- **AND** the skill does not ask for `tag.prefix`
+
+#### Scenario: Menu row with releases off
+- **WHEN** `[version]` turns releases off
+- **THEN** the menu row of `version` shows `no releases`
+
+#### Scenario: Menu row with releases on
+- **WHEN** the tag path and the version file path are on
+- **THEN** the menu row of `version` shows `file: <path>` and `tag: <prefix>`
+
+#### Scenario: Stored key stays
+- **WHEN** `[version]` holds `preRelease = "rc"` and the user answers `no releases`
+- **THEN** the written value holds `preRelease = "rc"`

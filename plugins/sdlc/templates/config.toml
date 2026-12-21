@@ -57,6 +57,9 @@ path = ""
 # Valid: "package.json" | "plugin.json" | "version-file" | "pyproject.toml" |
 #        "cargo.toml" | "pubspec.yaml"
 fileType = ""
+# Put each release tag on a release commit that sets the version file to the tag version.
+# Needs versionFile.enabled and tag.enabled both true.
+releaseCommit = false
 
 [version.changelog]
 # Auto-generate changelog from conventional commits.
