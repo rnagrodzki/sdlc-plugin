@@ -9,6 +9,10 @@
 #   3. network failure: fail-open exit 0, nothing cached
 #   4. re-run cache hit: no curl invocation at all on the second run
 #   5. concurrent invocations: exactly one download despite the race
+#   6. version match: `version` runs exactly once before the binary is cached
+#   7. version mismatch or unreadable version: fail-open exit 0, nothing cached
+#   8. warm cache with a wrong-version binary: runs it, never calls `version`
+#   9. macOS (stubbed): re-sign, version run, move, re-sign, sentinel
 #
 # Run with: bash internal/launcher/launcher_test.sh
 set -uo pipefail
@@ -128,10 +132,26 @@ STUB
 
 # make_fake_binary writes a tiny, real, executable shell script to $1 that
 # proves the launcher actually exec'd it (and with which args) when run.
+# `version` prints the real binary's version line for $VERSION. Environment
+# variables change what `version` does:
+#   SDLC_TEST_VERSION_FILE  file whose bytes `version` prints instead
+#   SDLC_TEST_VERSION_EXIT  exit code of `version` (default 0)
+#   SDLC_TEST_EVENTS        file that gets one line for every run of the binary
 make_fake_binary() {
-  cat >"$1" <<'BIN'
+  cat >"$1" <<BIN
 #!/bin/sh
-echo "FAKE_SDLC_RAN:$*"
+if [ -n "\${SDLC_TEST_EVENTS:-}" ]; then
+  echo "run \$*" >>"\$SDLC_TEST_EVENTS"
+fi
+if [ "\${1:-}" = "version" ]; then
+  if [ -n "\${SDLC_TEST_VERSION_FILE:-}" ]; then
+    cat "\$SDLC_TEST_VERSION_FILE"
+  else
+    echo "sdlc v$VERSION (commit abc1234, built 2026-01-01T00:00:00Z)"
+  fi
+  exit "\${SDLC_TEST_VERSION_EXIT:-0}"
+fi
+echo "FAKE_SDLC_RAN:\$*"
 exit 0
 BIN
   chmod +x "$1"
@@ -316,6 +336,165 @@ STUB
     pass "concurrent invocations: exactly one download (curl invoked $INVOKE_COUNT times), both execs succeeded"
   else
     fail "concurrent invocations: code_a=$CODE_A code_b=$CODE_B out_a='$(cat "$OUT_A")' out_b='$(cat "$OUT_B")' curl_invocations=$INVOKE_COUNT (want 2)"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# 6. Version match: `version` runs once, then the binary is cached and run.
+# ---------------------------------------------------------------------------
+{
+  STUB_DIR="$WORK_ROOT/stub-version-match"
+  install_curl_stub "$STUB_DIR"
+  CONTENT_FILE="$WORK_ROOT/fake-binary-version-match"
+  make_fake_binary "$CONTENT_FILE"
+  EVENTS="$WORK_ROOT/events-version-match"
+
+  SDLC_TEST_SCENARIO=happy SDLC_TEST_ASSET_NAME="$ASSET_NAME" \
+    SDLC_TEST_CONTENT_FILE="$CONTENT_FILE" SDLC_TEST_EVENTS="$EVENTS" \
+    run_launcher "$STUB_DIR" mcp
+
+  BIN_PATH="$(BIN_PATH_FOR "$CACHE_DIR")"
+  if [ "$CODE" -eq 0 ] && [ "$OUT" = "FAKE_SDLC_RAN:mcp" ] && [ -z "$ERR" ] && [ -x "$BIN_PATH" ] \
+    && [ "$(cat "$EVENTS")" = "$(printf 'run version\nrun mcp')" ]; then
+    pass "version match: version ran once, binary cached and run"
+  else
+    fail "version match: got exit=$CODE out='$OUT' err='$ERR' events='$(cat "$EVENTS" 2>/dev/null)'"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# 7. Version mismatch or unreadable version: two stderr lines, fail-open
+#    exit 0, and an empty bin dir (no binary, no .tmp-* folder, no lock).
+# ---------------------------------------------------------------------------
+
+# check_refused runs the launcher against a binary whose `version` prints the
+# bytes of file $2 and exits $3, and expects a refusal that names version $4.
+check_refused() {
+  local name="$1" version_file="$2" version_exit="$3" want_version="$4"
+  local want_err left
+  want_err="sdlc-launcher: downloaded binary reports version $want_version, plugin.json says $VERSION; refusing to cache it
+sdlc binary not ready — run any sdlc tool or re-open session"
+
+  SDLC_TEST_SCENARIO=happy SDLC_TEST_ASSET_NAME="$ASSET_NAME" \
+    SDLC_TEST_CONTENT_FILE="$REFUSED_CONTENT_FILE" \
+    SDLC_TEST_VERSION_FILE="$version_file" SDLC_TEST_VERSION_EXIT="$version_exit" \
+    run_launcher "$REFUSED_STUB_DIR" mcp
+
+  left="$(ls -A "$CACHE_DIR/bin")"
+  if [ "$CODE" -eq 0 ] && [ -z "$OUT" ] && [ "$ERR" = "$want_err" ] && [ -z "$left" ]; then
+    pass "version refused: $name"
+  else
+    fail "version refused: $name: got exit=$CODE out='$OUT' err='$ERR' left in bin dir='$left'"
+  fi
+}
+
+{
+  REFUSED_STUB_DIR="$WORK_ROOT/stub-refused"
+  install_curl_stub "$REFUSED_STUB_DIR"
+  REFUSED_CONTENT_FILE="$WORK_ROOT/fake-binary-refused"
+  make_fake_binary "$REFUSED_CONTENT_FILE"
+  VF="$WORK_ROOT/version-output"
+  SUFFIX="(commit abc1234, built 2026-01-01T00:00:00Z)"
+  # "0.0.1-" is 6 bytes long.
+  V64="0.0.1-$(printf '%058d' 0)"
+  V65="0.0.1-$(printf '%059d' 0)"
+
+  echo "sdlc v0.0.1 $SUFFIX" >"$VF"
+  check_refused "other version" "$VF" 0 "0.0.1"
+
+  echo "sdlc v$V64 $SUFFIX" >"$VF"
+  check_refused "valid 64-byte version is printed as it is" "$VF" 0 "$V64"
+
+  echo "sdlc v$V65 $SUFFIX" >"$VF"
+  check_refused "65-byte version" "$VF" 0 "<unreadable>"
+
+  : >"$VF"
+  check_refused "empty output" "$VF" 0 "<unreadable>"
+
+  echo "$VERSION" >"$VF"
+  check_refused "output without the 'sdlc v' prefix" "$VF" 0 "<unreadable>"
+
+  # The right version on stdout, so only the exit code makes it unreadable.
+  echo "sdlc v$VERSION $SUFFIX" >"$VF"
+  check_refused "nonzero exit" "$VF" 3 "<unreadable>"
+
+  printf 'sdlc v%s\033[31m %s\n' "$VERSION" "$SUFFIX" >"$VF"
+  check_refused "escape character in the version" "$VF" 0 "<unreadable>"
+
+  printf 'sdlc v%s\000 %s\n' "$VERSION" "$SUFFIX" >"$VF"
+  check_refused "NUL character in the version" "$VF" 0 "<unreadable>"
+}
+
+# ---------------------------------------------------------------------------
+# 8. Warm cache with a wrong-version binary: it runs, and neither `version`
+#    nor curl is called.
+# ---------------------------------------------------------------------------
+{
+  STUB_DIR="$WORK_ROOT/stub-warm"
+  install_curl_stub "$STUB_DIR"
+  WARM_CACHE_DIR="$WORK_ROOT/cache-warm"
+  mkdir -p "$WARM_CACHE_DIR/bin"
+  make_fake_binary "$(BIN_PATH_FOR "$WARM_CACHE_DIR")"
+  VF="$WORK_ROOT/version-output-warm"
+  echo "sdlc v0.0.1 (commit abc1234, built 2026-01-01T00:00:00Z)" >"$VF"
+  EVENTS="$WORK_ROOT/events-warm"
+  MARKER="$WORK_ROOT/marker-warm"
+
+  WARM_OUT="$(PATH="$STUB_DIR:$PATH" SDLC_CACHE_DIR="$WARM_CACHE_DIR" SDLC_TEST_SCENARIO=fail \
+    SDLC_TEST_MARKER="$MARKER" SDLC_TEST_EVENTS="$EVENTS" SDLC_TEST_VERSION_FILE="$VF" \
+    "$LAUNCHER" mcp 2>"$WORK_ROOT/err-warm")"
+  WARM_CODE=$?
+
+  if [ "$WARM_CODE" -eq 0 ] && [ "$WARM_OUT" = "FAKE_SDLC_RAN:mcp" ] \
+    && [ "$(cat "$EVENTS")" = "run mcp" ] && [ ! -e "$MARKER" ]; then
+    pass "warm cache: wrong-version binary runs, version and curl never called"
+  else
+    fail "warm cache: got exit=$WARM_CODE out='$WARM_OUT' err='$(cat "$WORK_ROOT/err-warm")' events='$(cat "$EVENTS" 2>/dev/null)'"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# 9. macOS: the temp file is re-signed before the version run, and the
+#    sentinel is written after the move. uname, codesign and xattr are stubs,
+#    so this runs on Linux too.
+# ---------------------------------------------------------------------------
+{
+  STUB_DIR="$WORK_ROOT/stub-darwin"
+  install_curl_stub "$STUB_DIR"
+  cat >"$STUB_DIR/uname" <<STUB
+#!/bin/sh
+if [ "\${1:-}" = "-m" ]; then echo "$UNAME_M"; else echo "Darwin"; fi
+STUB
+  cat >"$STUB_DIR/codesign" <<'STUB'
+#!/bin/sh
+for last in "$@"; do :; done
+sentinel=no
+if [ -n "$(find "$SDLC_CACHE_DIR/bin" -name '*.signed')" ]; then sentinel=yes; fi
+echo "codesign $last sentinel=$sentinel" >>"$SDLC_TEST_EVENTS"
+STUB
+  printf '#!/bin/sh\nexit 0\n' >"$STUB_DIR/xattr"
+  chmod +x "$STUB_DIR/uname" "$STUB_DIR/codesign" "$STUB_DIR/xattr"
+  CONTENT_FILE="$WORK_ROOT/fake-binary-darwin"
+  make_fake_binary "$CONTENT_FILE"
+  EVENTS="$WORK_ROOT/events-darwin"
+  DARWIN_ASSET="sdlc-${VERSION}-darwin-${ARCH}"
+
+  SDLC_TEST_SCENARIO=happy SDLC_TEST_ASSET_NAME="$DARWIN_ASSET" \
+    SDLC_TEST_CONTENT_FILE="$CONTENT_FILE" SDLC_TEST_EVENTS="$EVENTS" \
+    run_launcher "$STUB_DIR" mcp
+
+  DARWIN_BIN="$CACHE_DIR/bin/$DARWIN_ASSET"
+  # The temp folder name is random: replace its suffix before the comparison.
+  GOT_EVENTS="$(sed -E 's#/\.tmp-[^/]+/#/.tmp-X/#' "$EVENTS")"
+  WANT_EVENTS="codesign $CACHE_DIR/bin/.tmp-X/$DARWIN_ASSET sentinel=no
+run version
+codesign $DARWIN_BIN sentinel=no
+run mcp"
+  if [ "$CODE" -eq 0 ] && [ "$OUT" = "FAKE_SDLC_RAN:mcp" ] && [ "$GOT_EVENTS" = "$WANT_EVENTS" ] \
+    && [ -x "$DARWIN_BIN" ] && [ -f "$DARWIN_BIN.signed" ]; then
+    pass "macOS: re-sign, version run, move, re-sign, sentinel"
+  else
+    fail "macOS: got exit=$CODE out='$OUT' err='$ERR' events='$GOT_EVENTS' bin dir='$(ls -A "$CACHE_DIR/bin")'"
   fi
 }
 

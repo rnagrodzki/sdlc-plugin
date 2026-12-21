@@ -504,6 +504,11 @@ scripts do this while releases are off:
 | `verify-release-intent.cjs` | ends with code 0 and checks no marker and no tag | before number 6: checks the PR as if the repo makes releases |
 | `promote-release.cjs` | ends with code 1, because you start it by hand and it has nothing to promote | before number 12: does not check if releases are off |
 
+Number 13 of `release-on-main.cjs` and of `promote-release.cjs` adds the
+release commit (see [Release commit](#release-commit-versionfilereleasecommit)).
+The rows `before number 12` stay as they are. With `releaseCommit = false`, a
+script of number 13 does what number 12 does.
+
 While releases are off, `scaffold_ci` creates no missing CI file, in any mode.
 This also applies to `updateOutdated`, to `/sdlc:setup` and to a save of the
 Setup tab. The answer holds the warning `Releases are off in
@@ -558,7 +563,15 @@ Alternatively, configure `version.preReleasePolicy: "always-rc"` in `.sdlc-v2/co
 This creates:
 - Label: `release:minor-rc`
 - Marker: `<!-- release-pre:rc -->`
-- On merge: CI creates tag `v1.3.0-rc1` (auto-incremented RC number) as a GitHub pre-release (when `tag.enabled`)
+- On merge: CI creates tag `v1.3.0-rc1` (auto-incremented RC number) (when `tag.enabled`). With `versionFile.releaseCommit` on, the tag sits on a release commit (see [Release commit](#release-commit-versionfilereleasecommit)). With it off, the tag sits on the merge commit.
+- After the tag: `release-dispatch.yml` starts `release.yml`. It builds the RC binaries and publishes them as a GitHub pre-release of the RC tag.
+
+The pre-release holds these assets (`<os>` is `darwin` or `linux`, `<arch>` is `amd64` or `arm64`):
+
+| Asset | Example for `v1.3.0-rc1` |
+|---|---|
+| `sdlc-<X.Y.Z>-rc<N>-<os>-<arch>` | `sdlc-1.3.0-rc1-darwin-arm64` |
+| `checksums.txt` | `checksums.txt` |
 
 The RC tag has this exact form:
 
@@ -573,7 +586,30 @@ The RC tag has this exact form:
 
 The script sets `N` to the highest existing RC number for the same `<X.Y.Z>`, plus 1. When no RC tag exists for that version, `N` is `1`.
 
-RC releases skip phase 2 (file writes) entirely — the `versionFile` and `changelog` paths are never touched for an RC, regardless of whether they're enabled. Only the `tag` path runs. The version file stays at the pre-bump value until the final release.
+RC releases skip phase 2 (file writes) entirely — the `versionFile` and `changelog` paths never write to main for an RC, regardless of whether they're enabled. Only the `tag` path runs. The version file on main stays at the pre-bump value until the final release.
+
+### Release commit (`versionFile.releaseCommit`)
+
+By default, an RC tag sits on the merge commit. That commit holds the old version in the version file, so the binary that `release.yml` builds from the tag reports the old version. The switch `version.versionFile.releaseCommit` fixes this. It is `false` by default.
+
+With the switch **on**:
+
+| Release | Where the tag goes | Version in that commit |
+|---|---|---|
+| RC merge | a release commit on top of the merge commit. Main does not move | `X.Y.Z-rcN` |
+| Direct final, `method = "push"` | the bump commit on main, as before | `X.Y.Z` |
+| Direct final, `method = "pr"` | a release commit on top of the merge commit | `X.Y.Z` |
+| Promote | a release commit on top of the last RC commit (see [Promoting RC to Final Release](#promoting-rc-to-final-release)) | `X.Y.Z` |
+
+- The release commit is built with git plumbing (blob, temporary index, tree, commit). No checkout happens and no branch moves.
+- Its subject is `release: <tag>`. Its last line is the trailer `Sdlc-Release-Source: <40-hex sha of the source commit>`.
+- The workflow pushes only `refs/tags/<tag>`. The commit is reachable from the tag only, not from main.
+- A re-run of the same merge reuses the RC tag whose trailer names that merge commit. It makes no new RC number and no new release commit.
+- `verify_tag_ancestry` and the release scripts follow the trailer (at most 5 hops) to the source commit. They use it to check that the tag belongs to main, and to date the release notes window.
+
+With the switch **off**, every path works as before this section: the RC tag sits on the merge commit and the promoted tag sits on the RC commit.
+
+The switch needs `tag.enabled = true` and `versionFile.enabled = true`. See the [Configuration Reference](#configuration-reference).
 
 ### Multiple RCs
 
@@ -594,7 +630,9 @@ When testing is complete, promote the latest RC to a final release without rebui
    - Run `git fetch --tags --force` to ensure all remote tags are present
    - Find the latest RC tag of the active RC series (e.g., `v1.3.0-rc3` — the highest RC number). A tag with text after the RC number, such as `v1.3.0-rc7-test`, is ignored
    - Verify the final tag does not already exist (prevents duplicate promotions)
-   - Create the final version tag at the **exact commit** where that RC tag points (no rebuild, no new commit at HEAD)
+   - Create the final version tag. Where it goes depends on `versionFile.releaseCommit`:
+     - **Off:** the **exact commit** where that RC tag points (no rebuild, no commit is added).
+     - **On:** a final release commit on top of the last RC commit. The commit sets the version file to the final version. The tag goes on that commit. Nothing is added to main by this step.
    - Bump the version file (when `versionFile.enabled`) and update the changelog (when `changelog.enabled`) on the current branch HEAD as bookkeeping. The changelog update:
      - Removes each `## [<series base>-rcN]` section. `<series base>` is the base version of the RC series, for example `1.3.0`. A section ends at the next `## [` heading or at the end of the file.
      - Prepends the final entry for the target version, when that entry is missing.
@@ -608,7 +646,9 @@ When testing is complete, promote the latest RC to a final release without rebui
 | Lower | Fails before any git write and names the level to use. |
 | RC series not above the latest stable tag | Fails with `Nothing to promote`. |
 
-The final release tags the exact commit that was tested as the RC — what you tested is what ships, no rebuild.
+With the switch off, the final release tags the exact commit that was tested as the RC — what you tested is what ships, no rebuild. With the switch on, the final release commit differs from the tested RC commit in the version file only, and the binary is built from the final tag. A config that breaks the switch rule makes `promote-release.cjs` exit 1 before any write.
+
+In the sdlc-plugin repo, after the final binaries publish, `release.yml` moves the `stable` and `rc` branches to the final release commit (see [Channel branches](#channel-branches)).
 
 ## Configuration Reference
 
@@ -627,7 +667,8 @@ Full `.sdlc-v2/config.toml` `version` section:
     "versionFile": {
       "enabled": true,
       "path": "path/to/version-file",
-      "fileType": "package.json"
+      "fileType": "package.json",
+      "releaseCommit": false
     },
     "changelog": {
       "enabled": false,
@@ -650,11 +691,20 @@ Full `.sdlc-v2/config.toml` `version` section:
 | `versionFile.enabled` | No | `false` | Whether the version-file path is active. Also determines whether the current version is read from this file (`true`) or derived from git tags (`false`), independent of `tag.enabled`. |
 | `versionFile.path` | Required if `versionFile.enabled` | auto-detected | Relative path to the version file. |
 | `versionFile.fileType` | Required if `versionFile.enabled` | inferred | Parser to use for the version file: `package.json`, `cargo.toml`, `pyproject.toml`, `pubspec.yaml`, `plugin.json`, or `version-file`. |
+| `versionFile.releaseCommit` | No | `false` | Puts each release tag on a release commit that sets the version file to the tag version. See [Release commit](#release-commit-versionfilereleasecommit). Needs `tag.enabled = true` and `versionFile.enabled = true`. A non-boolean value counts as `false`. |
 | `changelog.enabled` | No | `false` | Whether the changelog path is active: prepends a release entry on every bump. |
 | `changelog.file` | No | `"CHANGELOG.md"` (used only when `changelog.enabled`) | Path to changelog file. |
 | `pushAuth.secretName` | No | `""` (effectively `RELEASE_TOKEN`) | Name of the repo secret holding the App or PAT token used in place of the default `RELEASE_TOKEN` fallback for release pushes. When set to a value other than `RELEASE_TOKEN`, `scaffold_ci` rewrites the scaffolded workflows' `secrets.RELEASE_TOKEN` reference to this name, for any `method`. See [Protected branches and rulesets](#protected-branches-and-rulesets). |
 
 With both `tag.enabled` and `versionFile.enabled` `false`, `release-on-main.cjs` ends with success and makes no release. `promote-release.cjs` refuses. With one of them absent and no path on, the config is rejected. `pr_prepare` treats it as "no version config" and returns no version diagnostics; `pr_apply` does not read the version config.
+
+`releaseCommit = true` is accepted only when `versionFile.enabled` and `tag.enabled` are both `true`. Every other pair is refused, also when releases are off. Each config load, the release scripts and the Setup write return this error:
+
+```
+config: version.versionFile.releaseCommit = true needs version.versionFile.enabled = true and version.tag.enabled = true. Set both to true, or set releaseCommit to false
+```
+
+`/sdlc:setup` and the dashboard Setup tab write `releaseCommit = false` whenever they turn `tag.enabled` or `versionFile.enabled` off, so no route stores a refused pair.
 
 The release intent key of the `[pr]` section:
 
@@ -674,20 +724,80 @@ Triggered automatically on every push to `main`. Implements the 4-phase release 
 3. Create git tag and GitHub Release (never blocked by step 2)
 4. Deliver file writes via PR (when `method: "pr"`, skipped for RC)
 
-**Tag resolution:** When `tag.enabled` is true, the tag is created at the current commit (typically the merge commit). The tag is pushed to remote and a GitHub Release is created.
+**Tag resolution:** When `tag.enabled` is true, the tag is created at the current commit (typically the merge commit). With `versionFile.releaseCommit` on, an RC tag and a `method = "pr"` final tag go on a release commit on top of that commit (see [Release commit](#release-commit-versionfilereleasecommit)). The tag is pushed to remote.
 
 ### release-dispatch.yml (Release Dispatch workflow)
 
-A companion workflow that listens for `release-on-main` completion. Its purpose is to dispatch further CI actions (e.g., GoReleaser binary builds, deployments) triggered only by final (non-RC) releases.
+A companion workflow that listens for `release-on-main` completion. Its purpose is to dispatch further CI actions (e.g., GoReleaser binary builds, deployments) for the tag that the run made. RC tags and final tags both dispatch.
 
 **Tag resolution (hardened):**
-The workflow resolves the final release tag on HEAD by:
-1. Fetching all tags (`fetch-tags: true`)
-2. Sorting tags by semver version in descending order (`--sort=-version:refname`)
-3. Filtering to exclude pre-release (RC) tags (`grep -v -- '-rc'`)
-4. Taking the first match — the highest final release version
+The workflow checks out the run commit (`workflow_run.head_sha`, with all tags) and runs `.github/scripts/find-run-tag.cjs <head_sha>`. The script picks the release tag:
+1. whose commit is `head_sha`, or
+2. whose commit has `head_sha` as its first parent. An RC tag, a release commit tag and a `method = "push"` bump commit tag all sit on a child of the merge commit.
 
-This ensures only actual releases (not RCs) trigger downstream automation like binary builds or deployments. RC tags are created by `release-on-main.cjs` but are intentionally skipped by `release-dispatch.yml`.
+The script ignores a tag that is not an exact release tag (`vX.Y.Z` or `vX.Y.Z-rcN`). With two matches, it picks the higher version and writes the others as a `::notice::` line. With no match, the workflow dispatches nothing.
+
+This replaces the older lookup, which read the tags at main HEAD and dropped every `-rc` tag. A tag that sits on a commit off main is found through its parent link.
+
+### release.yml (Release workflow)
+
+Dispatched by `release-dispatch.yml`, never by a tag push. It has two jobs:
+1. `goreleaser` builds the binaries and publishes the GitHub release. An RC tag builds too: `.goreleaser.yaml` sets `release.prerelease: auto`, so an RC release is a pre-release.
+2. `move-channel-branches` moves the channel branches (see [Channel branches](#channel-branches)).
+
+## Channel branches
+
+Two protected branches carry the plugin files that users install. The release workflow moves them. Nobody pushes to them by hand.
+
+| Branch | Holds | Moves when | Installed by |
+|---|---|---|---|
+| `stable` | the files of the last final release | a final tag publishes | the default marketplace `rnagrodzki/sdlc-plugin` |
+| `rc` | the files of the last RC or final release | an RC tag or a final tag publishes | the marketplace `sdlc-plugin-rc` |
+| `rc-channel` | only `.claude-plugin/marketplace.json` of `sdlc-plugin-rc` | never (static) | `/plugin marketplace add rnagrodzki/sdlc-plugin#rc-channel` |
+
+**Order of events for a release:**
+
+```
+Release on Main -> tag (release commit) -> release-dispatch -> release.yml
+   goreleaser publishes binaries  ->  move-channel-branches moves rc (and stable for a final tag)
+```
+
+A branch moves only after goreleaser has published the binaries, so a branch never names a version whose binary is absent.
+
+**Rules of `move-channel-branches.cjs`:**
+
+| Case | Result |
+|---|---|
+| RC tag | moves `rc` |
+| Final tag | moves `stable` and `rc` |
+| The tag tree's `plugin.json` does not name the tag version (for example `v0.7.0`, whose tree names `0.6.7`) | job fails, nothing moves |
+| The branch already has an equal or higher version | skips that branch, prints a notice. Claude Code keeps its old cache when the version does not rise |
+| A branch is missing | job fails: `Branch <name> does not exist. Create and protect it first (see docs/versioning.md).` |
+| The branch `plugin.json` cannot be read | job fails, nothing moves |
+
+The push uses `--force-with-lease=<branch>:<old sha>`.
+
+**The release App token.** The job needs the release GitHub App, the same App as in [Protected branches and rulesets](#protected-branches-and-rulesets). `GITHUB_TOKEN` cannot force-push a protected branch. Set the repo variable `RELEASE_APP_CLIENT_ID` and the secret `RELEASE_APP_PRIVATE_KEY`. With an empty `vars.RELEASE_APP_CLIENT_ID`, the job fails at once with a clear error. Give the App a bypass on the ruleset of `stable`, `rc` and `rc-channel`.
+
+**Bootstrap (one time, before the marketplace entry merges):**
+
+1. Create `stable` and `rc` at the commit of the last published release: `git push origin <sha>:refs/heads/stable` and `git push origin <sha>:refs/heads/rc`.
+2. Create the orphan branch `rc-channel` with one file, `.claude-plugin/marketplace.json`. It names the marketplace `sdlc-plugin-rc` and points the `sdlc` plugin at branch `rc` of this repo (`git-subdir`, path `plugins/sdlc`). Check it with `claude plugin validate`.
+3. Add a ruleset for `stable`, `rc` and `rc-channel`. Block deletion and force-push. Give a bypass to the release App only.
+4. After the first RC of the new pipeline, run `/plugin marketplace update` and `claude plugin update sdlc` on an RC install. Confirm that it takes the new RC version, and record the date and the result in `docs/internal/smoke-test.md`.
+
+### Release cleanup
+
+`release-cleanup.yml` runs `release-cleanup.cjs 10 5` every week. It deletes GitHub Release objects and their binaries. It never deletes a git tag.
+
+| Release | Rule |
+|---|---|
+| stable | keep the newest 10 by creation date, delete the rest |
+| RC of a promoted series (base version at or below the highest stable version) | delete, also inside the newest 5 |
+| RC of an open series | keep the newest 5, delete the rest |
+| draft, or a tag that is not an exact release tag | keep |
+
+RC releases do not count toward the 10. The second argument must be a whole number of 1 or more.
 
 ## Troubleshooting
 

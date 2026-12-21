@@ -90,10 +90,26 @@ off, else `yes, detected settings`.
 
 | Answer | What setup stores |
 |---|---|
-| `yes, detected settings` | The tag prefix and the version file that setup found. Each other stored key stays |
-| `yes, customize` | The answer of each `version` field. `no` for both `tag.enabled` and `versionFile.enabled` ends the questions and stores the same value as `no releases` |
-| `no releases` | `tag.enabled`, `versionFile.enabled` and `changelog.enabled` as `false`. Each other stored key stays |
+| `yes, detected settings` | The tag prefix and the version file that setup found. Each other stored key stays. With no version file found, `versionFile.enabled` and `versionFile.releaseCommit` are `false` |
+| `yes, customize` | The answer of each `version` field. `no` for both `tag.enabled` and `versionFile.enabled` ends the questions and stores the same value as `no releases`. With one of them `no`, `versionFile.releaseCommit` is skipped and stored as `false` |
+| `no releases` | `tag.enabled`, `versionFile.enabled`, `versionFile.releaseCommit` and `changelog.enabled` as `false`. Each other stored key stays |
 | `skip` | Nothing. The stored `[version]` still applies |
+
+### Field `versionFile.releaseCommit`
+
+| Property | Value |
+|---|---|
+| Label | `Tag a release commit` |
+| Type | boolean (`yes` or `no`) |
+| Default | `false` |
+| Asked | after `versionFile.fileType`, only when `tag.enabled` and `versionFile.enabled` are both `yes` |
+| Effect of `yes` | An RC tag and a promoted final tag sit on a release commit off main whose version file names the tag version. The binary built from the tag reports that version |
+| Effect of `no` | Tags sit on the merge commit, as before |
+
+`releaseCommit = true` with `tag.enabled` or `versionFile.enabled` at `false` is
+an error. Setup never stores that pair: each route that turns a switch off
+writes `releaseCommit = false`, and the Setup write refuses a bad pair. See
+[Release commit](../../versioning.md#release-commit-versionfilereleasecommit).
 
 When releases are off, `pr-release` depends on the stored `[pr] releaseIntent`:
 
