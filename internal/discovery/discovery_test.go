@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -614,5 +615,140 @@ func TestJsTruthy(t *testing.T) {
 		if got != tt.want {
 			t.Errorf("jsTruthy(%v) = %v, want %v", tt.input, got, tt.want)
 		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// PD4 — object marketplace source (git-subdir)
+// ---------------------------------------------------------------------------
+
+func writeMarketplaceSource(t *testing.T, root, name string, source any) {
+	t.Helper()
+	writeJSON(t, filepath.Join(root, ".claude-plugin", "marketplace.json"), map[string]any{
+		"$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+		"name":    "test-project",
+		"plugins": []map[string]any{
+			{"name": name, "source": source},
+		},
+	})
+}
+
+func TestPD4_GitSubdirRelativePath(t *testing.T) {
+	root := makeGoodFixture(t)
+	pluginDir := filepath.Join(root, "plugins", "sdlc")
+	writeJSON(t, filepath.Join(pluginDir, ".claude-plugin", "plugin.json"), map[string]any{
+		"name":        "sdlc",
+		"description": "A test plugin",
+		"version":     "1.0.0",
+	})
+	// PD11 must run on <root>/plugins/sdlc: a skill without SKILL.md frontmatter
+	// there proves PD5-PD16 ran against the subdir.
+	writeFile(t, filepath.Join(pluginDir, "skills", "bad", "SKILL.md"), "no frontmatter\n")
+	writeMarketplaceSource(t, root, "sdlc", map[string]any{
+		"source": "git-subdir",
+		"url":    "https://github.com/example/repo.git",
+		"path":   "plugins/sdlc",
+	})
+	findings := ValidateAll(root)
+	assertNoFinding(t, findings, "PD4")
+	assertHasFinding(t, findings, "PD11", "error")
+}
+
+func TestPD4_GitSubdirGood(t *testing.T) {
+	root := makeGoodFixture(t)
+	pluginDir := filepath.Join(root, "plugins", "sdlc")
+	writeJSON(t, filepath.Join(pluginDir, ".claude-plugin", "plugin.json"), map[string]any{
+		"name":        "sdlc",
+		"description": "A test plugin",
+		"version":     "1.0.0",
+	})
+	writeJSON(t, filepath.Join(pluginDir, "hooks", "hooks.json"), map[string]any{})
+	writeMarketplaceSource(t, root, "sdlc", map[string]any{"source": "git-subdir", "path": "./plugins/sdlc"})
+	if findings := ValidateAll(root); len(findings) > 0 {
+		t.Errorf("expected no findings, got %+v", findings)
+	}
+}
+
+func TestPD4_GitSubdirMessages(t *testing.T) {
+	tests := []struct {
+		name     string
+		source   map[string]any
+		severity string
+		message  string
+	}{
+		{
+			"no path",
+			map[string]any{"source": "git-subdir"},
+			"error",
+			`Plugin sdlc: git-subdir source has no path. Add a relative path, for example "plugins/<name>".`,
+		},
+		{
+			"parent path",
+			map[string]any{"source": "git-subdir", "path": "../x"},
+			"error",
+			`Plugin sdlc: git-subdir path must stay inside the repo. Use a relative path with no "..".`,
+		},
+		{
+			"nested parent path",
+			map[string]any{"source": "git-subdir", "path": "a/../../x"},
+			"error",
+			`Plugin sdlc: git-subdir path must stay inside the repo. Use a relative path with no "..".`,
+		},
+		{
+			"absolute path",
+			map[string]any{"source": "git-subdir", "path": "/etc"},
+			"error",
+			`Plugin sdlc: git-subdir path must stay inside the repo. Use a relative path with no "..".`,
+		},
+		{
+			"github kind",
+			map[string]any{"source": "github", "repo": "a/b"},
+			"warning",
+			`Plugin sdlc: source kind github is not local. Checks PD5-PD16 are skipped.`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := makeGoodFixture(t)
+			writeMarketplaceSource(t, root, "sdlc", tt.source)
+			findings := ValidateAll(root)
+			assertOnlyFindings(t, findings, "PD4")
+			got := findByID(findings, "PD4")
+			if len(got) != 1 {
+				t.Fatalf("want 1 PD4 finding, got %+v", got)
+			}
+			if got[0].Severity != tt.severity {
+				t.Errorf("severity = %q, want %q", got[0].Severity, tt.severity)
+			}
+			if got[0].Message != tt.message {
+				t.Errorf("message = %q, want %q", got[0].Message, tt.message)
+			}
+		})
+	}
+}
+
+func TestPD4_ObjectSourceTruncatesName(t *testing.T) {
+	root := makeGoodFixture(t)
+	long := strings.Repeat("é", 200)
+	writeMarketplaceSource(t, root, long, map[string]any{"source": "git-subdir"})
+	got := findByID(ValidateAll(root), "PD4")
+	if len(got) != 1 {
+		t.Fatalf("want 1 PD4 finding, got %+v", got)
+	}
+	want := "Plugin " + strings.Repeat("é", 100) + "…: git-subdir source has no path."
+	if !strings.HasPrefix(got[0].Message, want) {
+		t.Errorf("message not cut to 100 runes: %q", got[0].Message)
+	}
+}
+
+func TestPD4_ObjectSourceRedactsKind(t *testing.T) {
+	root := makeGoodFixture(t)
+	writeMarketplaceSource(t, root, "sdlc", map[string]any{"source": "Bearer abc123secrettoken"})
+	got := findByID(ValidateAll(root), "PD4")
+	if len(got) != 1 {
+		t.Fatalf("want 1 PD4 finding, got %+v", got)
+	}
+	if strings.Contains(got[0].Message, "abc123secrettoken") {
+		t.Errorf("source kind not redacted: %q", got[0].Message)
 	}
 }

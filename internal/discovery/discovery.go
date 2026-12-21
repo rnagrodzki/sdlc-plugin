@@ -14,7 +14,7 @@
 //	PD1  marketplace-manifest-exists     — .claude-plugin/marketplace.json valid JSON
 //	PD2  marketplace-schema-reference    — $schema field present
 //	PD3  marketplace-required-fields     — name + plugins array
-//	PD4  plugin-source-paths-valid       — each source has plugin.json
+//	PD4  plugin-source-paths-valid       — each source has plugin.json (string or git-subdir object source)
 //	PD5  name-consistency               — marketplace name matches plugin.json name
 //	PD6  plugin-required-fields         — name, description, version in plugin.json
 //	PD7  semver-format                  — version is valid semver
@@ -38,6 +38,7 @@ import (
 	"strings"
 
 	"github.com/rnagrodzki/sdlc-plugin/internal/frontmatter"
+	"github.com/rnagrodzki/sdlc-plugin/internal/telemetry"
 )
 
 // Finding represents a single validation finding from a failed check.
@@ -382,7 +383,12 @@ func checkPD4(root string, marketplace map[string]any) ([]pluginInfo, []Finding)
 		}
 
 		name, _ := entry["name"].(string)
-		source, _ := entry["source"].(string)
+		source, sourceFinding := resolvePD4Source(name, entry["source"])
+		if sourceFinding != nil {
+			// The finding carries a severity; the plugin is skipped either way.
+			findings = append(findings, *sourceFinding)
+			continue
+		}
 		if !jsTruthy(name) || !jsTruthy(source) {
 			entryJSON, _ := json.Marshal(entry)
 			findings = append(findings, Finding{
@@ -445,6 +451,73 @@ func checkPD4(root string, marketplace map[string]any) ([]pluginInfo, []Finding)
 	}
 
 	return validPlugins, findings
+}
+
+// pd4Text masks secrets in s and cuts it to 100 runes. PD4 messages carry the
+// plugin name and the source kind, both read from marketplace.json.
+func pd4Text(s string) string {
+	return telemetry.TruncateRunes(telemetry.Redact(s), 100)
+}
+
+// resolvePD4Source turns the marketplace "source" value into a local relative
+// path. A string is returned as is. A git-subdir object yields its relative
+// "path" when that path stays inside the repo. When the entry cannot be
+// checked locally, it returns a finding (error or warning) and no path.
+// A nil value or a value of another type returns ("", nil), so the caller
+// reports the generic "missing name or source" error.
+func resolvePD4Source(name string, raw any) (string, *Finding) {
+	switch v := raw.(type) {
+	case string:
+		return v, nil
+	case map[string]any:
+		kind, _ := v["source"].(string)
+		if !jsTruthy(kind) {
+			return "", nil
+		}
+		if !jsTruthy(name) {
+			return "", nil
+		}
+		safeName := pd4Text(name)
+		if kind != "git-subdir" {
+			return "", &Finding{
+				ID: "PD4", Severity: "warning",
+				Message: fmt.Sprintf("Plugin %s: source kind %s is not local. Checks PD5-PD16 are skipped.",
+					safeName, pd4Text(kind)),
+				Path: marketplaceRel,
+			}
+		}
+		subdir, _ := v["path"].(string)
+		if !jsTruthy(subdir) {
+			return "", &Finding{
+				ID: "PD4", Severity: "error",
+				Message: fmt.Sprintf("Plugin %s: git-subdir source has no path. Add a relative path, for example \"plugins/<name>\".", safeName),
+				Path:    marketplaceRel,
+			}
+		}
+		if !isInsideRepoPath(subdir) {
+			return "", &Finding{
+				ID: "PD4", Severity: "error",
+				Message: fmt.Sprintf("Plugin %s: git-subdir path must stay inside the repo. Use a relative path with no \"..\".", safeName),
+				Path:    marketplaceRel,
+			}
+		}
+		return subdir, nil
+	}
+	return "", nil
+}
+
+// isInsideRepoPath reports whether p is relative and has no ".." element.
+func isInsideRepoPath(p string) bool {
+	slash := filepath.ToSlash(p)
+	if filepath.IsAbs(p) || strings.HasPrefix(slash, "/") {
+		return false
+	}
+	for _, seg := range strings.Split(slash, "/") {
+		if seg == ".." {
+			return false
+		}
+	}
+	return true
 }
 
 func checkPD5(plugins []pluginInfo) []Finding {

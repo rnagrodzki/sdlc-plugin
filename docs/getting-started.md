@@ -83,7 +83,7 @@ write that section: use the Setup tab of the dashboard, or edit the files.
 
 ### Who changes each section
 
-The Setup tab shows the 11 form sections (49 fields) in its form. The other 9 sections have no form fields. Of these 9 sections, the Setup tab changes only the guardrails of `plan-guardrails` and `execution-guardrails`. It also edits the `[instructions]` lists, which are not a setup section. Only `/sdlc:setup` changes the rest of them, and only `/sdlc:setup` scans the code for guardrails.
+The Setup tab shows the 11 form sections (50 fields) in its form. The other 9 sections have no form fields. Of these 9 sections, the Setup tab changes only the guardrails of `plan-guardrails` and `execution-guardrails`. It also edits the `[instructions]` lists, which are not a setup section. Only `/sdlc:setup` changes the rest of them, and only `/sdlc:setup` scans the code for guardrails.
 
 <!-- setup-owner-table:start -->
 

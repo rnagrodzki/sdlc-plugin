@@ -61,9 +61,9 @@ function withFakeGh(logPath, fn) {
 describe('release-on-main script source', () => {
   const src = fs.readFileSync(SCRIPT_PATH, 'utf8');
 
-  test('declares version 12', () => {
-    assert.equal(RELEASE_ON_MAIN_SCRIPT_VERSION, 12);
-    assert.match(src, /@version 12 /);
+  test('declares version 13', () => {
+    assert.equal(RELEASE_ON_MAIN_SCRIPT_VERSION, 13);
+    assert.match(src, /@version 13 /);
   });
 
   test('uses no shell', () => {

@@ -44,6 +44,10 @@ var fieldEffects = map[string]map[string]string{
 		"plugin.json":    "A plugin manifest. Same parser as package.json: the top-level version key.",
 		"version-file":   "A plain text file that holds only the version string.",
 	},
+	"version/versionFile.releaseCommit": {
+		"yes": "Each tag sits on a release commit off main. The version file on that commit names the tag version.",
+		"no":  "Tags sit on the merge commit, as before.",
+	},
 	"version/changelog.enabled": {
 		"yes": "Each final release adds a release entry at the top of the changelog file. An RC release adds no entry.",
 		"no":  "No changelog write.",

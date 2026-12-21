@@ -20,7 +20,9 @@
  *
  * 4-phase execution:
  *   Phase 1: Read-only — config, PR, label, metadata, version resolution
- *   Phase 2: File writes — versionFile + changelog share one commit (skip for RC)
+ *   Phase 2: File writes — versionFile + changelog share one commit (skip for RC).
+ *            With versionFile.releaseCommit, an RC and a pr-method final tag go on
+ *            a release commit off main that sets the version file to the tag version.
  *   Phase 3: Tag — create tag + GitHub Release (NEVER blocked by phase 2)
  *   Phase 4: PR delivery — open PR when method=="pr" (skip for RC)
  *   EXIT: per-path status, exit 1 if any failed
@@ -28,8 +30,9 @@
  * Tag creation never depends on file-write success. Each path checks
  * idempotency independently — no early return from the whole script.
  *
- * Decision: RC releases skip phase 2 entirely — no changelog or version
- * file writes. This differs from v6 which delivered RC changelog entries.
+ * Decision: RC releases skip phase 2 — no changelog write and no commit on
+ * main. With versionFile.releaseCommit, the RC version goes only into the
+ * release commit. This differs from v6 which delivered RC changelog entries.
  *
  * Releases off: when version.tag.enabled and version.versionFile.enabled are
  * both false (and changelog is not on), the script prints one line and exits 0.
@@ -41,8 +44,8 @@
 
 'use strict';
 
-/** @version 12 — release-on-main script version. Bump when behavior changes. */
-const RELEASE_ON_MAIN_SCRIPT_VERSION = 12;
+/** @version 13 — release-on-main script version. Bump when behavior changes. */
+const RELEASE_ON_MAIN_SCRIPT_VERSION = 13;
 
 /** Max PRs fetched for release notes; hitting it means the notes may be incomplete. */
 const PR_NOTES_LIMIT = 1000;
@@ -929,6 +932,25 @@ function findNextRCNumber(repoRoot, tagPrefix, targetBase) {
   return maxRC + 1;
 }
 
+/**
+ * Returns the RC tag of `base` whose release commit has source `mergeSha`, or null.
+ * A re-run for the same merge reuses this tag. A tag directly on mergeSha does
+ * not count: that commit is no release commit, so it does not name the RC version.
+ * The highest RC number wins. Throws when git fails or a trailer is bad.
+ */
+function findRcTagForSource(repoRoot, tagPrefix, base, mergeSha) {
+  const needle = `${tagPrefix}${base}-rc`;
+  const rcTags = execOrThrow('git', ['tag', '--list'], { cwd: repoRoot })
+    .split('\n')
+    .filter((t) => t.startsWith(needle) && /^\d+$/.test(t.slice(needle.length)))
+    .sort((a, b) => Number(b.slice(needle.length)) - Number(a.slice(needle.length)));
+  for (const t of rcTags) {
+    const tagSha = tagCommit(t, repoRoot);
+    if (tagSha !== mergeSha && resolveSourceCommit(tagSha, repoRoot) === mergeSha) return t;
+  }
+  return null;
+}
+
 // ---------------------------------------------------------------------------
 // Idempotency
 // ---------------------------------------------------------------------------
@@ -1034,15 +1056,15 @@ function runRelease({ repoRoot, config, newVersion, newTag, isRCRelease, notes, 
   // Check for existing release commit on origin — if found, phase 2 is a
   // no-op and we use that SHA as tag target (handles re-run after partial
   // failure where push succeeded but tag did not).
-  let releaseCommitSHA = null;
+  let bumpCommitOnOrigin = null;
   if (!isRCRelease) {
-    releaseCommitSHA = exec(
+    bumpCommitOnOrigin = exec(
       'git',
       ['log', `origin/${branch}`, `--grep=chore(release): ${newVersion}`, '--format=%H', '-1'],
       { cwd: repoRoot }
     );
-    if (releaseCommitSHA) {
-      console.log(`Found existing release commit on origin: ${releaseCommitSHA.slice(0, 8)}`);
+    if (bumpCommitOnOrigin) {
+      console.log(`Found existing release commit on origin: ${bumpCommitOnOrigin.slice(0, 8)}`);
       // File writes already landed — skip phase 2.
       if (pathStatus.versionFile === 'pending') pathStatus.versionFile = 'skipped';
       if (pathStatus.changelog === 'pending') pathStatus.changelog = 'skipped';
@@ -1057,7 +1079,7 @@ function runRelease({ repoRoot, config, newVersion, newTag, isRCRelease, notes, 
 
   if (isRCRelease) {
     console.log('RC release: skipping phase 2 (file writes).');
-  } else if (releaseCommitSHA) {
+  } else if (bumpCommitOnOrigin) {
     console.log('Release commit already on origin: skipping phase 2 (file writes).');
   } else if (config.method === 'push') {
     // --- Push method: write files, commit, push to main ---
@@ -1177,7 +1199,22 @@ function runRelease({ repoRoot, config, newVersion, newTag, isRCRelease, notes, 
         pathStatus.tag = 'failed';
       } else {
         // Tag is missing — create it.
-        const tagTarget = resolveTagTarget(bumpCommitSHA, branch, newVersion, mergeSha, repoRoot);
+        // With releaseCommit on, an RC and a pr-method final have no pushed bump
+        // commit that names the version, so the tag goes on a release commit. A
+        // failure here fails the tag path: the merge commit is no fallback.
+        const needsReleaseCommit = config.versionFile.releaseCommit === true &&
+          (isRCRelease || config.method === 'pr');
+        const tagTarget = needsReleaseCommit
+          ? createReleaseCommit({
+            repoRoot,
+            parentSha: mergeSha,
+            filePath: config.versionFile.path,
+            // No fileType means plain text, as in readVersionFromFile and writeVersionToFile.
+            fileType: config.versionFile.fileType || 'version-file',
+            version: newVersion,
+            tag: newTag,
+          })
+          : resolveTagTarget(bumpCommitSHA, branch, newVersion, mergeSha, repoRoot);
         const tagMessage = notes || `Release ${newTag}`;
         withTmpFile(tagMessage, (tmpPath) => {
           execOrThrow('git', ['tag', '-a', newTag, '-F', tmpPath, tagTarget], { cwd: repoRoot });
@@ -1320,10 +1357,20 @@ function main() {
   // RC: compute RC-specific version and tag.
   let newVersion, newTag;
   if (isRCRelease) {
-    const rcNum = findNextRCNumber(repoRoot, tagPrefix, bumped);
-    newVersion = `${bumped}-rc${rcNum}`;
-    newTag = `${tagPrefix}${newVersion}`;
-    console.log(`RC release: ${newTag} (base ${currentVersion} -> ${bumped}, RC #${rcNum})`);
+    // Re-run for the same merge: reuse its RC tag, so no second rcN is made.
+    const existingTag = config.versionFile.releaseCommit
+      ? findRcTagForSource(repoRoot, tagPrefix, bumped, mergeSha)
+      : null;
+    if (existingTag) {
+      newTag = existingTag;
+      newVersion = existingTag.slice(tagPrefix.length);
+      console.log(`RC release: ${newTag} was already made from ${mergeSha.slice(0, 8)}. Reusing it.`);
+    } else {
+      const rcNum = findNextRCNumber(repoRoot, tagPrefix, bumped);
+      newVersion = `${bumped}-rc${rcNum}`;
+      newTag = `${tagPrefix}${newVersion}`;
+      console.log(`RC release: ${newTag} (base ${currentVersion} -> ${bumped}, RC #${rcNum})`);
+    }
   } else {
     newVersion = bumped;
     newTag = `${tagPrefix}${newVersion}`;
@@ -1376,6 +1423,7 @@ module.exports = {
   highestSemverTag,
   collectNotesSinceTag,
   findNextRCNumber,
+  findRcTagForSource,
   aggregateNotesByCategory,
   classifyPushError,
   rulesetPushHint,

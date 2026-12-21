@@ -68,6 +68,44 @@ func TestVersionFields_PreReleasePolicyMatchesSchema(t *testing.T) {
 	}
 }
 
+// TestVersionFields_ReleaseCommit pins the releaseCommit field: a boolean
+// with default false, placed right after versionFile.fileType, with a yes and
+// a no effect text.
+func TestVersionFields_ReleaseCommit(t *testing.T) {
+	field := findField(t, "version", "versionFile.releaseCommit")
+	if field.Type != "boolean" {
+		t.Errorf("Type = %q, want boolean", field.Type)
+	}
+	if field.Default != false {
+		t.Errorf("Default = %v, want false", field.Default)
+	}
+	if !slices.Equal(field.Options, []string{"yes", "no"}) {
+		t.Errorf("Options = %v, want [yes no]", field.Options)
+	}
+	wantContains(t, "Description", field.Description, "tag.enabled")
+	wantContains(t, "Description", field.Description, "versionFile.enabled")
+
+	var names []string
+	for _, s := range Sections() {
+		if s.ID != "version" {
+			continue
+		}
+		for _, f := range s.Fields {
+			names = append(names, f.Name)
+		}
+	}
+	fileType := slices.Index(names, "versionFile.fileType")
+	if fileType < 0 || fileType+1 >= len(names) || names[fileType+1] != "versionFile.releaseCommit" {
+		t.Errorf("versionFile.releaseCommit must follow versionFile.fileType, got order %v", names)
+	}
+
+	for _, opt := range []string{"yes", "no"} {
+		if strings.TrimSpace(effectText(t, "version", "versionFile.releaseCommit", opt)) == "" {
+			t.Errorf("effect text for %q is empty", opt)
+		}
+	}
+}
+
 // TestCanonicalSteps_Contents pins CanonicalSteps' exact contents and order
 // (the fixed pipeline order: harden runs after archive-openspec). This slice is the ship
 // package's step list. It seeds the ship.steps setup-wizard field's Options

@@ -3,7 +3,8 @@
 /**
  * Release commits of release-on-main.cjs: the releaseCommit switch, the
  * helpers that build and follow a release commit, and the chain rule of
- * checkTagState and collectNotesSinceTag. The git tests use real repos.
+ * checkTagState and collectNotesSinceTag, and the tag target of each release
+ * kind. The git tests use real repos.
  */
 
 const { test, describe } = require('node:test');
@@ -19,6 +20,7 @@ const {
   checkTagState,
   collectNotesSinceTag,
   createReleaseCommit,
+  findRcTagForSource,
   readVersionConfig,
   replaceVersion,
   resolveSourceCommit,
@@ -296,5 +298,180 @@ describe('chain rule', () => {
     const args = ghArgs(() => collectNotesSinceTag(dir, 'v1.1.0'));
     const search = args.find((a) => a.startsWith('merged:>='));
     assert.equal(Date.parse(search.slice('merged:>='.length)), Date.parse('2020-01-02T03:04:05Z'));
+  });
+});
+
+describe('findRcTagForSource', () => {
+  /** Tag a new release commit on parent. Returns its SHA. */
+  function tagRc(dir, parent, version, tag = `v${version}`) {
+    const sha = releaseCommit(dir, parent, version, { tag });
+    git(dir, 'tag', '-a', tag, '-m', 'rc', sha);
+    return sha;
+  }
+
+  test('finds the RC tag made from the merge commit, and null for another merge', () => {
+    const dir = makeRepo();
+    const first = git(dir, 'rev-parse', 'HEAD');
+    tagRc(dir, first, '1.0.1-rc1');
+    const second = commit(dir, 'second');
+    tagRc(dir, second, '1.0.1-rc2');
+    const third = commit(dir, 'third');
+    assert.equal(findRcTagForSource(dir, 'v', '1.0.1', first), 'v1.0.1-rc1');
+    assert.equal(findRcTagForSource(dir, 'v', '1.0.1', second), 'v1.0.1-rc2');
+    assert.equal(findRcTagForSource(dir, 'v', '1.0.1', third), null);
+  });
+
+  test('ignores another base, another prefix, a final tag and a name that is not an exact RC tag', () => {
+    const dir = makeRepo();
+    const head = git(dir, 'rev-parse', 'HEAD');
+    assert.equal(findRcTagForSource(dir, 'v', '1.0.1', head), null, 'no tags');
+    for (const tag of ['v1.0.10-rc1', 'x1.0.1-rc1', 'v1.0.1', 'v1.0.1-rc7-test', 'v1.0.1-rc']) {
+      tagRc(dir, head, '1.0.1-rc1', tag);
+    }
+    assert.equal(findRcTagForSource(dir, 'v', '1.0.1', head), null);
+  });
+
+  test('ignores a tag directly on the merge commit', () => {
+    const dir = makeRepo();
+    git(dir, 'tag', '-a', 'v1.0.1-rc1', '-m', 'rc');
+    assert.equal(findRcTagForSource(dir, 'v', '1.0.1', git(dir, 'rev-parse', 'HEAD')), null);
+  });
+
+  test('returns the highest RC number', () => {
+    const dir = makeRepo();
+    const head = git(dir, 'rev-parse', 'HEAD');
+    for (const n of [2, 10, 9]) tagRc(dir, head, `1.0.1-rc${n}`);
+    assert.equal(findRcTagForSource(dir, 'v', '1.0.1', head), 'v1.0.1-rc10');
+  });
+});
+
+describe('tag target in the release flow', () => {
+  /** A clone at version 1.0.0 with a bare origin and a release config. */
+  function makeReleaseRepo({ method = 'push', releaseCommit: rc = true, fileType = 'plugin.json', content = '{"version":"1.0.0"}\n' } = {}) {
+    const dir = makeRepo('pkg/plugin.json', content);
+    fs.mkdirSync(path.join(dir, '.sdlc-v2'));
+    fs.writeFileSync(path.join(dir, '.sdlc-v2', 'config.toml'), [
+      '[version]', `method = "${method}"`,
+      '[version.tag]', 'enabled = true', 'prefix = "v"',
+      '[version.versionFile]', 'enabled = true', 'path = "pkg/plugin.json"',
+      ...(fileType ? [`fileType = "${fileType}"`] : []), `releaseCommit = ${rc}`, '',
+    ].join('\n'));
+    git(dir, 'add', '-A');
+    const mergeSha = commit(dir, 'merge');
+    const origin = mkTmpDir();
+    git(origin, 'init', '-q', '--bare');
+    git(dir, 'remote', 'add', 'origin', origin);
+    git(dir, 'push', '-q', 'origin', 'main');
+    git(dir, 'fetch', '-q', 'origin');
+    return { dir, origin, mergeSha };
+  }
+
+  /** Run the script as CI does. The fake gh returns one merged PR with the label. */
+  function runScript(dir, label) {
+    const binDir = mkTmpDir();
+    const prs = JSON.stringify([{ number: 7, body: '', labels: [{ name: label }] }]);
+    fs.writeFileSync(path.join(binDir, 'gh'), `#!/bin/sh\n[ "$1 $2" = "pr list" ] && echo '${prs}'\nexit 0\n`);
+    fs.chmodSync(path.join(binDir, 'gh'), 0o755);
+    return spawnSync(process.execPath, [SCRIPT_PATH], {
+      cwd: dir,
+      encoding: 'utf8',
+      env: { ...process.env, GITHUB_REF_NAME: 'main', PATH: `${binDir}${path.delimiter}${process.env.PATH}` },
+    });
+  }
+
+  function refs(dir) {
+    return git(dir, 'for-each-ref', '--format=%(refname) %(objectname)').split('\n');
+  }
+
+  function assertReleaseCommit(origin, tag, mergeSha, content) {
+    assert.equal(git(origin, 'log', '-1', '--format=%P', tag), mergeSha);
+    assert.equal(git(origin, 'log', '-1', '--format=%B', tag), `release: ${tag}\n\n${RELEASE_SOURCE_TRAILER}: ${mergeSha}`);
+    assert.equal(gitRaw(origin, ['show', `${tag}:pkg/plugin.json`]), content);
+  }
+
+  for (const method of ['push', 'pr']) {
+    test(`on, RC, method ${method}: the tag goes on a release commit, and only the tag is pushed`, () => {
+      const { dir, origin, mergeSha } = makeReleaseRepo({ method });
+      const before = refs(origin);
+
+      const r = runScript(dir, 'release:patch-rc');
+
+      assert.equal(r.status, 0, r.stderr);
+      assertReleaseCommit(origin, 'v1.0.1-rc1', mergeSha, '{"version":"1.0.1-rc1"}\n');
+      assert.deepEqual(refs(origin).filter((l) => !before.includes(l)).map((l) => l.split(' ')[0]), ['refs/tags/v1.0.1-rc1']);
+      assert.equal(git(origin, 'rev-parse', 'main'), mergeSha);
+      assert.equal(git(dir, 'rev-parse', 'HEAD'), mergeSha);
+      assert.equal(git(dir, 'status', '--porcelain'), '');
+    });
+  }
+
+  test('on, RC re-run for the same merge: no new tag. The next merge gets the next rcN', () => {
+    const { dir, origin, mergeSha } = makeReleaseRepo();
+    assert.equal(runScript(dir, 'release:patch-rc').status, 0);
+    const after = refs(origin);
+
+    const again = runScript(dir, 'release:patch-rc');
+    assert.equal(again.status, 0, again.stderr);
+    assert.match(again.stdout, /v1\.0\.1-rc1 was already made from/);
+    assert.deepEqual(refs(origin), after);
+    assert.equal(git(dir, 'tag', '--list'), 'v1.0.1-rc1');
+
+    const next = commit(dir, 'next merge');
+    git(dir, 'push', '-q', 'origin', 'main');
+    assert.equal(runScript(dir, 'release:patch-rc').status, 0);
+    assertReleaseCommit(origin, 'v1.0.1-rc2', next, '{"version":"1.0.1-rc2"}\n');
+    assertReleaseCommit(origin, 'v1.0.1-rc1', mergeSha, '{"version":"1.0.1-rc1"}\n');
+  });
+
+  test('on, direct final, method push: the tag goes on the bump commit', () => {
+    const { dir, origin, mergeSha } = makeReleaseRepo();
+    const r = runScript(dir, 'release:patch');
+    assert.equal(r.status, 0, r.stderr);
+    const tagSha = git(origin, 'rev-parse', 'v1.0.1^{commit}');
+    assert.equal(tagSha, git(origin, 'rev-parse', 'main'));
+    assert.equal(git(origin, 'log', '-1', '--format=%P %B', tagSha), `${mergeSha} chore(release): 1.0.1`);
+    assert.equal(gitRaw(origin, ['show', 'v1.0.1:pkg/plugin.json']), '{"version":"1.0.1"}\n');
+  });
+
+  test('on, direct final, method pr: the tag goes on a release commit on top of the merge commit', () => {
+    const { dir, origin, mergeSha } = makeReleaseRepo({ method: 'pr' });
+    const r = runScript(dir, 'release:patch');
+    assert.equal(r.status, 0, r.stderr);
+    assertReleaseCommit(origin, 'v1.0.1', mergeSha, '{"version":"1.0.1"}\n');
+    assert.equal(git(origin, 'rev-parse', 'main'), mergeSha);
+  });
+
+  test('on, direct final, method pr: a bump commit already on origin does not take the tag', () => {
+    const { dir, origin, mergeSha } = makeReleaseRepo({ method: 'pr' });
+    commit(dir, 'chore(release): 1.0.1');
+    git(dir, 'push', '-q', 'origin', 'main');
+    git(dir, 'reset', '-q', '--hard', mergeSha);
+    const r = runScript(dir, 'release:patch');
+    assert.equal(r.status, 0, r.stderr);
+    assertReleaseCommit(origin, 'v1.0.1', mergeSha, '{"version":"1.0.1"}\n');
+  });
+
+  test('on, no fileType: the version file is plain text', () => {
+    const { dir, origin, mergeSha } = makeReleaseRepo({ fileType: '', content: '1.0.0\n' });
+    const r = runScript(dir, 'release:patch-rc');
+    assert.equal(r.status, 0, r.stderr);
+    assertReleaseCommit(origin, 'v1.0.1-rc1', mergeSha, '1.0.1-rc1\n');
+  });
+
+  test('on, the release commit cannot be made: the run fails and makes no tag', () => {
+    // An unknown fileType reads as plain text, but createReleaseCommit refuses it.
+    const { dir, origin } = makeReleaseRepo({ fileType: 'go.mod', content: '1.0.0\n' });
+    const r = runScript(dir, 'release:patch-rc');
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /unknown version file type "go\.mod"/);
+    assert.equal(git(dir, 'tag', '--list'), '');
+    assert.equal(git(origin, 'tag', '--list'), '');
+  });
+
+  test('off, RC: the tag goes on the merge commit', () => {
+    const { dir, origin, mergeSha } = makeReleaseRepo({ releaseCommit: false });
+    const r = runScript(dir, 'release:patch-rc');
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(git(origin, 'rev-parse', 'v1.0.1-rc1^{commit}'), mergeSha);
   });
 });
