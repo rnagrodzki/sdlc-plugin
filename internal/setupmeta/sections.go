@@ -138,9 +138,9 @@ var versionFields = []Field{
 		Type:        "boolean",
 		Options:     []string{"yes", "no"},
 		Default:     false,
-		Description: "Puts each release tag on a release commit that sets the version file to the tag version. Needs tag.enabled and versionFile.enabled.",
-		Details:     "With yes, an RC tag and a promoted final tag sit on a commit off main whose version file names the tag version. The binary built from the tag then reports that version.",
-		Examples:    []string{"true — each tag tree names its own version", "false — tags sit on the merge commit, as before"},
+		Description: "Makes the version file at each release tag name the tag version. The release adds a release commit off main when the tagged commit does not name it. Needs tag.enabled and versionFile.enabled.",
+		Details:     "With yes, an RC tag, a promoted final tag and a final tag with method pr sit on a release commit off main whose version file names the tag version. A final tag with method push stays on the bump commit, which already names it. The binary built from the tag then reports that version.",
+		Examples:    []string{"true — each tag tree names its own version", "false — no release commit: an RC tag sits on the merge commit"},
 	},
 	{
 		Name:        "changelog.enabled",

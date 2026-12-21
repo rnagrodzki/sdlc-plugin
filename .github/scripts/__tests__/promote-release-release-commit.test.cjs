@@ -163,11 +163,12 @@ describe('releaseCommit = true', () => {
     assertBookkeeping(ctx, 'release/v1.0.1');
   });
 
-  test('an unknown fileType exits 1 and makes no tag', () => {
+  test('an unknown fileType exits 1 before any write', () => {
     const ctx = setup({ config: { releaseCommit: 'true' }, file: 'VERSION', fileType: 'other' });
     const r = promote(ctx);
     assert.equal(r.status, 1);
-    assert.match(r.stderr, /unknown version file type "other"/);
+    assert.match(r.stderr, /^config: unknown version file type "other"\. Set version\.versionFile\.fileType to one of: package\.json,/);
+    assert.equal(git(ctx.bare, 'rev-parse', 'main'), ctx.mainSha);
     assert.equal(git(ctx.bare, 'tag', '--list', 'v1.0.1'), '');
     assert.equal(git(ctx.repo, 'tag', '--list', 'v1.0.1'), '');
     assert.doesNotMatch(r.gh, /release create/);

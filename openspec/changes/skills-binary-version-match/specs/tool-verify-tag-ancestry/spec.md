@@ -41,7 +41,7 @@ The tool SHALL accept one input field, `tag`, and return exactly the fields `ok`
 | Field | Meaning |
 |---|---|
 | `ok` | `true` only when the tag exists and its source commit is an ancestor of HEAD. For a tag commit with no `Sdlc-Release-Source` trailer, the source commit is the tag commit |
-| `details` | One human-readable sentence explaining the result |
+| `details` | Plain text that explains the result and, on a failure, gives the next step. The tag name and git error text are masked by `telemetry.Redact` and cut to 200 runes |
 
 - The output has no `next` field, so the result carries no `**Next:**` line.
 
@@ -105,12 +105,13 @@ The tool SHALL report every tag outcome as a normal result with `ok` and `detail
 | Condition | `ok` | `details` |
 |---|---|---|
 | `tag` empty | `false` | `tag is required` |
-| `refs/tags/<tag>` not found | `false` | `unknown tag: '<tag>' does not exist in this repository (refs/tags/<tag> not found)` |
+| `refs/tags/<tag>` not found | `false` | `unknown tag: '<tag>' does not exist in this repository (refs/tags/<tag> not found). Run git fetch --tags, then run this check again.` (the command is in backticks) |
 | no trailer, `git merge-base --is-ancestor` exits 0 | `true` | `Tag '<tag>' is an ancestor of HEAD.` |
 | trailer, `git merge-base --is-ancestor` exits 0 | `true` | `Tag '<tag>' sits on a release commit. Its source commit <sha> is an ancestor of HEAD.` |
 | `git merge-base --is-ancestor` exits 1 | `false` | `Tag '<tag>' (source commit <sha>) is not an ancestor of HEAD. The release was made from another branch. Switch to the branch that holds commit <sha>, then run this check again.` |
 | the trailer chain has more than 5 hops | `false` | `Tag '<tag>': the release chain has more than 5 hops (stopped at <sha>). Check the Sdlc-Release-Source trailer of each commit from the tag down.` |
-| `git merge-base` fails any other way | `false` | `git merge-base error for tag '<tag>': <git error>` |
+| a trailer is not one full SHA, or git cannot read a commit of the chain | `false` | `Cannot follow the Sdlc-Release-Source trailers of tag '<tag>': <error>. Run git fetch --all --tags, then run this check again. If it fails again, check the Sdlc-Release-Source trailer of each commit from the tag down.` (the command is in backticks) |
+| `git merge-base` fails any other way | `false` | `git merge-base error for tag '<tag>': <git error>. Run git log -1 to check that HEAD names a commit, then run this check again.` (the command is in backticks) |
 
 #### Scenario: Tag on an ancestor commit
 - **WHEN** tag `v1.0.0` points at a commit before HEAD on the current branch

@@ -16,6 +16,7 @@ import (
 	"github.com/rnagrodzki/sdlc-plugin/internal/commstyle"
 	"github.com/rnagrodzki/sdlc-plugin/internal/config"
 	"github.com/rnagrodzki/sdlc-plugin/internal/dashboard"
+	"github.com/rnagrodzki/sdlc-plugin/internal/discovery"
 	"github.com/rnagrodzki/sdlc-plugin/internal/execx"
 	"github.com/rnagrodzki/sdlc-plugin/internal/frontmatter"
 	"github.com/rnagrodzki/sdlc-plugin/internal/gitx"
@@ -58,10 +59,10 @@ func sessionStart(ctx HookCtx, event Event) (Output, error) {
 		count := safeCountSkills(pluginRoot)
 		pluginJSONVersion := safeReadPluginJSONVersion(pluginRoot)
 		header = append(header, fmt.Sprintf("sdlc: v%s (plugin v%s, commit %s, built %s) (%d skills loaded)", PluginVersion, pluginJSONVersion, BuildCommit, BuildTime, count))
-		// A "?" version means plugin.json could not be read, so nothing is
-		// known to differ. The line sits directly after the header, before the
+		// unknownPluginVersion means plugin.json could not be read, so nothing
+		// is known to differ. The line sits directly after the header, before the
 		// commit warning of binarySkewPhase.
-		if pluginJSONVersion != "?" && pluginJSONVersion != PluginVersion {
+		if pluginJSONVersion != unknownPluginVersion && pluginJSONVersion != PluginVersion {
 			header = append(header, fmt.Sprintf("sdlc: binary v%s does not match plugin v%s — run /plugin marketplace update, then claude plugin update sdlc, then re-open the session", PluginVersion, pluginJSONVersion))
 		}
 	}
@@ -162,13 +163,16 @@ func safeResolvePluginRoot() (root string, ok bool) {
 	return resolvePluginRoot()
 }
 
+// safeReadPluginJSONVersion is readPluginJSONVersion with a recover. It fails
+// open: a panic gives unknownPluginVersion, the same value as a plugin.json that
+// cannot be read, so the banner still prints and shows no mismatch warning.
 func safeReadPluginJSONVersion(pluginRoot string) (version string) {
 	defer func() {
 		if recover() != nil {
-			version = "?"
+			version = unknownPluginVersion
 		}
 	}()
-	return readPluginJSONVersion(pluginRoot)
+	return readPluginJSONVersionFunc(pluginRoot)
 }
 
 func safeCountSkills(pluginRoot string) (count int) {
@@ -307,9 +311,10 @@ func marketplacePluginSource(dir, pluginName string) (string, bool) {
 			continue
 		}
 		// A string source is a folder path. An object source (git-subdir and
-		// the like) is a remote checkout, so it has no folder to walk to.
+		// the like) is a remote checkout, so it has no folder to walk to. A null
+		// source decodes to an empty string, which names no folder either.
 		var source string
-		if err := json.Unmarshal(p.Source, &source); err != nil {
+		if err := json.Unmarshal(p.Source, &source); err != nil || source == "" {
 			continue
 		}
 		candidate := filepath.Join(dir, filepath.FromSlash(source))
@@ -414,40 +419,46 @@ func countUserInvocableSkills(pluginRoot string) int {
 	return count
 }
 
+// unknownPluginVersion is the version text of the banner when plugin.json gives
+// no usable version. It turns the mismatch warning off.
+const unknownPluginVersion = "?"
+
 // pluginJSONMaxBytes caps how much of plugin.json readPluginJSONVersion reads.
+// The file is a small manifest that this hook reads on each session start, so
+// the cap belongs to this file and is not tied to the read caps of the tools.
 const pluginJSONMaxBytes = 1 << 20
 
 // versionTextMax is the longest version text, in bytes, that the banner shows.
 const versionTextMax = 64
 
-// versionShape is the shape of a version the banner accepts: MAJOR.MINOR.PATCH
-// with an optional pre-release suffix.
-var versionShape = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`)
+// readPluginJSONVersionFunc is the test seam of safeReadPluginJSONVersion.
+var readPluginJSONVersionFunc = readPluginJSONVersion
 
 // readPluginJSONVersion returns the version of <root>/.claude-plugin/plugin.json,
-// or "?" on any read, size, parse, type or shape failure. A hook never blocks a
-// session, so no failure returns an error.
+// or unknownPluginVersion on any read, size, parse, type or shape failure. The
+// accepted shape is the one of the PD7 check. A hook never blocks a session, so no
+// failure returns an error.
 func readPluginJSONVersion(root string) string {
 	f, err := os.Open(filepath.Join(root, ".claude-plugin", "plugin.json"))
 	if err != nil {
-		return "?"
+		return unknownPluginVersion
 	}
 	defer f.Close()
 	// Read one byte past the cap so a file over the cap is told apart from a
 	// file of exactly the cap.
 	raw, err := io.ReadAll(io.LimitReader(f, pluginJSONMaxBytes+1))
 	if err != nil || len(raw) > pluginJSONMaxBytes {
-		return "?"
+		return unknownPluginVersion
 	}
 	var manifest struct {
 		Version any `json:"version"`
 	}
 	if err := json.Unmarshal(raw, &manifest); err != nil {
-		return "?"
+		return unknownPluginVersion
 	}
 	v, ok := manifest.Version.(string)
-	if !ok || len(v) > versionTextMax || !versionShape.MatchString(v) {
-		return "?"
+	if !ok || len(v) > versionTextMax || !discovery.IsSemver(v) {
+		return unknownPluginVersion
 	}
 	return v
 }

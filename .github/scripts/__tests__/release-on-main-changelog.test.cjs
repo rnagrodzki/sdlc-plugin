@@ -630,7 +630,7 @@ describe('runRelease — per-path independence', () => {
     assert.match(ghLog, /release create v1\.0\.1/, 'GitHub Release should be created');
   });
 
-  test('tag targets mergeSha when PR method has no prior release commit', () => {
+  test('tag targets mergeSha when PR method has no prior bump commit', () => {
     const dir = mkTmpDir('release-pr-target-');
     initGitRepo(dir);
 
@@ -643,6 +643,8 @@ describe('runRelease — per-path independence', () => {
     execSync('git commit -q -m "add pkg"', { cwd: dir });
 
     const mergeSha = execSync('git rev-parse HEAD', { cwd: dir, encoding: 'utf8' }).trim();
+    // CI checks out with origin/main present. The bump commit lookup reads it.
+    execSync('git fetch -q origin', { cwd: dir });
 
     const ghLogPath = path.join(mkTmpDir('release-pr-log-'), 'gh.log');
 
@@ -680,6 +682,7 @@ describe('runRelease — per-path independence', () => {
     const dir = mkTmpDir('release-rc-');
     initGitRepo(dir);
     execSync('git remote add origin .', { cwd: dir });
+    execSync('git fetch -q origin', { cwd: dir });
 
     const mergeSha = execSync('git rev-parse HEAD', { cwd: dir, encoding: 'utf8' }).trim();
     const ghLogPath = path.join(mkTmpDir('release-rc-log-'), 'gh.log');

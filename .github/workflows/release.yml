@@ -42,7 +42,8 @@ jobs:
         uses: goreleaser/goreleaser-action@v6
         with:
           distribution: goreleaser
-          version: "~> v2"
+          # Exact version: it builds the published binaries. Raise it by hand.
+          version: v2.20.6
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -56,6 +57,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read # the push uses the App token
+    # One move at a time in the whole repo: two tags can publish together, and
+    # both move rc. A running move is never cancelled, so no push stops halfway.
+    # GitHub keeps only the newest waiting job of the group. A dropped move is
+    # shown as cancelled: run the workflow again for that tag.
     concurrency:
       group: channel-branches
       cancel-in-progress: false
@@ -76,6 +81,11 @@ jobs:
         with:
           fetch-depth: 0
           token: ${{ steps.release-token.outputs.token }}
+
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '20'
 
       - name: Move the channel branches
         run: node .github/scripts/move-channel-branches.cjs "$GITHUB_REF_NAME"

@@ -115,10 +115,10 @@ describe('findRunTag', () => {
     assert.equal(findRunTag(dir, head), 'v1.2.0');
   });
 
-  test('returns null for an unknown sha', () => {
+  test('throws for an unknown sha: it is not "no tag"', () => {
     const { dir, commit } = makeRepo();
     commit();
-    assert.equal(findRunTag(dir, '0'.repeat(40)), null);
+    assert.throws(() => findRunTag(dir, '0'.repeat(40)), /cannot resolve the head commit 0{40}/);
   });
 });
 
@@ -154,6 +154,30 @@ describe('find-run-tag CLI', () => {
     assert.equal(r.status, 0);
     assert.equal(r.stdout, '\n');
     assert.equal(r.stderr, `::notice::no release tag on ${head} or its child\n`);
+  });
+
+  test('an unknown sha exits 1 with an ::error:: line and no tag', () => {
+    const { dir, commit } = makeRepo();
+    commit();
+    git(dir, 'tag', 'v1.0.0');
+    const r = runCli(dir, 'f'.repeat(40));
+    assert.equal(r.status, 1);
+    assert.equal(r.stdout, '');
+    assert.match(r.stderr, /^::error::find-run-tag: cannot resolve the head commit f{40}/);
+  });
+
+  test('a skipped tag of the run is named, a skipped tag of another commit is not', () => {
+    const { dir, commit } = makeRepo();
+    commit();
+    git(dir, 'tag', 'old-note');
+    const head = commit();
+    git(dir, 'tag', 'v1.0.0-rc1-test');
+    commit();
+    git(dir, 'tag', 'v1.0.0-rc1');
+    const r = runCli(dir, head);
+    assert.equal(r.status, 0);
+    assert.equal(r.stdout, 'v1.0.0-rc1\n');
+    assert.equal(r.stderr, '::notice::skipped tags that are not release tags: v1.0.0-rc1-test\n');
   });
 
   test('missing argument exits 1 with a usage line on stderr', () => {

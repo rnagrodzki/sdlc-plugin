@@ -24,8 +24,10 @@ const {
   runRelease,
   pushFilesViaPR,
   classifyPushError,
+  rulesetPushHint,
   RULESET_PUSH_HINT,
 } = require('../release-on-main.cjs');
+const promote = require('../promote-release.cjs');
 
 function mkTmpDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -170,6 +172,22 @@ describe('classifyPushError — real GH013 rejection', () => {
   });
 });
 
+describe('rulesetPushHint — one text per ref kind', () => {
+  const PR_ROUTE = '  3. Use version.method = "pr" (release commits go through a PR).';
+  for (const [name, opts, offersPR] of [
+    ['a direct push to the branch', {}, true],
+    ['a tag', { tagPush: true }, false],
+    ['the release/<tag> branch', { prBranchPush: true }, false],
+  ]) {
+    test(`${name} ${offersPR ? 'offers' : 'does not offer'} the PR route`, () => {
+      const lines = rulesetPushHint(opts).split('\n');
+      assert.equal(lines.includes(PR_ROUTE), offersPR);
+      assert.deepEqual(lines.filter((l) => l !== PR_ROUTE), RULESET_PUSH_HINT.split('\n').filter((l) => l !== PR_ROUTE));
+      assert.equal(promote.rulesetPushHint(opts), rulesetPushHint(opts), 'promote-release has the same text');
+    });
+  }
+});
+
 // ---------------------------------------------------------------------------
 // pushFilesViaPR (line ~660 push site) — throws with the hint on rejection.
 // ---------------------------------------------------------------------------
@@ -296,6 +314,7 @@ describe('runRelease — ruleset-rejected tag push', () => {
     }
 
     assert.equal(pathStatus.tag, 'failed', 'tag push is blocked by the ruleset hook');
+    assert.equal(execSync('git tag --list', { cwd: repoDir, encoding: 'utf8' }), '', 'the local tag is dropped, so a re-run can push it');
     assert.match(captured, /Push rejected by a branch\/tag ruleset/);
     assert.match(captured, /docs\/versioning\.md#protected-branches-and-rulesets/);
     // method = "pr" only reroutes the bump commit — never a remedy for a tag push.

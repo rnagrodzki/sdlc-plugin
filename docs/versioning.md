@@ -605,7 +605,7 @@ With the switch **on**:
 - Its subject is `release: <tag>`. Its last line is the trailer `Sdlc-Release-Source: <40-hex sha of the source commit>`.
 - The workflow pushes only `refs/tags/<tag>`. The commit is reachable from the tag only, not from main.
 - A re-run of the same merge reuses the RC tag whose trailer names that merge commit. It makes no new RC number and no new release commit.
-- `verify_tag_ancestry` and the release scripts follow the trailer (at most 5 hops) to the source commit. They use it to check that the tag belongs to main, and to date the release notes window.
+- `verify_tag_ancestry` and `release-on-main.cjs` follow the trailer (at most 5 hops) to the source commit. The tool uses it to check that the tag belongs to main. The script uses it to find the RC tag of a re-run and to date the release notes window. `promote-release.cjs` writes the trailer and does not follow it.
 
 With the switch **off**, every path works as before this section: the RC tag sits on the merge commit and the promoted tag sits on the RC commit.
 
@@ -691,7 +691,7 @@ Full `.sdlc-v2/config.toml` `version` section:
 | `versionFile.enabled` | No | `false` | Whether the version-file path is active. Also determines whether the current version is read from this file (`true`) or derived from git tags (`false`), independent of `tag.enabled`. |
 | `versionFile.path` | Required if `versionFile.enabled` | auto-detected | Relative path to the version file. |
 | `versionFile.fileType` | Required if `versionFile.enabled` | inferred | Parser to use for the version file: `package.json`, `cargo.toml`, `pyproject.toml`, `pubspec.yaml`, `plugin.json`, or `version-file`. |
-| `versionFile.releaseCommit` | No | `false` | Puts each release tag on a release commit that sets the version file to the tag version. See [Release commit](#release-commit-versionfilereleasecommit). Needs `tag.enabled = true` and `versionFile.enabled = true`. A non-boolean value counts as `false`. |
+| `versionFile.releaseCommit` | No | `false` | Makes the version file at each release tag name the tag version. An RC tag, a promoted final tag and a `method = "pr"` final tag go on a release commit off main; a `method = "push"` final tag stays on the bump commit. See [Release commit](#release-commit-versionfilereleasecommit). Needs `tag.enabled = true` and `versionFile.enabled = true`. A non-boolean value counts as `false`. With the switch on, `release-on-main.cjs` and `promote-release.cjs` refuse an unknown `versionFile.fileType` before any git write. |
 | `changelog.enabled` | No | `false` | Whether the changelog path is active: prepends a release entry on every bump. |
 | `changelog.file` | No | `"CHANGELOG.md"` (used only when `changelog.enabled`) | Path to changelog file. |
 | `pushAuth.secretName` | No | `""` (effectively `RELEASE_TOKEN`) | Name of the repo secret holding the App or PAT token used in place of the default `RELEASE_TOKEN` fallback for release pushes. When set to a value other than `RELEASE_TOKEN`, `scaffold_ci` rewrites the scaffolded workflows' `secrets.RELEASE_TOKEN` reference to this name, for any `method`. See [Protected branches and rulesets](#protected-branches-and-rulesets). |
@@ -704,7 +704,7 @@ With both `tag.enabled` and `versionFile.enabled` `false`, `release-on-main.cjs`
 config: version.versionFile.releaseCommit = true needs version.versionFile.enabled = true and version.tag.enabled = true. Set both to true, or set releaseCommit to false
 ```
 
-`/sdlc:setup` and the dashboard Setup tab write `releaseCommit = false` whenever they turn `tag.enabled` or `versionFile.enabled` off, so no route stores a refused pair.
+`/sdlc:setup` writes `releaseCommit = false` whenever it turns `tag.enabled` or `versionFile.enabled` off. The button `Turn releases off` of the dashboard Setup tab does the same. A single switch that you turn off in the dashboard form does not change `releaseCommit`: the save is refused with the text above until you set `releaseCommit` to `no`. No save stores a refused pair.
 
 The release intent key of the `[pr]` section:
 
@@ -735,7 +735,7 @@ The workflow checks out the run commit (`workflow_run.head_sha`, with all tags) 
 1. whose commit is `head_sha`, or
 2. whose commit has `head_sha` as its first parent. An RC tag, a release commit tag and a `method = "push"` bump commit tag all sit on a child of the merge commit.
 
-The script ignores a tag that is not an exact release tag (`vX.Y.Z` or `vX.Y.Z-rcN`). With two matches, it picks the higher version and writes the others as a `::notice::` line. With no match, the workflow dispatches nothing.
+The script ignores a tag that is not an exact release tag (`vX.Y.Z` or `vX.Y.Z-rcN`) and names each ignored tag of the run in a `::notice::` line. With two matches, it picks the higher version and writes the others as a `::notice::` line. With no match, the workflow dispatches nothing. When git fails, or the run commit is not in the checkout, the script exits 1 and the job fails.
 
 This replaces the older lookup, which read the tags at main HEAD and dropped every `-rc` tag. A tag that sits on a commit off main is found through its parent link.
 
@@ -744,6 +744,19 @@ This replaces the older lookup, which read the tags at main HEAD and dropped eve
 Dispatched by `release-dispatch.yml`, never by a tag push. It has two jobs:
 1. `goreleaser` builds the binaries and publishes the GitHub release. An RC tag builds too: `.goreleaser.yaml` sets `release.prerelease: auto`, so an RC release is a pre-release.
 2. `move-channel-branches` moves the channel branches (see [Channel branches](#channel-branches)).
+
+### Release cleanup
+
+`release-cleanup.yml` runs `release-cleanup.cjs 10 5` every week. It deletes GitHub Release objects and their binaries. It never deletes a git tag.
+
+| Release | Rule |
+|---|---|
+| stable | keep the newest 10 by creation date, delete the rest |
+| RC of a promoted series (base version at or below the highest stable version) | delete, also inside the newest 5 |
+| RC of an open series | keep the newest 5, delete the rest |
+| draft, or a tag that is not an exact release tag | keep |
+
+RC releases do not count toward the 10. The second argument must be a whole number of 1 or more.
 
 ## Channel branches
 
@@ -772,8 +785,8 @@ A branch moves only after goreleaser has published the binaries, so a branch nev
 | Final tag | moves `stable` and `rc` |
 | The tag tree's `plugin.json` does not name the tag version (for example `v0.7.0`, whose tree names `0.6.7`) | job fails, nothing moves |
 | The branch already has an equal or higher version | skips that branch, prints a notice. Claude Code keeps its old cache when the version does not rise |
-| A branch is missing | job fails: `Branch <name> does not exist. Create and protect it first (see docs/versioning.md).` |
-| The branch `plugin.json` cannot be read | job fails, nothing moves |
+| A branch is missing | job fails: `Branch <name> does not exist. Create and protect it first. See <the URL of this section>` |
+| The `plugin.json` of the tag or of a branch cannot be read | job fails, nothing moves. The error names the kind of problem |
 
 The push uses `--force-with-lease=<branch>:<old sha>`.
 
@@ -785,19 +798,6 @@ The push uses `--force-with-lease=<branch>:<old sha>`.
 2. Create the orphan branch `rc-channel` with one file, `.claude-plugin/marketplace.json`. It names the marketplace `sdlc-plugin-rc` and points the `sdlc` plugin at branch `rc` of this repo (`git-subdir`, path `plugins/sdlc`). Check it with `claude plugin validate`.
 3. Add a ruleset for `stable`, `rc` and `rc-channel`. Block deletion and force-push. Give a bypass to the release App only.
 4. After the first RC of the new pipeline, run `/plugin marketplace update` and `claude plugin update sdlc` on an RC install. Confirm that it takes the new RC version, and record the date and the result in `docs/internal/smoke-test.md`.
-
-### Release cleanup
-
-`release-cleanup.yml` runs `release-cleanup.cjs 10 5` every week. It deletes GitHub Release objects and their binaries. It never deletes a git tag.
-
-| Release | Rule |
-|---|---|
-| stable | keep the newest 10 by creation date, delete the rest |
-| RC of a promoted series (base version at or below the highest stable version) | delete, also inside the newest 5 |
-| RC of an open series | keep the newest 5, delete the rest |
-| draft, or a tag that is not an exact release tag | keep |
-
-RC releases do not count toward the 10. The second argument must be a whole number of 1 or more.
 
 ## Troubleshooting
 

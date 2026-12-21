@@ -56,6 +56,9 @@ const RELEASE_SOURCE_TRAILER = 'Sdlc-Release-Source';
 /** Max release commits between a tag and its source commit. */
 const RELEASE_CHAIN_MAX_HOPS = 5;
 
+/** Valid values of version.versionFile.fileType. */
+const VERSION_FILE_TYPES = ['package.json', 'cargo.toml', 'pyproject.toml', 'pubspec.yaml', 'plugin.json', 'version-file'];
+
 /** Allowed characters in a branch name passed to git push. */
 const SAFE_REF = /^[A-Za-z0-9._\/-]+$/;
 
@@ -254,7 +257,8 @@ function releasesOff(version) {
  * Returns the validated config object with normalized sub-objects, or null
  * if no config file exists. The returned object has releasesOff: true when
  * both switches are written as false; that case skips the "at least one" check.
- * versionFile.releaseCommit = true needs both switches on, or the script exits 1.
+ * versionFile.releaseCommit = true needs both switches on and a known fileType
+ * (or none), or the script exits 1.
  */
 function readVersionConfig(repoRoot) {
   const currentPath = path.join(repoRoot, '.sdlc-v2', 'config.toml');
@@ -303,6 +307,17 @@ function readVersionConfig(repoRoot) {
     process.stderr.write(
       'config: version.versionFile.releaseCommit = true needs version.versionFile.enabled = true ' +
       'and version.tag.enabled = true. Set both to true, or set releaseCommit to false\n'
+    );
+    process.exit(1);
+  }
+
+  // An unknown fileType reads as plain text everywhere else, so without this
+  // check a typo fails only when the release commit is made.
+  if (versionFile.releaseCommit && versionFile.fileType &&
+      !VERSION_FILE_TYPES.includes(String(versionFile.fileType).toLowerCase())) {
+    process.stderr.write(
+      `config: unknown version file type "${versionFile.fileType}". ` +
+      `Set version.versionFile.fileType to one of: ${VERSION_FILE_TYPES.join(', ')}\n`
     );
     process.exit(1);
   }
@@ -593,7 +608,8 @@ function replaceVersion(content, fileType, version) {
   } else if (type === 'pubspec.yaml') {
     pattern = /(^[ \t]*version[ \t]*:[ \t]*)\S+/m;
   } else {
-    throw new Error(`replaceVersion: unknown version file type "${fileType}"`);
+    throw new Error(`replaceVersion: unknown version file type "${fileType}". ` +
+      `Set version.versionFile.fileType to one of: ${VERSION_FILE_TYPES.join(', ')}`);
   }
 
   if (!pattern.test(content)) throw noVersion();
@@ -609,7 +625,8 @@ function replaceVersion(content, fileType, version) {
  * Create a commit on top of parentSha that changes only the version file.
  * Uses git plumbing with a temporary index, so HEAD, the index and the working
  * tree do not change. The commit is local: the caller tags and pushes it.
- * Returns the SHA of the new commit.
+ * Returns the SHA of the new commit. Each error of the version file names its
+ * path and the config key to check.
  */
 function createReleaseCommit({ repoRoot, parentSha, filePath, fileType, version, tag }) {
   const parent = execOrThrow('git', ['rev-parse', '--verify', `${parentSha}^{commit}`], { cwd: repoRoot });
@@ -617,13 +634,23 @@ function createReleaseCommit({ repoRoot, parentSha, filePath, fileType, version,
   // One entry: "<mode> blob <sha>\t<path>". The path is the one git stores.
   const entry = execOrThrow('git', ['ls-tree', '-z', '--full-tree', parent, '--', filePath], { cwd: repoRoot });
   const m = entry.match(/^(100\d{3}) blob ([0-9a-f]+)\t([^\0]+)\0?$/);
-  if (!m) throw new Error(`createReleaseCommit: ${filePath} is not a regular file in commit ${parent}`);
+  if (!m) {
+    const kind = { '040000': 'a folder', '120000': 'a symlink', '160000': 'a submodule' }[entry.slice(0, 6)];
+    throw new Error(`createReleaseCommit: "${filePath}" ${kind ? `is ${kind}, not a regular file,` : 'does not exist'} in commit ${parent}. ` +
+      'Set version.versionFile.path to a regular file, relative to the repo root');
+  }
   const [, mode, blob, storedPath] = m;
 
-  // Not execOrThrow: it trims the output, and the file content must stay exact.
-  const content = execFileSync('git', ['cat-file', 'blob', blob], { cwd: repoRoot, encoding: 'utf8', stdio: 'pipe' });
-  const newBlob = execOrThrow('git', ['hash-object', '-w', '--stdin'],
-    { cwd: repoRoot, input: replaceVersion(content, fileType, version) });
+  let updated;
+  try {
+    // Not execOrThrow: it trims the output, and the file content must stay exact.
+    const content = execFileSync('git', ['cat-file', 'blob', blob], { cwd: repoRoot, encoding: 'utf8', stdio: 'pipe' });
+    updated = replaceVersion(content, fileType, version);
+  } catch (err) {
+    throw new Error(`createReleaseCommit: cannot set the version in "${filePath}" of commit ${parent}: ${err.message.trim()}. ` +
+      'Check version.versionFile.path and version.versionFile.fileType, and the version in that file', { cause: err });
+  }
+  const newBlob = execOrThrow('git', ['hash-object', '-w', '--stdin'], { cwd: repoRoot, input: updated });
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-commit-'));
   try {
@@ -640,11 +667,15 @@ function createReleaseCommit({ repoRoot, parentSha, filePath, fileType, version,
 
 /**
  * Follow the release-commit trailers from sha to the first commit with no
- * trailer. Returns sha when that commit has no trailer. Throws when git fails,
- * when a trailer does not hold exactly one full SHA, and when the chain has
- * more than RELEASE_CHAIN_MAX_HOPS hops.
+ * trailer. Returns sha when that commit has no trailer. Throws when git fails
+ * (no err.code of this function), when a trailer does not hold exactly one full
+ * SHA (err.code 'BAD_TRAILER'), and when the chain has more than
+ * RELEASE_CHAIN_MAX_HOPS hops (err.code 'TOO_MANY_HOPS').
  */
 function resolveSourceCommit(sha, repoRoot) {
+  const chainError = (code, text) => Object.assign(new Error(
+    `resolveSourceCommit: ${text}. Check the ${RELEASE_SOURCE_TRAILER} trailer of each commit from the tag down`
+  ), { code });
   let current = sha;
   for (let hops = 0; ; hops++) {
     const source = execOrThrow(
@@ -654,12 +685,23 @@ function resolveSourceCommit(sha, repoRoot) {
     );
     if (!source) return current;
     if (!/^[0-9a-f]{40}$/.test(source)) {
-      throw new Error(`resolveSourceCommit: commit ${current} has a bad ${RELEASE_SOURCE_TRAILER} trailer: "${source}"`);
+      throw chainError('BAD_TRAILER', `commit ${current} has a bad ${RELEASE_SOURCE_TRAILER} trailer: "${source}"`);
     }
     if (hops === RELEASE_CHAIN_MAX_HOPS) {
-      throw new Error(`resolveSourceCommit: the release chain has more than ${RELEASE_CHAIN_MAX_HOPS} hops (stopped at ${current})`);
+      throw chainError('TOO_MANY_HOPS', `the release chain has more than ${RELEASE_CHAIN_MAX_HOPS} hops (stopped at ${current})`);
     }
     current = source;
+  }
+}
+
+/** resolveSourceCommit for the commit of a tag. A failure names the tag. */
+function tagSourceCommit(tag, tagSha, repoRoot) {
+  try {
+    return resolveSourceCommit(tagSha, repoRoot);
+  } catch (err) {
+    throw Object.assign(new Error(
+      `cannot find the source commit of tag ${tag}: ${err.message.trim()}`, { cause: err }
+    ), { code: err.code });
   }
 }
 
@@ -734,8 +776,9 @@ function findLastFinalTag(repoRoot, tagPrefix) {
     } else if (tagPrefix) {
       continue; // doesn't match prefix
     }
-    v = v.replace(/^v/, '');
-    // Match semver format: x.y.z
+    // Match semver format: x.y.z. The tag is exactly <prefix>x.y.z, as in
+    // findLatestStableTag of promote-release.cjs: the caller builds the tag name
+    // back from the prefix and this version.
     if (/^\d+\.\d+\.\d+$/.test(v)) return v;
   }
   return null;
@@ -753,9 +796,14 @@ function collectNotesSinceTag(repoRoot, tag) {
   // Get the date of the source commit of the tag. A release commit is newer:
   // its date would drop the PRs merged between the source commit and the release.
   const tagSha = tagCommit(tag, repoRoot);
-  const srcSha = tagSha && resolveSourceCommit(tagSha, repoRoot);
-  const tagDate = srcSha && exec('git', ['log', '-1', '--format=%cI', srcSha], { cwd: repoRoot });
-  if (!tagDate) throw new Error(`collectNotesSinceTag: cannot read date of tag ${tag}`);
+  if (!tagSha) throw new Error(`collectNotesSinceTag: cannot read date of tag ${tag}: the tag does not exist`);
+  const srcSha = tagSourceCommit(tag, tagSha, repoRoot);
+  let tagDate;
+  try {
+    tagDate = execOrThrow('git', ['log', '-1', '--format=%cI', srcSha], { cwd: repoRoot });
+  } catch (err) {
+    throw new Error(`collectNotesSinceTag: cannot read date of tag ${tag}: ${err.message.trim()}`, { cause: err });
+  }
 
   // Find all merged PRs since this date
   const searchQuery = `merged:>=${tagDate}`;
@@ -907,46 +955,55 @@ function pushFilesViaPR(repoRoot, baseBranch, prBranch, prTitle) {
 // ---------------------------------------------------------------------------
 
 /**
- * Find the next RC number for a given base version by scanning existing
- * tags. Format: <prefix><base>-rc<N> (no dot), e.g. v1.3.0-rc1, v1.3.0-rc2.
- * Only an exact tag counts: the text after "-rc" must be digits only. Other
- * tags of the base, such as v1.3.0-rc7-test, are ignored and named in the log.
- * Kept identical to the copy in verify-release-intent.cjs.
+ * The RC tags of a base version. Format: <prefix><base>-rc<N> (no dot), e.g.
+ * v1.3.0-rc1, v1.3.0-rc2. Only an exact tag counts: the text after "-rc" must
+ * be digits only. Other tags of the base, such as v1.3.0-rc7-test, are ignored.
+ * This is the only RC tag filter of the script.
+ * @returns {{exact: Array<{tag: string, num: number}>, ignored: string[]}}
  */
-function findNextRCNumber(repoRoot, tagPrefix, targetBase) {
-  const out = execOrThrow('git', ['tag', '--list'], { cwd: repoRoot });
-  const needle = `${tagPrefix}${targetBase}-rc`;
+function rcTagsOfBase(repoRoot, tagPrefix, base) {
+  const needle = `${tagPrefix}${base}-rc`;
+  const exact = [];
   const ignored = [];
-  let maxRC = 0;
-  for (const t of out.split('\n')) {
+  for (const t of execOrThrow('git', ['tag', '--list'], { cwd: repoRoot }).split('\n')) {
     if (!t.startsWith(needle)) continue;
     const suffix = t.slice(needle.length);
-    if (!/^\d+$/.test(suffix)) {
-      ignored.push(t);
-      continue;
-    }
-    const n = parseInt(suffix, 10);
-    if (n > maxRC) maxRC = n;
+    if (/^\d+$/.test(suffix)) exact.push({ tag: t, num: parseInt(suffix, 10) });
+    else ignored.push(t);
   }
+  return { exact, ignored };
+}
+
+/**
+ * Find the next RC number for a given base version by scanning existing tags.
+ * The log names the ignored tags. Same rule as findNextRCNumber in
+ * verify-release-intent.cjs: release-scripts-rules.test.cjs runs both on one table.
+ */
+function findNextRCNumber(repoRoot, tagPrefix, targetBase) {
+  const { exact, ignored } = rcTagsOfBase(repoRoot, tagPrefix, targetBase);
   if (ignored.length > 0) console.log(`Ignored tags (not an exact RC tag): ${ignored.join(', ')}`);
-  return maxRC + 1;
+  return exact.reduce((max, { num }) => Math.max(max, num), 0) + 1;
 }
 
 /**
  * Returns the RC tag of `base` whose release commit has source `mergeSha`, or null.
  * A re-run for the same merge reuses this tag. A tag directly on mergeSha does
  * not count: that commit is no release commit, so it does not name the RC version.
- * The highest RC number wins. Throws when git fails or a trailer is bad.
+ * The highest RC number wins. A tag with a bad release chain is skipped with a
+ * warning, so one bad tag does not block the next RC. Throws when git fails: a
+ * null then would make a second RC for the same merge.
  */
 function findRcTagForSource(repoRoot, tagPrefix, base, mergeSha) {
-  const needle = `${tagPrefix}${base}-rc`;
-  const rcTags = execOrThrow('git', ['tag', '--list'], { cwd: repoRoot })
-    .split('\n')
-    .filter((t) => t.startsWith(needle) && /^\d+$/.test(t.slice(needle.length)))
-    .sort((a, b) => Number(b.slice(needle.length)) - Number(a.slice(needle.length)));
-  for (const t of rcTags) {
-    const tagSha = tagCommit(t, repoRoot);
-    if (tagSha !== mergeSha && resolveSourceCommit(tagSha, repoRoot) === mergeSha) return t;
+  const { exact } = rcTagsOfBase(repoRoot, tagPrefix, base);
+  for (const { tag } of exact.sort((a, b) => b.num - a.num)) {
+    const tagSha = tagCommit(tag, repoRoot);
+    if (tagSha === mergeSha) continue;
+    try {
+      if (tagSourceCommit(tag, tagSha, repoRoot) === mergeSha) return tag;
+    } catch (err) {
+      if (err.code !== 'BAD_TRAILER' && err.code !== 'TOO_MANY_HOPS') throw err;
+      console.log(`WARNING: skipped an RC tag: ${err.message}`);
+    }
   }
   return null;
 }
@@ -991,7 +1048,7 @@ function checkTagState(tag, repoRoot) {
   const tagSha = tagCommit(tag, repoRoot);
   if (!tagSha) return 'missing';
 
-  const srcSha = resolveSourceCommit(tagSha, repoRoot);
+  const srcSha = tagSourceCommit(tag, tagSha, repoRoot);
   if (isAncestor(srcSha, 'HEAD', repoRoot)) return 'reachable';
   // Also check the reverse: HEAD is an ancestor of tag commit (re-run after
   // version-bump commit was made).
@@ -1003,26 +1060,29 @@ function checkTagState(tag, repoRoot) {
 // ---------------------------------------------------------------------------
 
 /**
+ * SHA of the chore(release) bump commit of `version` on origin, or null when
+ * origin has none. A failed git call throws: a null there would make a second
+ * bump commit, or put the tag on the merge commit.
+ */
+function findBumpCommitOnOrigin(branch, version, repoRoot) {
+  return execOrThrow(
+    'git',
+    ['log', `origin/${branch}`, `--grep=chore(release): ${version}`, '--format=%H', '-1'],
+    { cwd: repoRoot }
+  ) || null;
+}
+
+/**
  * Resolve the SHA to tag. Priority:
  *   1. bumpCommitSHA — SHA of the chore(release) commit pushed in phase 2
  *   2. grep origin — find existing chore(release) commit on origin (re-run)
  *   3. mergeSha — the merge commit that triggered this workflow
  *
  * Never uses git rev-parse HEAD at phase 3 time — that could be a local
- * bump commit not yet on origin.
+ * bump commit not yet on origin. Throws when git fails.
  */
 function resolveTagTarget(bumpCommitSHA, branch, version, mergeSha, repoRoot) {
-  if (bumpCommitSHA) return bumpCommitSHA;
-
-  // Look for a chore(release) commit already on origin.
-  const grepSha = exec(
-    'git',
-    ['log', `origin/${branch}`, `--grep=chore(release): ${version}`, '--format=%H', '-1'],
-    { cwd: repoRoot }
-  );
-  if (grepSha) return grepSha;
-
-  return mergeSha;
+  return bumpCommitSHA || findBumpCommitOnOrigin(branch, version, repoRoot) || mergeSha;
 }
 
 // ---------------------------------------------------------------------------
@@ -1053,18 +1113,24 @@ function runRelease({ repoRoot, config, newVersion, newTag, isRCRelease, notes, 
     tag: config.tag.enabled ? 'pending' : 'skipped',
   };
 
-  // Check for existing release commit on origin — if found, phase 2 is a
+  // Check for an existing bump commit on origin — if found, phase 2 is a
   // no-op and we use that SHA as tag target (handles re-run after partial
-  // failure where push succeeded but tag did not).
+  // failure where push succeeded but tag did not). When git cannot answer,
+  // phase 2 fails and writes nothing: a guess could push a second bump commit.
   let bumpCommitOnOrigin = null;
+  let bumpLookupFailed = false;
   if (!isRCRelease) {
-    bumpCommitOnOrigin = exec(
-      'git',
-      ['log', `origin/${branch}`, `--grep=chore(release): ${newVersion}`, '--format=%H', '-1'],
-      { cwd: repoRoot }
-    );
+    try {
+      bumpCommitOnOrigin = findBumpCommitOnOrigin(branch, newVersion, repoRoot);
+    } catch (err) {
+      bumpLookupFailed = true;
+      process.stderr.write(`Phase 2 failed: cannot look up the bump commit of ${newVersion} on origin/${branch}: ${err.message.trim()}\n`);
+      for (const p of ['versionFile', 'changelog']) {
+        if (pathStatus[p] === 'pending') pathStatus[p] = 'failed';
+      }
+    }
     if (bumpCommitOnOrigin) {
-      console.log(`Found existing release commit on origin: ${bumpCommitOnOrigin.slice(0, 8)}`);
+      console.log(`Found existing bump commit on origin: ${bumpCommitOnOrigin.slice(0, 8)}`);
       // File writes already landed — skip phase 2.
       if (pathStatus.versionFile === 'pending') pathStatus.versionFile = 'skipped';
       if (pathStatus.changelog === 'pending') pathStatus.changelog = 'skipped';
@@ -1072,7 +1138,7 @@ function runRelease({ repoRoot, config, newVersion, newTag, isRCRelease, notes, 
   }
 
   // =========================================================================
-  // PHASE 2: File writes (skip for RC; skip if release commit already exists)
+  // PHASE 2: File writes (skip for RC; skip if the bump commit already exists)
   // =========================================================================
 
   let bumpCommitSHA = null;
@@ -1080,7 +1146,9 @@ function runRelease({ repoRoot, config, newVersion, newTag, isRCRelease, notes, 
   if (isRCRelease) {
     console.log('RC release: skipping phase 2 (file writes).');
   } else if (bumpCommitOnOrigin) {
-    console.log('Release commit already on origin: skipping phase 2 (file writes).');
+    console.log('Bump commit already on origin: skipping phase 2 (file writes).');
+  } else if (bumpLookupFailed) {
+    console.log('Bump commit lookup failed: skipping phase 2 (file writes).');
   } else if (config.method === 'push') {
     // --- Push method: write files, commit, push to main ---
     try {
@@ -1125,8 +1193,8 @@ function runRelease({ repoRoot, config, newVersion, newTag, isRCRelease, notes, 
           execOrThrow('git', ['commit', '-F', tmpPath], { cwd: repoRoot });
         });
         execPushOrThrow('git', ['push', 'origin', `HEAD:${branch}`], { cwd: repoRoot });
-        bumpCommitSHA = exec('git', ['rev-parse', 'HEAD'], { cwd: repoRoot });
-        console.log(`Committed and pushed release commit to ${branch}.`);
+        bumpCommitSHA = execOrThrow('git', ['rev-parse', 'HEAD'], { cwd: repoRoot });
+        console.log(`Committed and pushed bump commit to ${branch}.`);
       } else {
         console.log('No staged changes after file writes — files already at target.');
         // Writes produced no diff: mark as skipped (idempotent).
@@ -1219,7 +1287,16 @@ function runRelease({ repoRoot, config, newVersion, newTag, isRCRelease, notes, 
         withTmpFile(tagMessage, (tmpPath) => {
           execOrThrow('git', ['tag', '-a', newTag, '-F', tmpPath, tagTarget], { cwd: repoRoot });
         });
-        execPushOrThrow('git', ['push', 'origin', `refs/tags/${newTag}`], { cwd: repoRoot });
+        try {
+          execPushOrThrow('git', ['push', 'origin', `refs/tags/${newTag}`], { cwd: repoRoot });
+        } catch (err) {
+          // Drop the local tag so a re-run does not trip on a tag that never
+          // reached the remote.
+          if (exec('git', ['tag', '-d', newTag], { cwd: repoRoot }) === null) {
+            console.log(`WARNING: could not delete local tag ${newTag} after the failed push. Delete it by hand before a re-run.`);
+          }
+          throw err;
+        }
         console.log(`Tag ${newTag} created at ${tagTarget.slice(0, 8)} and pushed.`);
 
         if (!isRCRelease) {
@@ -1352,7 +1429,7 @@ function main() {
   const bumped = bumpSemver(currentVersion, level);
 
   // Capture merge SHA before any local commits change HEAD.
-  const mergeSha = exec('git', ['rev-parse', 'HEAD'], { cwd: repoRoot });
+  const mergeSha = execOrThrow('git', ['rev-parse', 'HEAD'], { cwd: repoRoot });
 
   // RC: compute RC-specific version and tag.
   let newVersion, newTag;

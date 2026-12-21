@@ -1698,6 +1698,51 @@ func TestSchema_PRReleaseIntent(t *testing.T) {
 	}
 }
 
+// TestSchema_ReleaseCommitPair validates the pair rule of
+// version.versionFile.releaseCommit in the config schema. Each row also goes
+// through the config loader, so the schema and the loader cannot disagree.
+func TestSchema_ReleaseCommitPair(t *testing.T) {
+	schemaPath, err := filepath.Abs(filepath.Join("..", "..", "plugins", "sdlc", "schemas", "sdlc-config.schema.json"))
+	if err != nil {
+		t.Fatalf("abs schema path: %v", err)
+	}
+	sch, err := jsonschema.NewCompiler().Compile(schemaPath)
+	if err != nil {
+		t.Fatalf("compile schema: %v", err)
+	}
+
+	on, off := map[string]any{"enabled": true}, map[string]any{"enabled": false}
+	file := func(enabled, releaseCommit any) map[string]any {
+		return map[string]any{"enabled": enabled, "path": "package.json", "fileType": "package.json", "releaseCommit": releaseCommit}
+	}
+	cases := []struct {
+		name    string
+		version map[string]any
+		wantErr bool
+	}{
+		{"on with both switches on", map[string]any{"tag": on, "versionFile": file(true, true)}, false},
+		{"on with the tag switch off", map[string]any{"tag": off, "versionFile": file(true, true)}, true},
+		{"on with the file switch off", map[string]any{"tag": on, "versionFile": file(false, true)}, true},
+		{"on with both switches off", map[string]any{"tag": off, "versionFile": file(false, true)}, true},
+		{"on with no tag table", map[string]any{"versionFile": file(true, true)}, true},
+		{"on with no enabled key", map[string]any{"tag": on, "versionFile": map[string]any{"releaseCommit": true}}, true},
+		{"off with the tag switch off", map[string]any{"tag": off, "versionFile": file(true, false)}, false},
+		{"off with both switches off", map[string]any{"tag": off, "versionFile": file(false, false)}, false},
+		{"no releaseCommit key", map[string]any{"tag": on, "versionFile": off}, false},
+		{"no versionFile table", map[string]any{"tag": on}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := sch.Validate(map[string]any{"version": tc.version}); (err != nil) != tc.wantErr {
+				t.Errorf("schema error = %v, want an error: %v", err, tc.wantErr)
+			}
+			if _, err := parseVersionSection(tc.version); (err != nil) != tc.wantErr {
+				t.Errorf("loader error = %v, want an error: %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 // TestSchema_ResearchMaxParallelWorkers validates the research.maxParallelWorkers
 // property of the local schema: absent, 1, 4 and 8 pass; 0, 9, a fraction, a
 // string and an unknown key fail.

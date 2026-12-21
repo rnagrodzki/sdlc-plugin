@@ -123,15 +123,17 @@ invocation the launcher:
    `${SDLC_CACHE_DIR:-$HOME/.sdlc-cache}/bin/sdlc-<version>-<os>-<arch>`.
 3. If missing, takes an `mkdir`-based lock, downloads that asset plus
    `checksums.txt` from the `v<version>` GitHub Release of this repo,
-   verifies the SHA-256 checksum, `chmod +x`, and atomically renames it into
-   the cache before exec'ing it.
+   verifies the SHA-256 checksum, and makes the file executable.
+4. Runs the downloaded binary with `version` and compares the answer with the
+   plugin version. On a mismatch it caches nothing. On a match it atomically
+   renames the file into the cache, then exec's it.
 
 The launcher never blocks or hangs a Claude Code session: any transient
-failure (offline, download error, checksum mismatch, lock timeout) prints a
-one-line diagnostic to stderr and exits `0` ("fail open"), so a hook simply
-degrades silently and the MCP connection retries on the next attempt. The one
-exception is an unsupported OS/arch, which exits non-zero since retrying
-can't help.
+failure (offline, download error, checksum mismatch, version mismatch, lock
+timeout) prints a one-line diagnostic to stderr and exits `0` ("fail open"),
+so a hook simply degrades silently and the MCP connection retries on the next
+attempt. The one exception is an unsupported OS/arch, which exits non-zero
+since retrying can't help.
 
 Timeout budgets differ by mode: hook invocations (`hook <name>`) get ~1s
 connect/max-time budgets, since a hook runs inside Claude Code's own hook
@@ -263,9 +265,11 @@ at each step; `supervised` is the safer default for interactive use.
   real network access.
 - Releases are cut by `.goreleaser.yaml` (darwin/linux × amd64/arm64,
   `sdlc-<version>-<os>-<arch>` binaries, no archive format, plus a
-  sha256sum-compatible `checksums.txt`), triggered by pushing a `v<version>`
-  tag (`.github/workflows/release.yml`). `lefthook.yml` runs the same
-  `go vet` + test steps as CI on `pre-push`.
+  sha256sum-compatible `checksums.txt`), which `.github/workflows/release.yml`
+  runs. That workflow starts only by a dispatch for a release tag: from
+  `release-dispatch.yml` after a merge to main, or from the promote workflow. A
+  pushed tag starts nothing (see [versioning](docs/versioning.md#release-workflow-automation)).
+  `lefthook.yml` runs the same `go vet` + test steps as CI on `pre-push`.
 - `site/` is the Astro project of the website. It builds the pages from
   `README.md`, `CHANGELOG.md` and `docs/**` (not `docs/internal/**`). It uses
   bun. `task site:install` installs the packages, `task site:dev` serves the

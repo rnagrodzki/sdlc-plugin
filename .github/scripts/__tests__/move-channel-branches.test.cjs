@@ -64,7 +64,7 @@ describe('planMoves', () => {
       name: 'a missing branch fails',
       input: { tag: 'v0.8.0-rc1', treeVersion: '0.8.0-rc1', branchVersions: { rc: { state: 'missing' } } },
       want: [['rc', 'fail']],
-      reason: /^Branch rc does not exist\. Create and protect it first \(see docs\/versioning\.md\)\.$/,
+      reason: /^Branch rc does not exist\. Create and protect it first\. See https:\/\/github\.com\/\S+\/docs\/versioning\.md#channel-branches$/,
     },
     {
       name: 'an unreadable branch version fails',
@@ -76,7 +76,7 @@ describe('planMoves', () => {
       name: 'a branch version that is not a release version fails',
       input: { tag: 'v0.8.0-rc1', treeVersion: '0.8.0-rc1', branchVersions: { rc: ok('next') } },
       want: [['rc', 'fail']],
-      reason: /^Cannot read the version on branch rc$/,
+      reason: /^Cannot read the version on branch rc: the version is not a release version$/,
     },
     {
       name: 'a tag that is not a release tag fails',
@@ -206,6 +206,7 @@ describe('move-channel-branches CLI', () => {
     const res = repo.run(tag);
     assert.equal(res.status, 1);
     assert.ok(res.stderr.includes(`::error::${message}`), res.stderr);
+    assert.doesNotMatch(res.stderr, /secret-text/, 'no text of the repo file in the message');
     assert.deepEqual(branches.map(repo.tip), before);
   }
 
@@ -215,17 +216,23 @@ describe('move-channel-branches CLI', () => {
     assertFails(repo, 'v0.7.0', 'The plugin.json version at v0.7.0 is not the tag version', ['stable', 'rc']);
   });
 
-  for (const [name, text] of [['absent', null], ['bad JSON', '{'], ['without a version', '{}']]) {
+  const file = 'plugins/sdlc/.claude-plugin/plugin.json';
+  for (const [name, text, problem] of [
+    ['absent', null, `git cannot read ${file}`],
+    ['bad JSON', '{"secret-text', `${file} is not valid JSON`],
+    ['JSON null', 'null', `${file} has no version text`],
+    ['without a version', '{}', `${file} has no version text`],
+  ]) {
     test(`a tag whose plugin.json is ${name} fails and moves nothing`, () => {
       const repo = makeOrigin({ stable: plugin('0.7.0'), rc: plugin('0.7.0') });
       repo.release('v0.8.0', text);
-      assertFails(repo, 'v0.8.0', 'Cannot read the version of v0.8.0', ['stable', 'rc']);
+      assertFails(repo, 'v0.8.0', `Cannot read the version of v0.8.0: ${problem}`, ['stable', 'rc']);
     });
 
     test(`a branch whose plugin.json is ${name} fails and moves nothing`, () => {
       const repo = makeOrigin({ stable: plugin('0.7.0'), rc: text });
       repo.release('v0.8.0', plugin('0.8.0'));
-      assertFails(repo, 'v0.8.0', 'Cannot read the version on branch rc', ['stable', 'rc']);
+      assertFails(repo, 'v0.8.0', `Cannot read the version on branch rc: ${problem}`, ['stable', 'rc']);
     });
   }
 
@@ -242,7 +249,7 @@ describe('move-channel-branches CLI', () => {
     assertFails(
       repo,
       'v0.8.0',
-      'Branch rc does not exist. Create and protect it first (see docs/versioning.md).',
+      'Branch rc does not exist. Create and protect it first. See https://',
       ['stable', 'feature/rc'],
     );
   });

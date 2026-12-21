@@ -727,17 +727,72 @@ func TestPD4_GitSubdirMessages(t *testing.T) {
 	}
 }
 
-func TestPD4_ObjectSourceTruncatesName(t *testing.T) {
-	root := makeGoodFixture(t)
-	long := strings.Repeat("é", 200)
-	writeMarketplaceSource(t, root, long, map[string]any{"source": "git-subdir"})
-	got := findByID(ValidateAll(root), "PD4")
-	if len(got) != 1 {
-		t.Fatalf("want 1 PD4 finding, got %+v", got)
+// An entry with no usable name or source kind gets the generic error, whatever
+// the type of the bad value is.
+func TestPD4_UnusableSourceIsGenericError(t *testing.T) {
+	const generic = "Plugin entry missing name or source: "
+	for _, tt := range []struct {
+		name    string
+		plugin  string
+		source  any
+		message string
+	}{
+		{"empty kind", "sdlc", map[string]any{"source": ""}, generic},
+		{"kind is not a string", "sdlc", map[string]any{"source": 7}, generic},
+		{"no kind", "sdlc", map[string]any{"path": "plugins/sdlc"}, generic},
+		{"empty name", "", map[string]any{"source": "git-subdir", "path": "plugins/sdlc"}, generic},
+		{"null source", "sdlc", nil, generic},
+		{"number source", "sdlc", 7, generic},
+		{"array source", "sdlc", []any{"plugins/sdlc"}, generic},
+		{"path is not a string", "sdlc", map[string]any{"source": "git-subdir", "path": 7}, "Plugin sdlc: git-subdir source has no path."},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			root := makeGoodFixture(t)
+			writeMarketplaceSource(t, root, tt.plugin, tt.source)
+			findings := ValidateAll(root)
+			assertOnlyFindings(t, findings, "PD4")
+			got := findByID(findings, "PD4")
+			if len(got) != 1 {
+				t.Fatalf("want 1 PD4 finding, got %+v", got)
+			}
+			if got[0].Severity != "error" || !strings.HasPrefix(got[0].Message, tt.message) {
+				t.Errorf("finding = %+v, want an error that starts with %q", got[0], tt.message)
+			}
+		})
 	}
-	want := "Plugin " + strings.Repeat("é", 100) + "…: git-subdir source has no path."
-	if !strings.HasPrefix(got[0].Message, want) {
-		t.Errorf("message not cut to 100 runes: %q", got[0].Message)
+}
+
+func TestPD4_ObjectSourceTruncatesName(t *testing.T) {
+	atCap := strings.Repeat("é", pd4TextMaxRunes)
+	for _, tt := range []struct{ name, plugin, shown string }{
+		{"exactly the cap is not cut", atCap, atCap},
+		{"one rune more is cut", atCap + "é", atCap + "…"},
+		{"far over the cap is cut", strings.Repeat("é", 200), atCap + "…"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			root := makeGoodFixture(t)
+			writeMarketplaceSource(t, root, tt.plugin, map[string]any{"source": "git-subdir"})
+			got := findByID(ValidateAll(root), "PD4")
+			if len(got) != 1 {
+				t.Fatalf("want 1 PD4 finding, got %+v", got)
+			}
+			want := "Plugin " + tt.shown + ": git-subdir source has no path."
+			if !strings.HasPrefix(got[0].Message, want) {
+				t.Errorf("message = %q, want prefix %q", got[0].Message, want)
+			}
+		})
+	}
+}
+
+// IsSemver is shared with the session-start banner.
+func TestIsSemver(t *testing.T) {
+	for version, want := range map[string]bool{
+		"1.2.3": true, "0.8.0-rc.1": true,
+		"": false, "v1.2.3": false, "1.2": false, "1.2.3 ": false, "1.2.3\n": false, "1.2.3+build": false,
+	} {
+		if got := IsSemver(version); got != want {
+			t.Errorf("IsSemver(%q) = %v, want %v", version, got, want)
+		}
 	}
 }
 

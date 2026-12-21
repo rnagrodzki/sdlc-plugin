@@ -1,5 +1,18 @@
 # Spec Delta
 
+## ADDED Requirements
+
+### Requirement: Turn-off button clears releaseCommit
+The button `Turn releases off` of the dashboard Setup tab SHALL set `versionFile.releaseCommit` to `false` in the form when its form value is `true`.
+
+#### Scenario: Stored releaseCommit is true
+- **WHEN** the form holds `releaseCommit = true` and the user clicks `Turn releases off` and saves
+- **THEN** the save is accepted and the stored `releaseCommit` is `false`
+
+#### Scenario: releaseCommit is not on
+- **WHEN** `releaseCommit` is absent or `false` and the user clicks `Turn releases off`
+- **THEN** the form has no change of `releaseCommit`
+
 ## MODIFIED Requirements
 
 ### Requirement: Releases off rule

@@ -747,6 +747,31 @@ func TestSessionStart_Header_PluginVersionMismatchWarns(t *testing.T) {
 	}
 }
 
+// With a wrong plugin version and a stale commit at the same time, both warnings
+// print: the version line first, then the commit line.
+func TestSessionStart_Header_VersionMismatchThenSkewLine(t *testing.T) {
+	dir, head := selfHostFixture(t)
+	mustMkdirAll(t, filepath.Join(dir, ".claude-plugin"))
+	mustWriteFile(t, filepath.Join(dir, ".claude-plugin", "plugin.json"), `{"name":"sdlc","version":"9.9.9"}`)
+	t.Setenv("CLAUDE_PLUGIN_ROOT", dir)
+	stale := otherCommit(head)
+	setBuildCommit(t, stale)
+	orig := PluginVersion
+	PluginVersion = "1.2.3"
+	t.Cleanup(func() { PluginVersion = orig })
+
+	out, err := sessionStart(HookCtx{}, Event{Source: "startup"})
+	if err != nil {
+		t.Fatalf("sessionStart returned error: %v", err)
+	}
+	lines := strings.Split(out.PlainText, "\n")
+	assertLines(t, lines[:3], []string{
+		"sdlc: v1.2.3 (plugin v9.9.9, commit " + stale + ", built unknown) (0 skills loaded)",
+		"sdlc: binary v1.2.3 does not match plugin v9.9.9 — run /plugin marketplace update, then claude plugin update sdlc, then re-open the session",
+		skewLine(stale, head),
+	})
+}
+
 func TestSessionStart_Header_PluginVersionEqualNoWarning(t *testing.T) {
 	dir := realPath(t, t.TempDir())
 	chdir(t, dir)
@@ -844,6 +869,52 @@ func TestReadPluginJSONVersion_ExactCapIsRead(t *testing.T) {
 	}
 }
 
+func TestReadPluginJSONVersion_TextCap(t *testing.T) {
+	prefix := "1.2.3-"
+	atCap := prefix + strings.Repeat("a", versionTextMax-len(prefix))
+	for _, tc := range []struct{ name, version, want string }{
+		{"exactly versionTextMax is accepted", atCap, atCap},
+		{"one byte more is refused", atCap + "a", unknownPluginVersion},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := realPath(t, t.TempDir())
+			mustMkdirAll(t, filepath.Join(dir, ".claude-plugin"))
+			mustWriteFile(t, filepath.Join(dir, ".claude-plugin", "plugin.json"), `{"version":"`+tc.version+`"}`)
+			if got := readPluginJSONVersion(dir); got != tc.want {
+				t.Errorf("readPluginJSONVersion = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A panic in the version read gives the unknown version, and the hook still
+// prints its header with no mismatch warning.
+func TestSafeReadPluginJSONVersion_PanicFailsOpen(t *testing.T) {
+	dir := realPath(t, t.TempDir())
+	chdir(t, dir)
+	t.Setenv("HOME", realPath(t, t.TempDir()))
+	mustMkdirAll(t, filepath.Join(dir, ".claude-plugin"))
+	mustWriteFile(t, filepath.Join(dir, ".claude-plugin", "plugin.json"), `{"name":"sdlc","version":"9.9.9"}`)
+	t.Setenv("CLAUDE_PLUGIN_ROOT", dir)
+	orig := readPluginJSONVersionFunc
+	readPluginJSONVersionFunc = func(string) string { panic("boom") }
+	t.Cleanup(func() { readPluginJSONVersionFunc = orig })
+
+	if got := safeReadPluginJSONVersion(dir); got != "?" {
+		t.Errorf("safeReadPluginJSONVersion = %q, want %q", got, "?")
+	}
+	out, err := sessionStart(HookCtx{}, Event{Source: "startup"})
+	if err != nil {
+		t.Fatalf("sessionStart returned error: %v", err)
+	}
+	if !strings.Contains(out.PlainText, "(plugin v?, commit") {
+		t.Errorf("header missing %q:\n%s", "plugin v?", out.PlainText)
+	}
+	if strings.Contains(out.PlainText, "does not match plugin") {
+		t.Errorf("a panic printed a mismatch warning:\n%s", out.PlainText)
+	}
+}
+
 func TestReadPluginJSONVersion_PreRelease(t *testing.T) {
 	dir := realPath(t, t.TempDir())
 	mustMkdirAll(t, filepath.Join(dir, ".claude-plugin"))
@@ -904,6 +975,24 @@ func TestMarketplacePluginSource_ObjectSourceSkipped(t *testing.T) {
 			t.Errorf("marketplacePluginSource = (%q, %v), want (%q, true)", got, ok, want)
 		}
 	})
+
+	// The marketplace folder holds its own plugin.json here, so a source that
+	// decodes to an empty path would match that folder by mistake.
+	mustWriteFile(t, filepath.Join(dir, ".claude-plugin", "plugin.json"), `{"name":"other"}`)
+	mustMkdirAll(t, filepath.Join(dir, "plugins", "broken", ".claude-plugin", "plugin.json"))
+	for name, source := range map[string]string{
+		"null source is skipped":                `null`,
+		"number source is skipped":              `7`,
+		"plugin.json that is a directory fails": `"./plugins/broken"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			mustWriteFile(t, filepath.Join(dir, ".claude-plugin", "marketplace.json"),
+				`{"plugins":[{"name":"sdlc","source":`+source+`}]}`)
+			if got, ok := marketplacePluginSource(dir, "sdlc"); ok {
+				t.Errorf("marketplacePluginSource = (%q, true), want not found", got)
+			}
+		})
+	}
 }
 
 // ---------------------------------------------------------------------------

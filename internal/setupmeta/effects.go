@@ -45,8 +45,8 @@ var fieldEffects = map[string]map[string]string{
 		"version-file":   "A plain text file that holds only the version string.",
 	},
 	"version/versionFile.releaseCommit": {
-		"yes": "Each tag sits on a release commit off main. The version file on that commit names the tag version.",
-		"no":  "Tags sit on the merge commit, as before.",
+		"yes": "The version file at each release tag names the tag version. An RC tag, a promoted final tag and a final tag with method pr sit on a release commit off main. A final tag with method push stays on the bump commit.",
+		"no":  "No release commit. An RC tag sits on the merge commit, whose version file still names the old version.",
 	},
 	"version/changelog.enabled": {
 		"yes": "Each final release adds a release entry at the top of the changelog file. An RC release adds no entry.",

@@ -910,7 +910,7 @@ Three limits apply to the tab:
   build the form again while the list of repos stays the same. It updates only
   the pipeline notice. A value that you typed and the focus stay.
 - **Form sections.** The form has 11 cards, one for each form section, with
-  49 fields in all. The `pr-release` card sets `[pr] releaseIntent`: "ask" or
+  50 fields in all. The `pr-release` card sets `[pr] releaseIntent`: "ask" or
   "off". While releases are off in the form and the field is not set or is
   "ask", this card shows a note with a link to the `version` card. Each card shows the file that holds its values and whether
   that file is in git. The page builds the form from the field list of
@@ -919,8 +919,10 @@ Three limits apply to the tab:
 - **Release status.** The `version` card shows if the repo makes releases. The
   status comes from the values in the form. The button **Turn releases off**
   sets `tag.enabled`, `versionFile.enabled` and `changelog.enabled` to `false`
-  in the form. The button **Turn releases on** sets only `tag.enabled` to
-  `true`. The button writes no file: the change is saved with the form.
+  in the form. When `versionFile.releaseCommit` is `true`, it sets that value to
+  `false` too, because the save refuses it while releases are off. The button
+  **Turn releases on** sets only `tag.enabled` to `true`. The button writes no
+  file: the change is saved with the form.
 - **Fields.** A field shows its label, its description, its default, and the
   file that holds its current value. A field with a list of options shows one
   row for each option with its effect on the plugin. A choice field can also

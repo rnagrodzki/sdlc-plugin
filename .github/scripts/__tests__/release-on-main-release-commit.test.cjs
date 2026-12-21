@@ -155,7 +155,8 @@ describe('replaceVersion', () => {
 
   for (const type of ['go.mod', '', undefined, 'constructor']) {
     test(`throws for the file type ${JSON.stringify(type)}`, () => {
-      assert.throws(() => replaceVersion('1.0.0\n', type, '2.0.0'), /unknown version file type/);
+      assert.throws(() => replaceVersion('1.0.0\n', type, '2.0.0'),
+        /unknown version file type.*version\.versionFile\.fileType to one of: package\.json, .*version-file$/);
     });
   }
 
@@ -222,12 +223,41 @@ describe('createReleaseCommit', () => {
     }
   });
 
-  test('throws when the parent has no such file', () => {
+  test('throws with the path, the cause and the config key when the path is not a regular file', () => {
     const dir = makeRepo();
-    for (const filePath of ['nope.json', 'pkg']) {
-      assert.throws(() => releaseCommit(dir, 'HEAD', '1.1.0', { filePath }), /is not a regular file in commit/);
+    fs.symlinkSync('plugin.json', path.join(dir, 'pkg', 'link.json'));
+    git(dir, 'add', '-A');
+    git(dir, 'update-index', '--add', '--cacheinfo', `160000,${git(dir, 'rev-parse', 'HEAD')},sub`);
+    commit(dir, 'link and submodule');
+    for (const [filePath, cause] of [
+      ['nope.json', 'does not exist in commit'],
+      ['pkg', 'is a folder, not a regular file, in commit'],
+      ['pkg/link.json', 'is a symlink, not a regular file, in commit'],
+      ['sub', 'is a submodule, not a regular file, in commit'],
+    ]) {
+      assert.throws(() => releaseCommit(dir, 'HEAD', '1.1.0', { filePath }), (err) => {
+        assert.ok(err.message.includes(`"${filePath}" ${cause}`), err.message);
+        assert.match(err.message, /version\.versionFile\.path/);
+        return true;
+      });
     }
   });
+
+  for (const [name, content, cause] of [
+    ['no version', '{"name":"x"}', /no version found/],
+    ['a nested first version', '{"a":{"version":"1"}}', /not the top-level one/],
+    ['bad JSON', '{"version":"1.0.0"', /JSON/],
+  ]) {
+    test(`names the path and the config keys for content with ${name}`, () => {
+      const dir = makeRepo('pkg/plugin.json', content);
+      assert.throws(() => releaseCommit(dir, 'HEAD', '1.1.0'), (err) => {
+        assert.match(err.message, /cannot set the version in "pkg\/plugin\.json" of commit [0-9a-f]{40}/);
+        assert.match(err.message, /version\.versionFile\.path and version\.versionFile\.fileType/);
+        assert.match(err.message, cause);
+        return true;
+      });
+    });
+  }
 });
 
 describe('resolveSourceCommit', () => {
@@ -246,7 +276,7 @@ describe('resolveSourceCommit', () => {
       assert.equal(resolveSourceCommit(sha, dir), source, `${i} hops`);
     }
     sha = releaseCommit(dir, sha, '1.1.0');
-    assert.throws(() => resolveSourceCommit(sha, dir), /more than 5 hops/);
+    assert.throws(() => resolveSourceCommit(sha, dir), { code: 'TOO_MANY_HOPS', message: /more than 5 hops.*Check the Sdlc-Release-Source trailer/ });
   });
 
   test('throws for a trailer that is not exactly one full sha', () => {
@@ -255,14 +285,18 @@ describe('resolveSourceCommit', () => {
     for (const values of [['abc123'], ['--output=x'], [full, full]]) {
       const trailers = values.map((v) => `${RELEASE_SOURCE_TRAILER}: ${v}`).join('\n');
       const sha = commit(dir, `release: v1\n\n${trailers}\n`);
-      assert.throws(() => resolveSourceCommit(sha, dir), /bad Sdlc-Release-Source trailer/);
+      assert.throws(() => resolveSourceCommit(sha, dir), { code: 'BAD_TRAILER', message: /bad Sdlc-Release-Source trailer/ });
     }
   });
 
   test('throws when git fails, also for a source commit that is not in the repo', () => {
     const dir = makeRepo();
     const sha = commit(dir, `release: v1\n\n${RELEASE_SOURCE_TRAILER}: ${'a'.repeat(40)}\n`);
-    assert.throws(() => resolveSourceCommit(sha, dir), /bad object/);
+    assert.throws(() => resolveSourceCommit(sha, dir), (err) => {
+      assert.match(err.message, /bad object/);
+      assert.ok(!['BAD_TRAILER', 'TOO_MANY_HOPS'].includes(err.code), `code ${err.code}`);
+      return true;
+    });
     assert.throws(() => resolveSourceCommit(sha, mkTmpDir()), /not a git repository/);
   });
 });
@@ -301,6 +335,25 @@ describe('chain rule', () => {
   });
 });
 
+describe('a tag with a bad release chain is named in the error', () => {
+  function badTag(dir, tag) {
+    git(dir, 'tag', '-a', tag, '-m', 'x', commit(dir, `release: ${tag}\n\n${RELEASE_SOURCE_TRAILER}: abc\n`));
+  }
+
+  test('checkTagState and collectNotesSinceTag', () => {
+    const dir = makeRepo();
+    badTag(dir, 'v1.1.0');
+    const want = /source commit of tag v1\.1\.0: .*bad Sdlc-Release-Source trailer.*Check the/;
+    assert.throws(() => checkTagState('v1.1.0', dir), want);
+    assert.throws(() => collectNotesSinceTag(dir, 'v1.1.0'), want);
+  });
+
+  test('collectNotesSinceTag tells an absent tag from a git failure', () => {
+    assert.throws(() => collectNotesSinceTag(makeRepo(), 'v9.9.9'), /cannot read date of tag v9\.9\.9: the tag does not exist/);
+    assert.throws(() => collectNotesSinceTag(mkTmpDir(), 'v9.9.9'), /not a git repository/);
+  });
+});
+
 describe('findRcTagForSource', () => {
   /** Tag a new release commit on parent. Returns its SHA. */
   function tagRc(dir, parent, version, tag = `v${version}`) {
@@ -335,6 +388,30 @@ describe('findRcTagForSource', () => {
     const dir = makeRepo();
     git(dir, 'tag', '-a', 'v1.0.1-rc1', '-m', 'rc');
     assert.equal(findRcTagForSource(dir, 'v', '1.0.1', git(dir, 'rev-parse', 'HEAD')), null);
+  });
+
+  test('skips a tag with a bad trailer, names it, and still finds the good one', () => {
+    const dir = makeRepo();
+    const head = git(dir, 'rev-parse', 'HEAD');
+    tagRc(dir, head, '1.0.1-rc1');
+    git(dir, 'tag', '-a', 'v1.0.1-rc2', '-m', 'x', commit(dir, `release: x\n\n${RELEASE_SOURCE_TRAILER}: abc\n`));
+    const log = [];
+    const original = console.log;
+    console.log = (line) => log.push(line);
+    try {
+      assert.equal(findRcTagForSource(dir, 'v', '1.0.1', head), 'v1.0.1-rc1');
+    } finally {
+      console.log = original;
+    }
+    assert.equal(log.length, 1);
+    assert.match(log[0], /^WARNING: skipped an RC tag: .*tag v1\.0\.1-rc2: .*bad Sdlc-Release-Source trailer/);
+  });
+
+  test('a git failure in the chain throws: a null would make a second RC for the merge', () => {
+    const dir = makeRepo();
+    const head = git(dir, 'rev-parse', 'HEAD');
+    git(dir, 'tag', '-a', 'v1.0.1-rc1', '-m', 'x', commit(dir, `release: x\n\n${RELEASE_SOURCE_TRAILER}: ${'a'.repeat(40)}\n`));
+    assert.throws(() => findRcTagForSource(dir, 'v', '1.0.1', head), /v1\.0\.1-rc1[\s\S]*bad object/);
   });
 
   test('returns the highest RC number', () => {
@@ -458,12 +535,36 @@ describe('tag target in the release flow', () => {
     assertReleaseCommit(origin, 'v1.0.1-rc1', mergeSha, '1.0.1-rc1\n');
   });
 
-  test('on, the release commit cannot be made: the run fails and makes no tag', () => {
-    // An unknown fileType reads as plain text, but createReleaseCommit refuses it.
+  test('a failed bump commit lookup writes nothing: no second bump commit and no tag', () => {
+    const { dir, origin, mergeSha } = makeReleaseRepo({ releaseCommit: false });
+    // git log fails: origin/main does not resolve.
+    git(dir, 'update-ref', '-d', 'refs/remotes/origin/main');
+    const before = refs(origin);
+    const r = runScript(dir, 'release:patch');
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /Phase 2 failed: cannot look up the bump commit of 1\.0\.1 on origin\/main:[\s\S]*unknown revision/);
+    assert.match(r.stderr, /Phase 3 \(tag\) failed:[\s\S]*unknown revision/);
+    assert.match(r.stdout, /Path status: tag=failed versionFile=failed changelog=skipped/);
+    assert.deepEqual(refs(origin), before);
+    assert.equal(git(dir, 'rev-parse', 'HEAD'), mergeSha);
+    assert.equal(git(dir, 'tag', '--list'), '');
+  });
+
+  test('on, method pr: a failed bump commit lookup does not block the tag', () => {
+    const { dir, origin, mergeSha } = makeReleaseRepo({ method: 'pr' });
+    git(dir, 'update-ref', '-d', 'refs/remotes/origin/main');
+    const r = runScript(dir, 'release:patch');
+    assert.equal(r.status, 1);
+    assert.match(r.stdout, /Path status: tag=ok versionFile=failed/);
+    assertReleaseCommit(origin, 'v1.0.1', mergeSha, '{"version":"1.0.1"}\n');
+  });
+
+  test('on, an unknown fileType: the run fails before it reads the PR and makes no tag', () => {
     const { dir, origin } = makeReleaseRepo({ fileType: 'go.mod', content: '1.0.0\n' });
     const r = runScript(dir, 'release:patch-rc');
     assert.equal(r.status, 1);
-    assert.match(r.stderr, /unknown version file type "go\.mod"/);
+    assert.match(r.stderr, /^config: unknown version file type "go\.mod"\. Set version\.versionFile\.fileType to one of: package\.json,/);
+    assert.equal(r.stdout, '');
     assert.equal(git(dir, 'tag', '--list'), '');
     assert.equal(git(origin, 'tag', '--list'), '');
   });

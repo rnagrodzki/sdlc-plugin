@@ -38,7 +38,8 @@ method = "push"
 # secretName = "RELEASE_TOKEN"
 
 # To make no releases, set version.tag.enabled, version.versionFile.enabled and
-# version.changelog.enabled to false, and delete the fileType = "" line below.
+# version.changelog.enabled to false, keep version.versionFile.releaseCommit = false,
+# and delete the fileType = "" line below.
 [version.tag]
 # Create git tags for releases.
 enabled = true
@@ -57,8 +58,11 @@ path = ""
 # Valid: "package.json" | "plugin.json" | "version-file" | "pyproject.toml" |
 #        "cargo.toml" | "pubspec.yaml"
 fileType = ""
-# Put each release tag on a release commit that sets the version file to the tag version.
-# Needs versionFile.enabled and tag.enabled both true.
+# Make the version file at each release tag name the tag version. An RC tag, a promoted final
+# tag and a final tag with method = "pr" then sit on a release commit off main. A final tag
+# with method = "push" stays on the bump commit.
+# Needs versionFile.enabled and tag.enabled both true. The value true with any other pair is a
+# config error. Default: false.
 releaseCommit = false
 
 [version.changelog]

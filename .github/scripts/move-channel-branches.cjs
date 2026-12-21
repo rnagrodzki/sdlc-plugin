@@ -17,7 +17,7 @@
  *
  * Exit code is 0 when each branch moved or was skipped, else 1.
  * Git prints its own errors to stderr. The messages of this script hold no text
- * that it read from the repo.
+ * that it read from the repo: a bad plugin.json gives only the kind of problem.
  *
  * Uses only Node.js built-in modules. No npm install required.
  */
@@ -28,6 +28,7 @@ const { execFileSync } = require('node:child_process');
 const { parseReleaseTag, compareReleaseVersions } = require('./release-tags.cjs');
 
 const PLUGIN_JSON = 'plugins/sdlc/.claude-plugin/plugin.json';
+const DOCS_URL = 'https://github.com/rnagrodzki/sdlc-plugin/blob/main/docs/versioning.md#channel-branches';
 
 /** Run git in the current directory. Git's stderr goes to the job log. */
 function git(args) {
@@ -49,18 +50,21 @@ function targetBranches(parsedTag) {
  * @param {object} input
  * @param {string} input.tag e.g. 'v1.2.3' or 'v1.2.3-rc4'
  * @param {string|null} input.treeVersion plugin.json version at the tag, null when unreadable
+ * @param {string} [input.treeProblem] why treeVersion is null
  * @param {object} input.branchVersions { stable: Branch, rc: Branch }, where Branch is
- *   { state: 'ok', version } | { state: 'missing' } | { state: 'unreadable' }.
+ *   { state: 'ok', version } | { state: 'missing' } |
+ *   { state: 'unreadable', problem?: string }.
  *   Only the branches that the tag moves are read.
  * @returns {Array<{branch: 'stable'|'rc', action: 'move'|'skip'|'fail', reason: string}>}
  */
-function planMoves({ tag, treeVersion, branchVersions }) {
+function planMoves({ tag, treeVersion, treeProblem, branchVersions }) {
   const parsedTag = parseReleaseTag(tag);
   const branches = targetBranches(parsedTag);
+  const because = (problem) => (problem ? `: ${problem}` : '');
   const failAll = (reason) => branches.map((branch) => ({ branch, action: 'fail', reason }));
 
   if (!parsedTag) return failAll('Not a release tag');
-  if (!treeVersion) return failAll(`Cannot read the version of ${tag}`);
+  if (!treeVersion) return failAll(`Cannot read the version of ${tag}${because(treeProblem)}`);
   if (treeVersion !== tag.replace(/^v/, '')) {
     return failAll(`The plugin.json version at ${tag} is not the tag version`);
   }
@@ -71,11 +75,13 @@ function planMoves({ tag, treeVersion, branchVersions }) {
       return {
         branch,
         action: 'fail',
-        reason: `Branch ${branch} does not exist. Create and protect it first (see docs/versioning.md).`,
+        reason: `Branch ${branch} does not exist. Create and protect it first. See ${DOCS_URL}`,
       };
     }
-    if (current.state !== 'ok' || !parseReleaseTag(current.version)) {
-      return { branch, action: 'fail', reason: `Cannot read the version on branch ${branch}` };
+    const problem = current.state !== 'ok' ? current.problem
+      : parseReleaseTag(current.version) ? null : 'the version is not a release version';
+    if (current.state !== 'ok' || problem) {
+      return { branch, action: 'fail', reason: `Cannot read the version on branch ${branch}${because(problem)}` };
     }
     if (compareReleaseVersions(treeVersion, current.version) <= 0) {
       return {
@@ -88,14 +94,26 @@ function planMoves({ tag, treeVersion, branchVersions }) {
   });
 }
 
-/** The plugin.json version at a rev, or null when it is absent or not valid. */
+/**
+ * The plugin.json version at a rev, or the problem that hides it.
+ * @returns {{version: string} | {version: null, problem: string}}
+ */
 function readVersion(rev) {
+  const failed = (problem) => ({ version: null, problem });
+  let text;
   try {
-    const { version } = JSON.parse(git(['show', `${rev}:${PLUGIN_JSON}`]));
-    return typeof version === 'string' && version ? version : null;
+    text = git(['show', `${rev}:${PLUGIN_JSON}`]);
   } catch {
-    return null;
+    return failed(`git cannot read ${PLUGIN_JSON}. See the git error above`);
   }
+  let manifest;
+  try {
+    manifest = JSON.parse(text);
+  } catch {
+    return failed(`${PLUGIN_JSON} is not valid JSON`);
+  }
+  const version = manifest?.version;
+  return typeof version === 'string' && version ? { version } : failed(`${PLUGIN_JSON} has no version text`);
 }
 
 /** The SHA of a branch on origin, or null when the branch does not exist. */
@@ -116,12 +134,12 @@ function fail(reason) {
 function main() {
   const tag = (process.argv[2] || '').trim();
   const parsedTag = parseReleaseTag(tag);
-  const treeVersion = parsedTag ? readVersion(`refs/tags/${tag}`) : null;
+  const tree = parsedTag ? readVersion(`refs/tags/${tag}`) : { version: null };
 
   const branchVersions = {};
   const oldShas = {};
   // A bad tag fails in planMoves, so there is no need to read the branches.
-  for (const branch of treeVersion ? targetBranches(parsedTag) : []) {
+  for (const branch of tree.version ? targetBranches(parsedTag) : []) {
     try {
       oldShas[branch] = remoteBranchSha(branch);
       if (oldShas[branch]) {
@@ -134,11 +152,11 @@ function main() {
       branchVersions[branch] = { state: 'missing' };
       continue;
     }
-    const version = readVersion(`refs/remotes/origin/${branch}`);
-    branchVersions[branch] = version ? { state: 'ok', version } : { state: 'unreadable' };
+    const { version, problem } = readVersion(`refs/remotes/origin/${branch}`);
+    branchVersions[branch] = version ? { state: 'ok', version } : { state: 'unreadable', problem };
   }
 
-  const plan = planMoves({ tag, treeVersion, branchVersions });
+  const plan = planMoves({ tag, treeVersion: tree.version, treeProblem: tree.problem, branchVersions });
 
   const failures = new Set(plan.filter((row) => row.action === 'fail').map((row) => row.reason));
   if (failures.size > 0) fail([...failures].join(' | '));

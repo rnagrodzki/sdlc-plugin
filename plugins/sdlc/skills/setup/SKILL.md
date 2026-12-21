@@ -685,11 +685,16 @@ Skip a field when an upstream answer makes it irrelevant. For `version`:
 |---|---|
 | `tag.enabled` is `false` (the answer `no`) | `tag.prefix` |
 | `versionFile.enabled` is `false` (the answer `no`) | `versionFile.path`, `versionFile.fileType` |
-| `tag.enabled` or `versionFile.enabled` is `false` | `versionFile.releaseCommit` (write `false`, not the stored value) |
 | `changelog.enabled` is `false` (the answer `no`) | `changelog.file` |
 
-A skipped field keeps its stored value, except `versionFile.releaseCommit`: the skip row writes `false`, so no route stores a refused pair. Omit `preRelease` from the written config when the user
-enters an empty string.
+A skipped field keeps its stored value.
+
+**Forced value (`versionFile.releaseCommit`):** when `tag.enabled` or `versionFile.enabled` is
+`false`, do not ask this field and write `false` for it, not the stored value. This field loop
+then never sends a refused pair. The server checks the pair too: `setup_write_sections` refuses
+`versionFile.releaseCommit = true` unless both switches are `true`.
+
+Omit `preRelease` from the written config when the user enters an empty string.
 
 <!-- Implements R-version-prerelease-compat, G4. Fixes #338 (Gap B). -->
 **Version pre-release compatibility check:**

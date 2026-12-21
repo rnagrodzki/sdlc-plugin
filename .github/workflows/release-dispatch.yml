@@ -45,11 +45,19 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '20'
+
       - name: Resolve the tag this run made
         id: tag
         env:
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-        run: echo "tag=$(node .github/scripts/find-run-tag.cjs "$HEAD_SHA")" >> "$GITHUB_OUTPUT"
+        # Two lines: a failure inside echo "$(...)" would not fail the step.
+        run: |
+          tag="$(node .github/scripts/find-run-tag.cjs "$HEAD_SHA")"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       - name: Dispatch release build
         if: steps.tag.outputs.tag != ''

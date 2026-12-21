@@ -43,11 +43,15 @@ Each RC tag SHALL get a GitHub pre-release with the `sdlc-X.Y.Z-rcN-<os>-<arch>`
 
 #### Scenario: No tag
 - **WHEN** no release tag sits on `head_sha` or its child
-- **THEN** stdout is an empty line, stderr has a `::notice::` line, and nothing is dispatched
+- **THEN** stdout is an empty line, stderr has a `::notice::` line that names each skipped tag of the run, and nothing is dispatched
 
 #### Scenario: Two tags
 - **WHEN** two release tags match
 - **THEN** the highest tag by `compareReleaseVersions` is dispatched and the others go to stderr as a `::notice::` line
+
+#### Scenario: Git failure
+- **WHEN** git fails, or `head_sha` is not a commit of the checkout
+- **THEN** the script exits 1 with an `::error::` line, the job fails, and nothing is dispatched
 
 ### Requirement: Channel branch moves
 The job `move-channel-branches` of `release.yml` SHALL run after goreleaser and SHALL move `rc` for an RC tag, and `stable` and `rc` for a final tag, only to a higher version.
@@ -66,7 +70,7 @@ The job `move-channel-branches` of `release.yml` SHALL run after goreleaser and 
 
 #### Scenario: Missing branch
 - **WHEN** `stable` does not exist
-- **THEN** the job exits 1 with `Branch stable does not exist. Create and protect it first (see docs/versioning.md).`
+- **THEN** the job exits 1 with `Branch stable does not exist. Create and protect it first. See https://github.com/rnagrodzki/sdlc-plugin/blob/main/docs/versioning.md#channel-branches`
 
 ### Requirement: Separate cleanup pools
 `release-cleanup.cjs` SHALL keep 10 stable releases, SHALL delete each RC whose base is at or below the highest stable version, and SHALL keep 5 RCs of open series.

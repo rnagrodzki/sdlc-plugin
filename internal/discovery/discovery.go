@@ -35,6 +35,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/rnagrodzki/sdlc-plugin/internal/frontmatter"
@@ -370,93 +371,100 @@ func checkPD4(root string, marketplace map[string]any) ([]pluginInfo, []Finding)
 
 	var findings []Finding
 	var validPlugins []pluginInfo
-
 	for _, raw := range pluginsArr {
-		entry, isMap := raw.(map[string]any)
-		if !isMap {
-			findings = append(findings, Finding{
-				ID: "PD4", Severity: "error",
-				Message: "Plugin entry is not an object",
-				Path:    marketplaceRel,
-			})
+		plugin, finding := checkPD4Entry(root, raw)
+		if finding != nil {
+			findings = append(findings, *finding)
 			continue
 		}
-
-		name, _ := entry["name"].(string)
-		source, sourceFinding := resolvePD4Source(name, entry["source"])
-		if sourceFinding != nil {
-			// The finding carries a severity; the plugin is skipped either way.
-			findings = append(findings, *sourceFinding)
-			continue
-		}
-		if !jsTruthy(name) || !jsTruthy(source) {
-			entryJSON, _ := json.Marshal(entry)
-			findings = append(findings, Finding{
-				ID: "PD4", Severity: "error",
-				Message: fmt.Sprintf("Plugin entry missing name or source: %s", string(entryJSON)),
-				Path:    marketplaceRel,
-			})
-			continue
-		}
-
-		sourcePath := strings.TrimPrefix(source, "./")
-		pluginDir := filepath.Join(root, sourcePath)
-		manifestRel := filepath.Join(sourcePath, ".claude-plugin", "plugin.json")
-		manifestAbs := filepath.Join(pluginDir, ".claude-plugin", "plugin.json")
-
-		if !isDir(pluginDir) {
-			findings = append(findings, Finding{
-				ID: "PD4", Severity: "error",
-				Message: fmt.Sprintf("Plugin %q: source directory not found: %s", name, sourcePath),
-				Path:    sourcePath,
-			})
-			continue
-		}
-		if !isFile(manifestAbs) {
-			findings = append(findings, Finding{
-				ID: "PD4", Severity: "error",
-				Message: fmt.Sprintf("Plugin %q: .claude-plugin/plugin.json not found in %s", name, sourcePath),
-				Path:    manifestRel,
-			})
-			continue
-		}
-
-		content, ok := readFileContent(manifestAbs)
-		if !ok {
-			findings = append(findings, Finding{
-				ID: "PD4", Severity: "error",
-				Message: fmt.Sprintf("Plugin %q: plugin.json is not readable", name),
-				Path:    manifestRel,
-			})
-			continue
-		}
-
-		var pluginData map[string]any
-		if err := json.Unmarshal([]byte(content), &pluginData); err != nil {
-			findings = append(findings, Finding{
-				ID: "PD4", Severity: "error",
-				Message: fmt.Sprintf("Plugin %q: plugin.json is invalid JSON — %s", name, err.Error()),
-				Path:    manifestRel,
-			})
-			continue
-		}
-
-		validPlugins = append(validPlugins, pluginInfo{
-			entryName:    name,
-			sourceDir:    sourcePath,
-			pluginDir:    pluginDir,
-			pluginData:   pluginData,
-			manifestPath: manifestRel,
-		})
+		validPlugins = append(validPlugins, *plugin)
 	}
-
 	return validPlugins, findings
 }
 
-// pd4Text masks secrets in s and cuts it to 100 runes. PD4 messages carry the
+// checkPD4Entry checks one entry of the marketplace "plugins" array. It returns
+// the plugin when its plugin.json is readable, or the finding that stops the
+// checks of this plugin. Exactly one of the two results is not nil.
+func checkPD4Entry(root string, raw any) (*pluginInfo, *Finding) {
+	entry, isMap := raw.(map[string]any)
+	if !isMap {
+		return nil, &Finding{
+			ID: "PD4", Severity: "error",
+			Message: "Plugin entry is not an object",
+			Path:    marketplaceRel,
+		}
+	}
+
+	name, _ := entry["name"].(string)
+	source, sourceFinding := resolvePD4Source(name, entry["source"])
+	if sourceFinding != nil {
+		// The finding is an error or a warning; the plugin is skipped either way.
+		return nil, sourceFinding
+	}
+	if !jsTruthy(name) || !jsTruthy(source) {
+		entryJSON, _ := json.Marshal(entry)
+		return nil, &Finding{
+			ID: "PD4", Severity: "error",
+			Message: fmt.Sprintf("Plugin entry missing name or source: %s", string(entryJSON)),
+			Path:    marketplaceRel,
+		}
+	}
+
+	sourcePath := strings.TrimPrefix(source, "./")
+	pluginDir := filepath.Join(root, sourcePath)
+	manifestRel := filepath.Join(sourcePath, ".claude-plugin", "plugin.json")
+	manifestAbs := filepath.Join(pluginDir, ".claude-plugin", "plugin.json")
+
+	if !isDir(pluginDir) {
+		return nil, &Finding{
+			ID: "PD4", Severity: "error",
+			Message: fmt.Sprintf("Plugin %q: source directory not found: %s", name, sourcePath),
+			Path:    sourcePath,
+		}
+	}
+	if !isFile(manifestAbs) {
+		return nil, &Finding{
+			ID: "PD4", Severity: "error",
+			Message: fmt.Sprintf("Plugin %q: .claude-plugin/plugin.json not found in %s", name, sourcePath),
+			Path:    manifestRel,
+		}
+	}
+
+	content, ok := readFileContent(manifestAbs)
+	if !ok {
+		return nil, &Finding{
+			ID: "PD4", Severity: "error",
+			Message: fmt.Sprintf("Plugin %q: plugin.json is not readable", name),
+			Path:    manifestRel,
+		}
+	}
+
+	var pluginData map[string]any
+	if err := json.Unmarshal([]byte(content), &pluginData); err != nil {
+		return nil, &Finding{
+			ID: "PD4", Severity: "error",
+			Message: fmt.Sprintf("Plugin %q: plugin.json is invalid JSON — %s", name, err.Error()),
+			Path:    manifestRel,
+		}
+	}
+
+	return &pluginInfo{
+		entryName:    name,
+		sourceDir:    sourcePath,
+		pluginDir:    pluginDir,
+		pluginData:   pluginData,
+		manifestPath: manifestRel,
+	}, nil
+}
+
+// pd4TextMaxRunes caps a value read from marketplace.json in a PD4 message. A
+// real plugin name or source kind is far shorter.
+const pd4TextMaxRunes = 100
+
+// pd4Text masks secrets in s and cuts it to pd4TextMaxRunes. PD4 messages carry the
 // plugin name and the source kind, both read from marketplace.json.
 func pd4Text(s string) string {
-	return telemetry.TruncateRunes(telemetry.Redact(s), 100)
+	return telemetry.TruncateRunes(telemetry.Redact(s), pd4TextMaxRunes)
 }
 
 // resolvePD4Source turns the marketplace "source" value into a local relative
@@ -471,10 +479,7 @@ func resolvePD4Source(name string, raw any) (string, *Finding) {
 		return v, nil
 	case map[string]any:
 		kind, _ := v["source"].(string)
-		if !jsTruthy(kind) {
-			return "", nil
-		}
-		if !jsTruthy(name) {
+		if !jsTruthy(kind) || !jsTruthy(name) {
 			return "", nil
 		}
 		safeName := pd4Text(name)
@@ -512,12 +517,7 @@ func isInsideRepoPath(p string) bool {
 	if filepath.IsAbs(p) || strings.HasPrefix(slash, "/") {
 		return false
 	}
-	for _, seg := range strings.Split(slash, "/") {
-		if seg == ".." {
-			return false
-		}
-	}
-	return true
+	return !slices.Contains(strings.Split(slash, "/"), "..")
 }
 
 func checkPD5(plugins []pluginInfo) []Finding {
@@ -575,6 +575,12 @@ func checkPD6(plugins []pluginInfo) []Finding {
 
 var reSemver = regexp.MustCompile(`^\d+\.\d+\.\d+(-[a-zA-Z0-9.]+)?$`)
 
+// IsSemver reports whether version has the shape that PD7 accepts: X.Y.Z with an
+// optional pre-release part ("1.2.3-rc.1") and no leading "v".
+func IsSemver(version string) bool {
+	return reSemver.MatchString(version)
+}
+
 func checkPD7(plugins []pluginInfo) []Finding {
 	if len(plugins) == 0 {
 		return nil // skip — PD4 failed
@@ -585,7 +591,7 @@ func checkPD7(plugins []pluginInfo) []Finding {
 		// Mirror JS guard: pluginData.version && !RE_SEMVER.test(...)
 		// Empty-string version is falsy in JS, so it stays silent here
 		// (and fires PD6 instead).
-		if version != "" && !reSemver.MatchString(version) {
+		if version != "" && !IsSemver(version) {
 			findings = append(findings, Finding{
 				ID: "PD7", Severity: "error",
 				Message: fmt.Sprintf(

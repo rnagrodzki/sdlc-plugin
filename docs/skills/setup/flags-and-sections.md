@@ -103,12 +103,15 @@ off, else `yes, detected settings`.
 | Type | boolean (`yes` or `no`) |
 | Default | `false` |
 | Asked | after `versionFile.fileType`, only when `tag.enabled` and `versionFile.enabled` are both `yes` |
-| Effect of `yes` | An RC tag and a promoted final tag sit on a release commit off main whose version file names the tag version. The binary built from the tag reports that version |
-| Effect of `no` | Tags sit on the merge commit, as before |
+| Effect of `yes` | An RC tag, a promoted final tag and a final tag with `method = "pr"` sit on a release commit off main whose version file names the tag version. A final tag with `method = "push"` stays on the bump commit, which already names it. The binary built from the tag reports that version |
+| Effect of `no` | No release commit. An RC tag sits on the merge commit, whose version file names the old version |
 
 `releaseCommit = true` with `tag.enabled` or `versionFile.enabled` at `false` is
-an error. Setup never stores that pair: each route that turns a switch off
-writes `releaseCommit = false`, and the Setup write refuses a bad pair. See
+an error. The Setup write refuses that pair, so no save stores it. Each route
+of `/sdlc:setup` that turns a switch off writes `releaseCommit = false`, and so
+does the button `Turn releases off` of the dashboard Setup tab. When you turn
+off only one switch in the dashboard form, set `releaseCommit` to `no` too, else
+the save is refused. See
 [Release commit](../../versioning.md#release-commit-versionfilereleasecommit).
 
 When releases are off, `pr-release` depends on the stored `[pr] releaseIntent`:

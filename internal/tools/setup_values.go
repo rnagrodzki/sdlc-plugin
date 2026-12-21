@@ -175,11 +175,16 @@ func checkSetupValues(sections map[string]map[string]any,
 	return slices.Compact(out), nil
 }
 
-// The path, section and field of the releaseCommit key of the version table.
+// The config path of releaseCommit, and its field name in the version form
+// section.
 const (
 	releaseCommitPath  = "version.versionFile.releaseCommit"
 	releaseCommitField = "versionFile.releaseCommit"
 )
+
+// releaseCommitPairText describes checkReleaseCommitPair in the description of
+// setup_write_sections.
+const releaseCommitPairText = releaseCommitPath + " = true is refused unless version.versionFile.enabled and version.tag.enabled are both true in the version table that the call writes (a call with only a version.* key that is not version reads the other keys from config.toml)."
 
 // checkReleaseCommitPair refuses version.versionFile.releaseCommit = true
 // unless versionFile.enabled and tag.enabled are both true. Only the bool
@@ -195,7 +200,7 @@ func checkReleaseCommitPair(version map[string]any) *SetupFieldError {
 		Section: "version",
 		Field:   releaseCommitField,
 		Path:    releaseCommitPath,
-		Message: "needs version.versionFile.enabled = true and version.tag.enabled = true. Set both to true, or set releaseCommit to false",
+		Message: config.ReleaseCommitPairRule,
 	}
 }
 
@@ -237,17 +242,7 @@ func releaseCommitPairOfCall(sections map[string]map[string]any, keys []string,
 			version = value
 			continue
 		}
-		parts := strings.Split(key, ".")[1:]
-		cur := version
-		for _, part := range parts[:len(parts)-1] {
-			next, ok := cur[part].(map[string]any)
-			if !ok {
-				next = map[string]any{}
-				cur[part] = next
-			}
-			cur = next
-		}
-		cur[parts[len(parts)-1]] = value
+		setupStore(version, strings.Split(key, ".")[1:], value)
 	}
 	if version == nil {
 		return nil, nil
@@ -271,6 +266,21 @@ func setupLookup(m map[string]any, parts []string) (any, bool) {
 		cur = next
 	}
 	return cur, true
+}
+
+// setupStore stores value at the path parts in m. It adds each missing step,
+// and replaces a step whose value is not a table.
+func setupStore(m map[string]any, parts []string, value any) {
+	cur := m
+	for _, part := range parts[:len(parts)-1] {
+		next, isTable := cur[part].(map[string]any)
+		if !isTable {
+			next = map[string]any{}
+			cur[part] = next
+		}
+		cur = next
+	}
+	cur[parts[len(parts)-1]] = value
 }
 
 // setupEqual reports whether a and b hold the same value: the code applies

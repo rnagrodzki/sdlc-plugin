@@ -85,6 +85,9 @@ const RELEASE_SOURCE_TRAILER = 'Sdlc-Release-Source';
 /** Max release commits between a tag and its source commit. */
 const RELEASE_CHAIN_MAX_HOPS = 5;
 
+/** Valid values of version.versionFile.fileType. */
+const VERSION_FILE_TYPES = ['package.json', 'cargo.toml', 'pyproject.toml', 'pubspec.yaml', 'plugin.json', 'version-file'];
+
 /**
  * Allowlist for a branch name taken from the environment (RELEASE_BRANCH).
  * Every command runs as a program with an argument list and no shell, so the
@@ -327,7 +330,8 @@ function usesReleaseCommit(version) {
  * read-only context — never calls verifyAndMigrate. A repo still on a
  * legacy config layout must run `migrate` first; this script does not
  * fall back to any legacy path.
- * versionFile.releaseCommit = true needs both switches on, or the script exits 1.
+ * versionFile.releaseCommit = true needs both switches on and a known fileType
+ * (or none), or the script exits 1.
  */
 function readVersionConfig(repoRoot) {
   const currentPath = path.join(repoRoot, '.sdlc-v2', 'config.toml');
@@ -347,6 +351,17 @@ function readVersionConfig(repoRoot) {
     fail(
       'config: version.versionFile.releaseCommit = true needs version.versionFile.enabled = true ' +
       'and version.tag.enabled = true. Set both to true, or set releaseCommit to false'
+    );
+  }
+
+  // An unknown fileType reads as plain text everywhere else, so without this
+  // check a typo fails only when the release commit is made.
+  const fileType = version.versionFile?.fileType;
+  if (usesReleaseCommit(version) && fileType &&
+      !VERSION_FILE_TYPES.includes(String(fileType).toLowerCase())) {
+    fail(
+      `config: unknown version file type "${fileType}". ` +
+      `Set version.versionFile.fileType to one of: ${VERSION_FILE_TYPES.join(', ')}`
     );
   }
   return version;
@@ -585,7 +600,8 @@ function replaceVersion(content, fileType, version) {
   } else if (type === 'pubspec.yaml') {
     pattern = /(^[ \t]*version[ \t]*:[ \t]*)\S+/m;
   } else {
-    throw new Error(`replaceVersion: unknown version file type "${fileType}"`);
+    throw new Error(`replaceVersion: unknown version file type "${fileType}". ` +
+      `Set version.versionFile.fileType to one of: ${VERSION_FILE_TYPES.join(', ')}`);
   }
 
   if (!pattern.test(content)) throw noVersion();
@@ -601,7 +617,8 @@ function replaceVersion(content, fileType, version) {
  * Create a commit on top of parentSha that changes only the version file.
  * Uses git plumbing with a temporary index, so HEAD, the index and the working
  * tree do not change. The commit is local: the caller tags and pushes it.
- * Returns the SHA of the new commit.
+ * Returns the SHA of the new commit. Each error of the version file names its
+ * path and the config key to check.
  */
 function createReleaseCommit({ repoRoot, parentSha, filePath, fileType, version, tag }) {
   const parent = execOrThrow('git', ['rev-parse', '--verify', `${parentSha}^{commit}`], { cwd: repoRoot });
@@ -609,13 +626,23 @@ function createReleaseCommit({ repoRoot, parentSha, filePath, fileType, version,
   // One entry: "<mode> blob <sha>\t<path>". The path is the one git stores.
   const entry = execOrThrow('git', ['ls-tree', '-z', '--full-tree', parent, '--', filePath], { cwd: repoRoot });
   const m = entry.match(/^(100\d{3}) blob ([0-9a-f]+)\t([^\0]+)\0?$/);
-  if (!m) throw new Error(`createReleaseCommit: ${filePath} is not a regular file in commit ${parent}`);
+  if (!m) {
+    const kind = { '040000': 'a folder', '120000': 'a symlink', '160000': 'a submodule' }[entry.slice(0, 6)];
+    throw new Error(`createReleaseCommit: "${filePath}" ${kind ? `is ${kind}, not a regular file,` : 'does not exist'} in commit ${parent}. ` +
+      'Set version.versionFile.path to a regular file, relative to the repo root');
+  }
   const [, mode, blob, storedPath] = m;
 
-  // Not execOrThrow: it trims the output, and the file content must stay exact.
-  const content = execFileSync('git', ['cat-file', 'blob', blob], { cwd: repoRoot, encoding: 'utf8', stdio: 'pipe' });
-  const newBlob = execOrThrow('git', ['hash-object', '-w', '--stdin'],
-    { cwd: repoRoot, input: replaceVersion(content, fileType, version) });
+  let updated;
+  try {
+    // Not execOrThrow: it trims the output, and the file content must stay exact.
+    const content = execFileSync('git', ['cat-file', 'blob', blob], { cwd: repoRoot, encoding: 'utf8', stdio: 'pipe' });
+    updated = replaceVersion(content, fileType, version);
+  } catch (err) {
+    throw new Error(`createReleaseCommit: cannot set the version in "${filePath}" of commit ${parent}: ${err.message.trim()}. ` +
+      'Check version.versionFile.path and version.versionFile.fileType, and the version in that file', { cause: err });
+  }
+  const newBlob = execOrThrow('git', ['hash-object', '-w', '--stdin'], { cwd: repoRoot, input: updated });
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-commit-'));
   try {
@@ -632,11 +659,15 @@ function createReleaseCommit({ repoRoot, parentSha, filePath, fileType, version,
 
 /**
  * Follow the release-commit trailers from sha to the first commit with no
- * trailer. Returns sha when that commit has no trailer. Throws when git fails,
- * when a trailer does not hold exactly one full SHA, and when the chain has
- * more than RELEASE_CHAIN_MAX_HOPS hops.
+ * trailer. Returns sha when that commit has no trailer. Throws when git fails
+ * (no err.code of this function), when a trailer does not hold exactly one full
+ * SHA (err.code 'BAD_TRAILER'), and when the chain has more than
+ * RELEASE_CHAIN_MAX_HOPS hops (err.code 'TOO_MANY_HOPS').
  */
 function resolveSourceCommit(sha, repoRoot) {
+  const chainError = (code, text) => Object.assign(new Error(
+    `resolveSourceCommit: ${text}. Check the ${RELEASE_SOURCE_TRAILER} trailer of each commit from the tag down`
+  ), { code });
   let current = sha;
   for (let hops = 0; ; hops++) {
     const source = execOrThrow(
@@ -646,10 +677,10 @@ function resolveSourceCommit(sha, repoRoot) {
     );
     if (!source) return current;
     if (!/^[0-9a-f]{40}$/.test(source)) {
-      throw new Error(`resolveSourceCommit: commit ${current} has a bad ${RELEASE_SOURCE_TRAILER} trailer: "${source}"`);
+      throw chainError('BAD_TRAILER', `commit ${current} has a bad ${RELEASE_SOURCE_TRAILER} trailer: "${source}"`);
     }
     if (hops === RELEASE_CHAIN_MAX_HOPS) {
-      throw new Error(`resolveSourceCommit: the release chain has more than ${RELEASE_CHAIN_MAX_HOPS} hops (stopped at ${current})`);
+      throw chainError('TOO_MANY_HOPS', `the release chain has more than ${RELEASE_CHAIN_MAX_HOPS} hops (stopped at ${current})`);
     }
     current = source;
   }
@@ -1011,7 +1042,7 @@ function main() {
           console.log(
             `WARNING: Release workflow dispatch failed after ${attempt} attempts: ${err.message}\n` +
             `The tag ${targetTag} and GitHub Release were created successfully.\n` +
-            `To build binaries, manually run the Release workflow from Actions > SDLC Release for ref ${targetTag}.`
+            `To build binaries, run: gh workflow run release.yml --ref ${targetTag}`
           );
         }
       }
