@@ -295,13 +295,17 @@ For each selected id, in canonical order, the skill SHALL print a section header
 ### Requirement: Generic field loop
 For sections with empty `delegatedTo`, the skill SHALL ask exactly one AskUserQuestion per field that survives gating, in manifest order, and SHALL NOT batch or reorder fields.
 
+#### Scenario: Rules of the loop
+- **WHEN** the skill walks the fields of such a section
+- **THEN** each rule of this list applies:
+
 - Prompt `field.label`, helper text `field.description`, choices `field.options` (free text when empty), default `field.default`.
 - When the user asks what the field means, the skill calls `setup_prepare({explain: "<section.id>.<field.name>"})`, shows the details and examples, and asks the same question again.
 - When that `explain` call returns an error, the skill shows the error message and asks the same question again.
 - The skill holds no option text of its own. Each option string comes from `setup_prepare`.
 - `github.expectedAccount` defaults to `remoteOwner` from `setup_prepare`.
 - A field with `whenStepInActiveSteps` is skipped unless that step is one of the selected names of the `ship.steps` answer.
-- `version`: skip `tag.prefix` when `tag.enabled` is no; skip `versionFile.path` and `versionFile.fileType` when `versionFile.enabled` is no; skip the changelog file when `changelog.enabled` is no; omit an empty `preRelease`.
+- `version`: skip `tag.prefix` when `tag.enabled` is no; skip `versionFile.path` and `versionFile.fileType` when `versionFile.enabled` is no; skip `versionFile.releaseCommit` and write `false` when `tag.enabled` or `versionFile.enabled` is no; skip the changelog file when `changelog.enabled` is no; omit an empty `preRelease`.
 - When `confirmDetected` is `true` (only `version`), the first question is that of "No-release choice".
 - `yes, detected settings` writes the detected values without a new `preRelease`. With no detected file, the version file path is off.
 - `skip` writes nothing for the section.
@@ -892,9 +896,9 @@ For the `version` section, the skill SHALL first ask `Does this repo make releas
 
 | Answer | Written `version` value |
 |---|---|
-| `yes, detected settings` | the detected values; a stored `preRelease` stays, and a new one is not added |
+| `yes, detected settings` | the detected values; a stored `preRelease` stays, and a new one is not added; with no detected version file, `versionFile.releaseCommit` is `false` |
 | `yes, customize` | the field answers; "no" for both switches counts as `no releases` |
-| `no releases` | `tag.enabled`, `versionFile.enabled` and `changelog.enabled` are `false` |
+| `no releases` | `tag.enabled`, `versionFile.enabled`, `versionFile.releaseCommit` and `changelog.enabled` are `false` |
 | `skip` | nothing; the stored `[version]` still decides if releases are off |
 
 #### Scenario: No releases
