@@ -1,0 +1,9 @@
+{
+  "name": "sdlc-plugin-rc",
+  "description": "RC channel of the sdlc plugin: release candidates, opt-in.",
+  "owner": { "name": "rnagrodzki" },
+  "plugins": [
+    { "name": "sdlc",
+      "source": { "source": "git-subdir", "url": "rnagrodzki/sdlc-plugin", "path": "plugins/sdlc", "ref": "rc" } }
+  ]
+}
