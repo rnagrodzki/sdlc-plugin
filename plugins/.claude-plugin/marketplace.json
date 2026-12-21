@@ -1,0 +1,6 @@
+{
+  "name": "sdlc-plugin-dev",
+  "description": "Local dev marketplace for the sdlc plugin: loads plugins/sdlc from this checkout.",
+  "owner": { "name": "rnagrodzki" },
+  "plugins": [ { "name": "sdlc", "source": "./sdlc" } ]
+}

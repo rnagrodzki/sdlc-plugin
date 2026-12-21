@@ -37,6 +37,8 @@ enabled = true
 path = "plugins/sdlc/.claude-plugin/plugin.json"
 # Valid: "package.json" | "plugin.json" | "version.txt" | "pyproject.toml"
 fileType = "plugin.json"
+# Put the version file in a release commit that the tag points at.
+releaseCommit = true
 
 [version.changelog]
 # Auto-generate changelog from conventional commits.
