@@ -2479,3 +2479,44 @@ func TestDashboardSetupSave_GuardrailWrite(t *testing.T) {
 		}
 	})
 }
+
+// TestDashboardSetupSave_ReleaseCommitPair checks that a dashboard save gives
+// the same refusal as setup_write_sections for versionFile.releaseCommit, and
+// that a save with both switches true writes the key and keeps it on a
+// second save.
+func TestDashboardSetupSave_ReleaseCommitPair(t *testing.T) {
+	const seed = "[version.tag]\nenabled = false\n\n[version.versionFile]\nenabled = true\n"
+
+	t.Run("refused with a switch false", func(t *testing.T) {
+		root, userPath := saveRepo(t, seed, "", "")
+		before := saveSnapshot(saveConfigPath(root), userPath)
+		_, err := DashboardSetupSave(root, DashboardSetupSaveIn{Changes: []DashboardSetupChange{
+			saveSet("version", "versionFile.releaseCommit", true),
+		}})
+		var invalid *DashboardSetupInvalid
+		if !errors.As(err, &invalid) {
+			t.Fatalf("err = %v, want *DashboardSetupInvalid", err)
+		}
+		want := "dashboard setup save: 1 field value is refused. version.versionFile.releaseCommit: needs version.versionFile.enabled = true and version.tag.enabled = true. Set both to true, or set releaseCommit to false"
+		if !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("err =\n%s\nwant prefix\n%s", err.Error(), want)
+		}
+		if got := saveSnapshot(saveConfigPath(root), userPath); fmt.Sprint(got) != fmt.Sprint(before) {
+			t.Error("a refused save changed a file")
+		}
+	})
+
+	t.Run("written with both switches true, and saved again", func(t *testing.T) {
+		root, _ := saveRepo(t, seed, "", "")
+		saveOK(t, root, DashboardSetupSaveIn{Changes: []DashboardSetupChange{
+			saveSet("version", "tag.enabled", true),
+			saveSet("version", "versionFile.releaseCommit", true),
+		}})
+		saveOK(t, root, DashboardSetupSaveIn{Changes: []DashboardSetupChange{
+			saveSet("version", "tag.prefix", "r"),
+		}})
+		if v, _ := saveValue(t, saveConfigPath(root), "version.versionFile.releaseCommit"); v != true {
+			t.Errorf("version.versionFile.releaseCommit = %v, want true", v)
+		}
+	})
+}

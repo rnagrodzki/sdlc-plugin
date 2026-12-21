@@ -157,6 +157,14 @@ func checkSetupValues(sections map[string]map[string]any,
 		}
 	}
 
+	pairErr, err := releaseCommitPairOfCall(sections, keys, current)
+	if err != nil {
+		return nil, err
+	}
+	if pairErr != nil {
+		out = append(out, *pairErr)
+	}
+
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].Path != out[j].Path {
 			return out[i].Path < out[j].Path
@@ -165,6 +173,86 @@ func checkSetupValues(sections map[string]map[string]any,
 	})
 	// Two keys of one call (plan and plan.tasks) can name the same field.
 	return slices.Compact(out), nil
+}
+
+// The path, section and field of the releaseCommit key of the version table.
+const (
+	releaseCommitPath  = "version.versionFile.releaseCommit"
+	releaseCommitField = "versionFile.releaseCommit"
+)
+
+// checkReleaseCommitPair refuses version.versionFile.releaseCommit = true
+// unless versionFile.enabled and tag.enabled are both true. Only the bool
+// true counts as set. version is the expanded version table.
+func checkReleaseCommitPair(version map[string]any) *SetupFieldError {
+	if !setupIsTrue(version, "versionFile", "releaseCommit") {
+		return nil
+	}
+	if setupIsTrue(version, "versionFile", "enabled") && setupIsTrue(version, "tag", "enabled") {
+		return nil
+	}
+	return &SetupFieldError{
+		Section: "version",
+		Field:   releaseCommitField,
+		Path:    releaseCommitPath,
+		Message: "needs version.versionFile.enabled = true and version.tag.enabled = true. Set both to true, or set releaseCommit to false",
+	}
+}
+
+// setupIsTrue reports whether the value at parts in m is the bool true.
+func setupIsTrue(m map[string]any, parts ...string) bool {
+	got, ok := setupLookup(m, parts)
+	b, isBool := got.(bool)
+	return ok && isBool && b
+}
+
+// releaseCommitPairOfCall runs checkReleaseCommitPair on the version table
+// that the call writes. It returns nil when no key of the call is version or
+// inside it. A key replaces the table at its path. When the call has no
+// "version" key, the table that the target file holds now is the base, so a
+// call with only version.versionFile still sees the tag switch. keys is the
+// sorted key list of sections. A parent key sorts before its children.
+func releaseCommitPairOfCall(sections map[string]map[string]any, keys []string,
+	current func(key string) (map[string]any, error)) (*SetupFieldError, error) {
+	var version map[string]any
+	for _, key := range keys {
+		if key != "version" && !strings.HasPrefix(key, "version.") {
+			continue
+		}
+		if sections[key] == nil {
+			continue
+		}
+		if version == nil {
+			version = map[string]any{}
+			if key != "version" {
+				held, err := current("version")
+				if err != nil {
+					return nil, err
+				}
+				version = expandDottedKeys(held)
+			}
+		}
+		value := expandDottedKeys(sections[key])
+		if key == "version" {
+			version = value
+			continue
+		}
+		parts := strings.Split(key, ".")[1:]
+		cur := version
+		for _, part := range parts[:len(parts)-1] {
+			next, ok := cur[part].(map[string]any)
+			if !ok {
+				next = map[string]any{}
+				cur[part] = next
+			}
+			cur = next
+		}
+		cur[parts[len(parts)-1]] = value
+	}
+	if version == nil {
+		return nil, nil
+	}
+	return checkReleaseCommitPair(version), nil
 }
 
 // setupLookup returns the value at the path parts in m. A missing step, or a
