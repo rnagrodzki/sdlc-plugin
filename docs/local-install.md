@@ -21,20 +21,30 @@ cd sdlc-plugin
 If you already have a local checkout (e.g. this working copy), skip this step
 and use its path instead.
 
-## 2. Add it as a local marketplace
+## 2. Add the dev marketplace
 
-The repo is its own marketplace — `.claude-plugin/marketplace.json` lists the
-`sdlc` plugin with `"source": "./plugins/sdlc"`. Point Claude Code at the
-repo directory instead of the GitHub shorthand:
+The folder `plugins/` is a second marketplace, `sdlc-plugin-dev`
+(`plugins/.claude-plugin/marketplace.json`). It lists the `sdlc` plugin with
+`"source": "./sdlc"`, so Claude Code loads the skill files from your checkout.
+The marketplace at the repo root (`sdlc-plugin`) points at the branch
+`stable` on GitHub, so do not use it here.
+
+Install from one marketplace at a time: with both copies installed, both stay
+enabled and one copy's hooks are dropped. If the stable or RC copy is
+installed, uninstall it first (`/plugin uninstall sdlc@sdlc-plugin` or
+`/plugin uninstall sdlc@sdlc-plugin-rc`), then:
 
 ```
-/plugin marketplace add /absolute/path/to/sdlc-plugin
-/plugin install sdlc@sdlc-plugin
+/plugin marketplace remove sdlc-plugin
+/plugin marketplace add /abs/path/sdlc-plugin/plugins
+/plugin install sdlc@sdlc-plugin-dev
+task deploy
 /reload-plugins
 ```
 
-Use an absolute path, not `~` or a relative path. If you're already inside
-the repo, `/plugin marketplace add .` also works.
+Use an absolute path, not `~` or a relative path. The skill files come from
+the checkout. The binary comes from the `task deploy` build, not from a
+release.
 
 ## 3. Picking up local changes
 
@@ -56,12 +66,13 @@ Claude Code at the path you gave it. To pick up edits:
 ## 4. Removing it
 
 ```
-/plugin uninstall sdlc@sdlc-plugin
-/plugin marketplace remove sdlc-plugin
+/plugin uninstall sdlc@sdlc-plugin-dev
+/plugin marketplace remove sdlc-plugin-dev
 ```
 
 Then, if you want the GitHub-hosted version instead, follow
-[`getting-started.md`](getting-started.md#1-install-the-plugin).
+[`getting-started.md`](getting-started.md#1-install-the-plugin) (stable
+channel or RC channel).
 
 ## Next steps
 

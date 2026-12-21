@@ -22,13 +22,52 @@ install, see [`smoke-test.md`](internal/smoke-test.md).
 
 ## 1. Install the plugin
 
+Pick one of three routes. In each, the skill files, `plugin.json` and the
+binary name one version. Install from one marketplace at a time: with both
+copies installed, both stay enabled and one copy's hooks are dropped. Each
+switch below uninstalls the other copy first.
+
+| Route | Skill files from | Binary the launcher fetches |
+|---|---|---|
+| Stable channel | branch `stable` | release `v<plugin.json version>` |
+| RC channel | branch `rc` | pre-release `v<X.Y.Z-rcN>` |
+| Local development | your checkout | the `task deploy` build |
+
+### Stable channel
+
 ```
 /plugin marketplace add rnagrodzki/sdlc-plugin
 /plugin install sdlc@sdlc-plugin
 /reload-plugins
 ```
 
-Installing from a local clone instead (dev/offline)? See
+To update: run `/plugin marketplace update`, then `claude plugin update sdlc`,
+then `/reload-plugins`.
+
+### RC channel
+
+For testers of release candidates. Coming from stable, uninstall it first:
+
+```
+/plugin uninstall sdlc@sdlc-plugin
+/plugin marketplace add rnagrodzki/sdlc-plugin#rc-channel
+/plugin install sdlc@sdlc-plugin-rc
+/reload-plugins
+```
+
+Update the same way as stable. To go back to stable:
+
+```
+/plugin uninstall sdlc@sdlc-plugin-rc
+/plugin marketplace remove sdlc-plugin-rc
+/plugin install sdlc@sdlc-plugin
+/reload-plugins
+```
+
+### Local development
+
+For maintainers who load the plugin from a clone. Uninstall the stable or RC
+copy first, then add the dev marketplace of the checkout. Full steps:
 [`local-install.md`](local-install.md).
 
 `/reload-plugins` is what makes Claude Code read `.mcp.json` and
@@ -40,8 +79,8 @@ The plugin's logic lives in a compiled Go binary that gets downloaded and
 cached on first use — nothing is bundled in the plugin install itself. On a
 cold cache:
 
-- Hooks (including the `sdlc: v<version> (commit <hash>, built <time>) (<N>
-  skills loaded)` SessionStart banner) may print nothing on this very first
+- Hooks (including the `sdlc: v<binary> (plugin v<plugin.json>, commit <hash>,
+  built <time>) (<N> skills loaded)` SessionStart banner) may print nothing on this very first
   session. Hooks run under a short (~1s) timeout and fail open rather than
   wait on a download. `<hash>`/`<time>` come from the binary's build info
   (embedded at release build time, or read from Go's VCS stamping on a plain
@@ -52,6 +91,18 @@ cold cache:
 If the banner doesn't show up, don't treat it as broken — run `/clear` (or
 start a new session) after the first tool call or reload, and it will appear.
 Full detail: `README.md` → "First-run binary fetch".
+
+The two versions in the banner match on a healthy install. When they differ,
+a second line follows the banner:
+
+```
+sdlc: binary v<X> does not match plugin v<Y> — run /plugin marketplace update, then claude plugin update sdlc, then re-open the session
+```
+
+If the launcher fetches a binary that names another version than
+`plugin.json`, it refuses to cache it and prints `downloaded binary reports
+version <X>, plugin.json says <Y>; refusing to cache it`. Update the plugin
+as the banner line says. See `README.md` → Troubleshooting.
 
 ## 2. Set up a project
 

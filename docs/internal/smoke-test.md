@@ -15,12 +15,35 @@ below fails with "binary not ready".
 
 ## 1. Install
 
+Run the route under test. Uninstall any other copy first: with two copies
+installed, both stay enabled and one copy's hooks are dropped.
+
+Stable channel:
+
 ```
 /plugin marketplace add rnagrodzki/sdlc-plugin
 /plugin install sdlc@sdlc-plugin
 ```
 
-Expect: no error from either command.
+RC channel (uninstall the stable copy first, `/plugin uninstall sdlc@sdlc-plugin`):
+
+```
+/plugin marketplace add rnagrodzki/sdlc-plugin#rc-channel
+/plugin install sdlc@sdlc-plugin-rc
+```
+
+Local development (uninstall the stable or RC copy first, then run
+`/plugin marketplace remove sdlc-plugin`):
+
+```
+/plugin marketplace add /abs/path/sdlc-plugin/plugins
+/plugin install sdlc@sdlc-plugin-dev
+task deploy
+```
+
+Expect: no error from any command. Skill files come from branch `stable`,
+branch `rc`, or the checkout. The binary is release `v<plugin.json version>`,
+pre-release `v<X.Y.Z-rcN>`, or the `task deploy` build.
 
 ## 2. Reload plugins
 
@@ -72,7 +95,10 @@ observe directly is SessionStart.
 - If step 3 already completed the binary download, start a new session (or
   run `/clear`, matcher `startup|clear|compact` in `hooks/hooks.json`).
 - Expect additional context injected at session start starting with
-  `sdlc: v<version> (<N> skills loaded)`.
+  `sdlc: v<binary> (plugin v<plugin.json>, commit <hash>, built <time>) (<N> skills loaded)`.
+  Both versions are equal. If they differ, a line
+  `sdlc: binary v<X> does not match plugin v<Y> — run /plugin marketplace update, then claude plugin update sdlc, then re-open the session`
+  follows: record it as a failure.
 
 If nothing appears on the very first session after install: expected on a
 cold cache (see README → "First-run binary fetch"). Do step 3 first, then
@@ -98,6 +124,17 @@ retry this step with `/clear`.
 - [ ] in the main worktree, `.sdlc-v2/run-archive/` exists again
 - [ ] `ls ../wt/.sdlc-v2/run-archive` succeeds (the link resolves)
 - [ ] `.sdlc-v2/openspec-staging` in `../wt` is a symlink to `.sdlc-v2/openspec-staging` of the main worktree
+
+## Channel force-move check
+
+Run this after a release moves the branch `stable` or `rc` by force, and
+before the next release relies on it. Install the matching channel (step 1)
+on an older version, run `/plugin marketplace update` and
+`claude plugin update sdlc`, then start a session (step 5). Add one row per
+check.
+
+| Date | Channel | From | To | Updated by `claude plugin update sdlc` | Banner versions equal |
+|---|---|---|---|---|---|
 
 ## Pass criteria
 

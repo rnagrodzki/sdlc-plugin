@@ -8,7 +8,9 @@ and cached locally.
 
 This repository is both the plugin and its own marketplace: marketplace name
 `sdlc-plugin` (`.claude-plugin/marketplace.json`, repo root) lists one plugin,
-`sdlc`, whose source lives at `plugins/sdlc/` (`plugins/sdlc/.claude-plugin/plugin.json`).
+`sdlc`, whose source lives at `plugins/sdlc/` on the branch `stable`
+(`plugins/sdlc/.claude-plugin/plugin.json`). See [Install](#install) for the
+RC channel and the local dev marketplace.
 
 New to this plugin? See [`docs/getting-started.md`](docs/getting-started.md)
 for install, project setup, and the day-to-day skill workflow. This README
@@ -18,12 +20,81 @@ covers how the plugin works internally.
 
 ## Install
 
+Three routes. In each one the skill files, `plugin.json` and the binary name
+one version. Install from one marketplace at a time: with both copies
+installed, both stay enabled and one copy's hooks are dropped. Each switch
+below therefore uninstalls the other copy first.
+
+| Route | Marketplace | Skill files from | Binary the launcher fetches |
+|---|---|---|---|
+| [Stable channel](#stable-channel) | `sdlc-plugin` | branch `stable` | release `v<plugin.json version>` |
+| [RC channel](#rc-channel) | `sdlc-plugin-rc` | branch `rc` | pre-release `v<X.Y.Z-rcN>` |
+| [Local development](#local-development) | `sdlc-plugin-dev` | the local checkout | the `task deploy` build |
+
+### Stable channel
+
 ```
 /plugin marketplace add rnagrodzki/sdlc-plugin
 /plugin install sdlc@sdlc-plugin
+/reload-plugins
 ```
 
-Then reload plugins so Claude Code picks up `plugins/sdlc/.mcp.json` and
+Update to the newest final release:
+
+```
+/plugin marketplace update
+claude plugin update sdlc
+```
+
+Then run `/reload-plugins` or re-open the session. The branch `stable` moves
+only after the binaries of a final release are published.
+
+### RC channel
+
+For testers of release candidates. Coming from stable, uninstall it first:
+
+```
+/plugin uninstall sdlc@sdlc-plugin
+/plugin marketplace add rnagrodzki/sdlc-plugin#rc-channel
+/plugin install sdlc@sdlc-plugin-rc
+/reload-plugins
+```
+
+The marketplace `sdlc-plugin-rc` sits on the branch `rc-channel` and points
+the plugin at the branch `rc`. That branch moves after the binaries of each
+RC (or final) release are published. Update with the same two commands as
+stable.
+
+Back to stable:
+
+```
+/plugin uninstall sdlc@sdlc-plugin-rc
+/plugin marketplace remove sdlc-plugin-rc
+/plugin install sdlc@sdlc-plugin
+/reload-plugins
+```
+
+### Local development
+
+For maintainers. The dev marketplace is `plugins/.claude-plugin/marketplace.json`
+and loads `plugins/sdlc` from the checkout. Coming from stable or RC,
+uninstall that copy first (`/plugin uninstall sdlc@sdlc-plugin` or
+`/plugin uninstall sdlc@sdlc-plugin-rc`):
+
+```
+/plugin marketplace remove sdlc-plugin
+/plugin marketplace add /abs/path/sdlc-plugin/plugins
+/plugin install sdlc@sdlc-plugin-dev
+task deploy
+/reload-plugins
+```
+
+`task deploy` builds the binary and caches it for the launcher. Full detail:
+[`docs/local-install.md`](docs/local-install.md).
+
+### After install
+
+Reload plugins so Claude Code picks up `plugins/sdlc/.mcp.json` and
 `plugins/sdlc/hooks/hooks.json`:
 
 ```
@@ -33,6 +104,12 @@ Then reload plugins so Claude Code picks up `plugins/sdlc/.mcp.json` and
 Reload plugins (or restart the session) again any time `.mcp.json` or
 `hooks/hooks.json` change, including a plugin update — neither file is
 picked up mid-session without one.
+
+The SessionStart banner names both versions. They match on a healthy install:
+
+```
+sdlc: v<binary> (plugin v<plugin.json>, commit <hash>, built <time>) (<N> skills loaded)
+```
 
 ### First-run binary fetch
 
@@ -221,9 +298,21 @@ appearing.** The launcher failed open. Check the preceding
   `mkdir`-based lock has no liveness check, by design — see the comment in
   `plugins/sdlc/bin/sdlc-launcher.sh`). Remove it manually:
   `rmdir ~/.sdlc-cache/bin/.fetch-<version>.lock`.
+- `downloaded binary reports version <X>, plugin.json says <Y>; refusing to
+  cache it` — the launcher ran the downloaded binary before caching it, and
+  the binary names another version than `plugin.json`. Nothing is cached and
+  the file is deleted. The release asset or the skill files are wrong. Update
+  the plugin (`/plugin marketplace update`, then `claude plugin update sdlc`)
+  and re-open the session. If it persists, the release for that version
+  carries a wrong build: file an issue.
 - `cached binary missing or not executable: <path>` or `unsupported OS/arch`
   — see "Forcing a re-fetch" above, or file an issue if your platform isn't
   `darwin`/`linux` × `amd64`/`arm64`.
+
+**Banner warning `sdlc: binary v<X> does not match plugin v<Y>`.** The
+binary that runs and the skill files name different versions. Run
+`/plugin marketplace update`, then `claude plugin update sdlc`, then re-open
+the session. On the local development route, run `task deploy` instead.
 
 **Tools don't show up / MCP server doesn't respond.** Run `/reload-plugins`.
 `plugins/sdlc/.mcp.json` and `plugins/sdlc/hooks/hooks.json` are only read on
