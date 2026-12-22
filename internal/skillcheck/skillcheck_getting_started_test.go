@@ -100,6 +100,31 @@ func checkOwnerTable(doc string, sections []setupmeta.Section) []string {
 	return msgs
 }
 
+// TestSetupFormCountsInDocs checks the number of form sections and form fields
+// that docs/dashboard.md and docs/getting-started.md name against
+// setupmeta.Sections().
+func TestSetupFormCountsInDocs(t *testing.T) {
+	forms, fields, others := 0, 0, 0
+	for _, s := range setupmeta.Sections() {
+		if len(s.Fields) == 0 {
+			others++
+			continue
+		}
+		forms++
+		fields += len(s.Fields)
+	}
+	docsDir := openspecSaveSkillsDocsDir(t)
+	for file, want := range map[string]string{
+		"dashboard.md":       fmt.Sprintf("The form has %d cards, one for each form section, with %d fields in all.", forms, fields),
+		"getting-started.md": fmt.Sprintf("The Setup tab shows the %d form sections (%d fields) in its form. The other %d sections have no form fields.", forms, fields, others),
+	} {
+		text := strings.Join(strings.Fields(executeSkillsReadFile(t, filepath.Join(docsDir, file))), " ")
+		if !strings.Contains(text, want) {
+			t.Errorf("docs/%s does not hold %q: the field list changed, or the doc did", file, want)
+		}
+	}
+}
+
 // TestGettingStartedOwnerTableMatchesSections reads docs/getting-started.md
 // (same path resolve as skillcheck_openspec_save_test.go) and expects no
 // message. Its sub-tests feed bad texts and expect the one message that names

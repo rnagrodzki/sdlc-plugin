@@ -29,6 +29,10 @@ func TestMain(m *testing.M) {
 
 	os.Setenv(config.UserConfigPathEnv, filepath.Join(dir, "local.toml"))
 
+	// Claude Code sets CLAUDE_PLUGIN_ROOT for hooks. A developer running the
+	// tests inside a session would otherwise steer plugin root resolution.
+	os.Unsetenv("CLAUDE_PLUGIN_ROOT")
+
 	code := m.Run()
 
 	os.RemoveAll(dir)

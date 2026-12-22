@@ -5,8 +5,11 @@
  * the code is copied. These tests keep the copies the same:
  *   - One RC tag rule (rows in internal/tools/testdata/rc-next.json, which the
  *     Go test TestPrReleaseFindNextRC also runs).
+ *   - One final tag rule in release-on-main.cjs and promote-release.cjs.
  *   - A git or gh failure is reported with its cause. It never reads as
  *     "tag absent" or "no merged PR".
+ *   - The release-commit helpers have the same source text in
+ *     release-on-main.cjs and promote-release.cjs.
  */
 
 const { test, describe } = require('node:test');
@@ -19,6 +22,7 @@ const { execFileSync, spawnSync } = require('node:child_process');
 const release = require('../release-on-main.cjs');
 const verify = require('../verify-release-intent.cjs');
 const promote = require('../promote-release.cjs');
+const { parseReleaseTag } = require('../release-tags.cjs');
 
 const ROWS = JSON.parse(fs.readFileSync(
   path.join(__dirname, '..', '..', '..', 'internal', 'tools', 'testdata', 'rc-next.json'), 'utf8'));
@@ -79,6 +83,32 @@ function writeConfig(dir) {
     '[version]\n[version.tag]\nenabled = true\nprefix = "v"\n');
 }
 
+describe('release-commit helpers are the same in release-on-main and promote-release', () => {
+  const source = (name) => fs.readFileSync(path.join(__dirname, '..', name), 'utf8');
+
+  /** The one block that starts with `start` at a line start and ends with `end`. */
+  function block(script, start, end) {
+    const parts = source(script).split(`\n${start}`);
+    assert.equal(parts.length, 2, `${script}: want one "${start}", got ${parts.length - 1}`);
+    const stop = parts[1].indexOf(end);
+    assert.notEqual(stop, -1, `${script}: no end of "${start}"`);
+    return start + parts[1].slice(0, stop + end.length);
+  }
+
+  for (const [start, end] of [
+    ['const RELEASE_SOURCE_TRAILER = ', ';\n'],
+    ['const RELEASE_CHAIN_MAX_HOPS = ', ';\n'],
+    ['const VERSION_FILE_TYPES = ', ';\n'],
+    ['function replaceVersion(', '\n}\n'],
+    ['function createReleaseCommit(', '\n}\n'],
+    ['function resolveSourceCommit(', '\n}\n'],
+  ]) {
+    test(start.trim(), () => {
+      assert.equal(block('promote-release.cjs', start, end), block('release-on-main.cjs', start, end));
+    });
+  }
+});
+
 describe('one RC tag rule', () => {
   assert.ok(ROWS.length > 0);
   for (const row of ROWS) {
@@ -94,6 +124,22 @@ describe('one RC tag rule', () => {
         assert.equal(latest + 1, row.next, 'promote-release');
       });
     });
+
+    test(`${row.name}: findRcTagForSource and parseReleaseTag`, () => {
+      const dir = makeRepo();
+      const source = git(dir, 'rev-parse', 'HEAD');
+      git(dir, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty',
+        '-m', `release: x\n\n${release.RELEASE_SOURCE_TRAILER}: ${source}`);
+      for (const t of row.tags) git(dir, 'tag', '--no-sign', t);
+      const found = release.findRcTagForSource(dir, row.prefix, row.base, source);
+      assert.equal(found ? parseInt(/-rc(\d+)$/.exec(found)[1], 10) + 1 : 1, row.next, 'findRcTagForSource');
+
+      // release-tags.cjs knows only the prefix "v" of this repo.
+      if (row.prefix !== 'v') return;
+      const numbers = row.tags.filter((t) => t.startsWith('v')).map(parseReleaseTag)
+        .filter((p) => p && p.rc !== null && p.base === row.base).map((p) => p.rc);
+      assert.equal(Math.max(0, ...numbers) + 1, row.next, 'parseReleaseTag');
+    });
   }
 
   test('each script names the ignored tags in one log line', () => {
@@ -108,6 +154,22 @@ describe('one RC tag rule', () => {
     const dir = makeRepo(['v1.3.0-rc1', 'v1.3.0']);
     assert.deepEqual(withLog(() => release.findNextRCNumber(dir, 'v', '1.3.0')).log, []);
   });
+});
+
+describe('one final tag rule', () => {
+  for (const [name, prefix, tags, want] of [
+    ['prefix v', 'v', ['v1.2.0', 'v1.10.0', 'v2.0.0-rc1'], '1.10.0'],
+    ['empty prefix ignores a v tag', '', ['1.2.0', 'v1.3.0'], '1.2.0'],
+    ['empty prefix with v tags only', '', ['v1.3.0'], null],
+    ['a second v after the prefix', 'v', ['v1.2.0', 'vv1.3.0'], '1.2.0'],
+    ['text after the version', 'v', ['v1.2.0', 'v1.3.0-test'], '1.2.0'],
+  ]) {
+    test(name, () => {
+      const dir = makeRepo(tags);
+      assert.equal(release.findLastFinalTag(dir, prefix), want, 'release-on-main');
+      assert.equal(promote.findLatestStableTag(dir, prefix), want === null ? null : prefix + want, 'promote-release');
+    });
+  }
 });
 
 describe('a git failure never reads as "tag absent"', () => {

@@ -44,21 +44,6 @@ hook — keep them in sync." Check:
   bun tests) is either mirrored in `lefthook.yml` or has a comment next to
   the step that says the gap is intentional and why. A check with neither is
   a finding. An unexplained gap reads as an accidental omission.
-- Floating tool and runtime versions: a step that fetches a tool at run time
-  (`npx`, `bunx`, `pnpm dlx`, `go install` with `@latest`, `pip install` with
-  no `==`) names an exact package version (for example
-  `@lhci/cli@<exact version>`), never a bare package name or `@latest`. Each
-  step that runs `node`, `bun` or a script they run uses a runtime from a
-  setup step with an explicit version (`node-version`, `bun-version` or a
-  version file), never the runner default image. This covers every job,
-  including a change-gate or path-filter step. A step that runs before its
-  setup step is a finding.
-- Sibling release workflows (`promote-release.yml`, `release.yml`,
-  `release-on-main.yml`) that push or tag the same ref (e.g., release branch)
-  must each have an explicit `concurrency:` block with a comment stating
-  whether they share one group (to serialize pushes) or use separate groups.
-  A concurrency change in one sibling must be mirrored in the other or the
-  task must document why they differ. Ensure `cancel-in-progress` is `false`
-  on any job that pushes or tags, and verify `permissions:` and trigger
-  filters are synchronized across siblings pushing the same target.
+- Floating tool and runtime versions: a step that fetches a tool at run time (`npx`, `bunx`, `pnpm dlx`, `go install` with `@latest`, `pip install` with no `==`) names an exact package version (for example `@lhci/cli@<exact version>`), never a bare package name or `@latest`. The same holds for the `version:` input of an action that installs a tool (for example `goreleaser/goreleaser-action` with `with: version:`): it names an exact release, never `latest` or a floating range such as `~> v2`, `^2` or `v2`. Each job that runs `node`, `bun` or a script they run has its own setup step with an explicit version (`node-version`, `bun-version` or a version file) before the first such step, never the runner default image. A setup step in another job does not count, because each job starts on a clean runner. This covers every job, including a change-gate, a path-filter or a branch-move job. A step that runs before its setup step is a finding.
+- Every `concurrency:` block that a change adds or edits, at workflow level or job level, has a comment directly above it. The comment states the group key, whether the group is shared with a sibling workflow or job that pushes, tags or moves the same ref (to serialize pushes) or is separate, why `cancel-in-progress` has its value, and what a queued run does (a group holds one pending run, and a newer run replaces an older pending one). A block with no comment is a finding. Sibling release workflows (`promote-release.yml`, `release.yml`, `release-on-main.yml`) that push or tag the same ref (e.g., release branch) must each have an explicit `concurrency:` block with such a comment. A concurrency change in one sibling must be mirrored in the other or the task must document why they differ. Ensure `cancel-in-progress` is `false` on any job that pushes or tags, and verify `permissions:` and trigger filters are synchronized across siblings pushing the same target.
 - A new or changed workflow that builds, tests or deploys a directory (for example a site workflow for `site/`) is described in `README.md` or a page under `docs/internal/`: its trigger, its checks, its deploy target and its pinned tool versions. Check: grep `README.md` and `docs/internal/` (exclude `node_modules`) for the workflow file name. A workflow with no match is a finding. A change to its trigger, its checks or its deploy target that leaves that text stale is a finding.

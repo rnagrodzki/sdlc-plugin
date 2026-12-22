@@ -8,6 +8,8 @@ name: Test
 # .github/scripts/__tests__/*.test.cjs,
 # internal/dashboard/web/testdata/*.test.cjs, and
 # cmd/design-preview/testdata/marks.test.cjs. Copy the command of that step.
+# The "Test launcher" step is CI-only too: run it by hand when touching
+# plugins/sdlc/bin/sdlc-launcher.sh.
 
 on:
   pull_request:
@@ -43,6 +45,9 @@ jobs:
 
       - name: Test
         run: go test -tags integration ./...
+
+      - name: Test launcher
+        run: bash internal/launcher/launcher_test.sh
 
       - name: Test release scripts
         run: node --test .github/scripts/__tests__/*.test.cjs internal/dashboard/web/testdata/*.test.cjs cmd/design-preview/testdata/marks.test.cjs

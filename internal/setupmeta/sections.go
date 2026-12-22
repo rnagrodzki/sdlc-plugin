@@ -133,6 +133,16 @@ var versionFields = []Field{
 		Examples:    []string{"\"package.json\" — reads the top-level version key", "\"version-file\" — reads a plain-text file holding only the version string"},
 	},
 	{
+		Name:        "versionFile.releaseCommit",
+		Label:       "Tag a release commit",
+		Type:        "boolean",
+		Options:     []string{"yes", "no"},
+		Default:     false,
+		Description: "Makes the version file at each release tag name the tag version. The release adds a release commit off main when the tagged commit does not name it. Needs tag.enabled and versionFile.enabled.",
+		Details:     "With yes, an RC tag, a promoted final tag and a final tag with method pr sit on a release commit off main whose version file names the tag version. A final tag with method push stays on the bump commit, which already names it. The binary built from the tag then reports that version.",
+		Examples:    []string{"true — each tag tree names its own version", "false — no release commit: an RC tag sits on the merge commit"},
+	},
+	{
 		Name:        "changelog.enabled",
 		Label:       "Enable changelog release path",
 		Type:        "boolean",

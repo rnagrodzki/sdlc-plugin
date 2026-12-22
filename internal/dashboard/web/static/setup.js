@@ -1718,6 +1718,11 @@
     var sec = releaseSection();
     if (!sec) return;
     var names = state === 'off' ? ['tag.enabled'] : ['tag.enabled', 'versionFile.enabled', 'changelog.enabled'];
+    // A release commit with releases off is refused by the save, so the button
+    // clears it too. It stays as it is when it is not on.
+    if (state !== 'off' && (cur().draft.version || {})['versionFile.releaseCommit'] === true) {
+      names.push('versionFile.releaseCommit');
+    }
     names.forEach(function (name) {
       var field = sec.fields.filter(function (f) {
         return f.name === name;

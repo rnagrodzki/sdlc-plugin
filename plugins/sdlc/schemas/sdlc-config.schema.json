@@ -68,6 +68,11 @@
               "type": "string",
               "enum": ["package.json", "cargo.toml", "pyproject.toml", "pubspec.yaml", "plugin.json", "version-file"],
               "description": "Format of the version file."
+            },
+            "releaseCommit": {
+              "type": "boolean",
+              "default": false,
+              "description": "When true, the commit of each release tag names the tag version in the version file. An RC tag, a promoted final tag and a final tag with method \"pr\" sit on a release commit off main. A final tag with method \"push\" stays on the bump commit, whose version file already names the version. Needs versionFile.enabled and tag.enabled both true; any other pair with releaseCommit = true is a config error."
             }
           },
           "additionalProperties": false
@@ -87,6 +92,23 @@
           },
           "additionalProperties": false
         }
+      },
+      "if": {
+        "properties": {
+          "versionFile": {
+            "type": "object",
+            "properties": { "releaseCommit": { "const": true } },
+            "required": ["releaseCommit"]
+          }
+        },
+        "required": ["versionFile"]
+      },
+      "then": {
+        "properties": {
+          "versionFile": { "properties": { "enabled": { "const": true } }, "required": ["enabled"] },
+          "tag": { "properties": { "enabled": { "const": true } }, "required": ["enabled"] }
+        },
+        "required": ["tag"]
       },
       "additionalProperties": false
     },

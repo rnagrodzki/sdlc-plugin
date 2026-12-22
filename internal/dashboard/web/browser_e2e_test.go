@@ -2056,6 +2056,55 @@ func TestBrowserE2E_SetupRelease(t *testing.T) {
 	})`)
 }
 
+// TestBrowserE2E_SetupReleaseOffClearsReleaseCommit turns releases off in a repo
+// that has releaseCommit on. The button clears releaseCommit too, so the save is
+// not refused by the pair rule. "Turn releases on" does not set it again.
+func TestBrowserE2E_SetupReleaseOffClearsReleaseCommit(t *testing.T) {
+	t.Setenv(config.UserConfigPathEnv, filepath.Join(t.TempDir(), "local.toml"))
+	isolateCacheDir(t)
+	chrome := browserPath(t)
+
+	const (
+		textOn    = "Releases are on: git tag, version file."
+		textOnTag = "Releases are on: git tag."
+		textOff   = "The repo makes no releases. /pr and /ship ask no release question, and PRs get no release label."
+	)
+
+	repo := t.TempDir()
+	configPath := filepath.Join(repo, ".sdlc-v2", "config.toml")
+	e2eWriteFile(t, configPath, "[version.tag]\nenabled = true\n"+
+		"[version.versionFile]\nenabled = true\npath = \"package.json\"\nfileType = \"package.json\"\nreleaseCommit = true\n"+
+		"[version.changelog]\nenabled = false\n")
+	base, page := browserLaunch(t, chrome, []string{repo})
+	page.do("open the Setup tab", chromedp.Navigate(base+"/#setup"))
+	browserReleaseWait(page, "on", textOn, "Turn releases off")
+
+	page.click("Turn releases off", browserReleaseBtn)
+	browserReleaseWait(page, "off", textOff, "Turn releases on")
+	page.wait("three unsaved changes", `document.getElementById('n-setup').textContent === '3'`)
+
+	page.click("Turn releases on", browserReleaseBtn)
+	browserReleaseWait(page, "on", textOnTag, "Turn releases off")
+	page.wait("versionFile.enabled and releaseCommit still changed", `document.getElementById('n-setup').textContent === '2'`)
+	page.click("Turn releases off again", browserReleaseBtn)
+	browserReleaseWait(page, "off", textOff, "Turn releases on")
+
+	page.click("Review and save", browserSetupSave)
+	page.wait("the review dialog", `document.getElementById('setup-review').open`)
+	page.click("Save in the review dialog", "#setup-review-ok")
+	page.wait("the save note", `(function () {
+		var n = document.querySelector(`+browserJSON(browserSetupNote)+`);
+		return !!n && n.textContent.indexOf('Saved 3 changes.') === 0;
+	})()`)
+	cfg, err := config.Read(repo)
+	if err != nil {
+		t.Fatalf("config.Read after the save: %v", err)
+	}
+	if v := cfg.Version; v == nil || !v.ReleasesOff || v.VersionFile.ReleaseCommit {
+		t.Errorf("version after the save = %+v; want releases off and releaseCommit false", v)
+	}
+}
+
 // browserSetupFileCounts is the count of each file chip of the Setup bar.
 type browserSetupFileCounts struct {
 	Any     int `json:"any"`

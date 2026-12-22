@@ -8,7 +8,12 @@
   "plugins": [
     {
       "name": "sdlc",
-      "source": "./plugins/sdlc",
+      "source": {
+        "source": "git-subdir",
+        "url": "rnagrodzki/sdlc-plugin",
+        "path": "plugins/sdlc",
+        "ref": "stable"
+      },
       "homepage": "https://rnagrodzki.github.io/sdlc-plugin/"
     }
   ]

@@ -2,7 +2,9 @@
 /**
  * promote-release.cjs
  * CI script: promotes the latest release-candidate (RC) tag for a target
- * version to a final release — no rebuild, no new commit at the tagged SHA.
+ * version to a final release — no rebuild. With versionFile.releaseCommit, the
+ * final tag goes on a release commit on top of the RC commit that sets the
+ * version file to the final version.
  *
  * Designed to be copied into user projects under `.github/scripts/`.
  *
@@ -34,9 +36,8 @@
  *      for the active RC series (deduplicated, labeled per-RC).
  *      This bump is committed to the CURRENT branch HEAD (which may have
  *      advanced past the RC) — it is bookkeeping, not part of the tagged
- *      release commit. The tagged commit's version file therefore still
- *      reads the pre-promotion version; that is inherent to promoting an
- *      already-built RC rather than rebuilding at HEAD.
+ *      release commit. Without versionFile.releaseCommit, the tagged commit's
+ *      version file still reads the pre-promotion version.
  *   7. Commit + push the bump BEFORE creating the tag/release, so a push
  *      failure (branch protection, non-fast-forward) aborts before the
  *      irreversible tag + GitHub Release are created. With version.method
@@ -52,8 +53,8 @@
  *     "Creates final tag v1.3.0 at same commit as latest RC". Those two
  *     are only consistent if "HEAD" is read as pseudocode shorthand for
  *     "the commit being released", not literal `git rev-parse HEAD`. This
- *     script follows the Acceptance Criteria (the more specific, testable
- *     requirement) and tags the RC's SHA directly.
+ *     script follows the Acceptance Criteria and tags the RC's SHA, or the
+ *     release commit on top of it when versionFile.releaseCommit is true.
  *   - Missing version config is treated as a hard error (exit 1), unlike
  *     sibling push-triggered scripts (release-on-main.cjs,
  *     check-changelog.cjs) which no-op with exit 0
@@ -75,8 +76,17 @@
 
 'use strict';
 
-/** @version 12 — promote-release script version. Bump when behavior changes. */
-const PROMOTE_RELEASE_SCRIPT_VERSION = 12;
+/** @version 13 — promote-release script version. Bump when behavior changes. */
+const PROMOTE_RELEASE_SCRIPT_VERSION = 13;
+
+/** Trailer of a release commit. It names the commit that the release commit was made from. */
+const RELEASE_SOURCE_TRAILER = 'Sdlc-Release-Source';
+
+/** Max release commits between a tag and its source commit. */
+const RELEASE_CHAIN_MAX_HOPS = 5;
+
+/** Valid values of version.versionFile.fileType. */
+const VERSION_FILE_TYPES = ['package.json', 'cargo.toml', 'pyproject.toml', 'pubspec.yaml', 'plugin.json', 'version-file'];
 
 /**
  * Allowlist for a branch name taken from the environment (RELEASE_BRANCH).
@@ -310,21 +320,51 @@ function releasesOff(version) {
     version?.changelog?.enabled !== true;
 }
 
+/** Only the boolean true turns the switch on, as in the Go config check. */
+function usesReleaseCommit(version) {
+  return version?.versionFile?.releaseCommit === true;
+}
+
 /**
  * Read the version section from .sdlc-v2/config.toml. CI script runs in
  * read-only context — never calls verifyAndMigrate. A repo still on a
  * legacy config layout must run `migrate` first; this script does not
  * fall back to any legacy path.
+ * versionFile.releaseCommit = true needs both switches on and a known fileType
+ * (or none), or the script exits 1.
  */
 function readVersionConfig(repoRoot) {
   const currentPath = path.join(repoRoot, '.sdlc-v2', 'config.toml');
   if (!fs.existsSync(currentPath)) return null;
+  let version;
   try {
-    const root = parseSimpleToml(fs.readFileSync(currentPath, 'utf8'));
-    return root.version || null;
+    version = parseSimpleToml(fs.readFileSync(currentPath, 'utf8')).version;
   } catch (err) {
     fail(`Error parsing .sdlc-v2/config.toml: ${err.message}`);
   }
+  if (!version) return null;
+
+  // Same rule and text as the Go config check (internal/config/config.go).
+  // Runs before the releases-off check, so both switches false is refused too.
+  if (usesReleaseCommit(version) &&
+      (version.versionFile.enabled !== true || version.tag?.enabled !== true)) {
+    fail(
+      'config: version.versionFile.releaseCommit = true needs version.versionFile.enabled = true ' +
+      'and version.tag.enabled = true. Set both to true, or set releaseCommit to false'
+    );
+  }
+
+  // An unknown fileType reads as plain text everywhere else, so without this
+  // check a typo fails only when the release commit is made.
+  const fileType = version.versionFile?.fileType;
+  if (usesReleaseCommit(version) && fileType &&
+      !VERSION_FILE_TYPES.includes(String(fileType).toLowerCase())) {
+    fail(
+      `config: unknown version file type "${fileType}". ` +
+      `Set version.versionFile.fileType to one of: ${VERSION_FILE_TYPES.join(', ')}`
+    );
+  }
+  return version;
 }
 
 // ---------------------------------------------------------------------------
@@ -534,6 +574,119 @@ function writeVersionToFile(config, repoRoot, newVer) {
 }
 
 // ---------------------------------------------------------------------------
+// Release commit — a commit off the branch whose version file names the tag
+// ---------------------------------------------------------------------------
+
+/**
+ * Return content with its version set to `version`. Pure: reads and writes no
+ * file. Throws for an unknown or empty fileType and for content with no
+ * version, so a release commit never holds a wrong version.
+ */
+function replaceVersion(content, fileType, version) {
+  const type = String(fileType || '').toLowerCase();
+  const noVersion = () => new Error(`replaceVersion: no version found in the ${type} content`);
+
+  if (type === 'version-file') {
+    if (!content.trim()) throw noVersion();
+    return `${version}\n`;
+  }
+
+  const isJson = type === 'package.json' || type === 'plugin.json';
+  let pattern;
+  if (isJson) {
+    pattern = /("version"\s*:\s*")[^"]+/;
+  } else if (type === 'cargo.toml' || type === 'pyproject.toml') {
+    pattern = /(^[ \t]*version[ \t]*=[ \t]*")[^"\n]+/m;
+  } else if (type === 'pubspec.yaml') {
+    pattern = /(^[ \t]*version[ \t]*:[ \t]*)\S+/m;
+  } else {
+    throw new Error(`replaceVersion: unknown version file type "${fileType}". ` +
+      `Set version.versionFile.fileType to one of: ${VERSION_FILE_TYPES.join(', ')}`);
+  }
+
+  if (!pattern.test(content)) throw noVersion();
+  const updated = content.replace(pattern, (_, before) => before + version);
+  // The first "version" key of a JSON file can belong to a nested object.
+  if (isJson && JSON.parse(updated).version !== version) {
+    throw new Error(`replaceVersion: the first "version" key of the ${type} content is not the top-level one`);
+  }
+  return updated;
+}
+
+/**
+ * Create a commit on top of parentSha that changes only the version file.
+ * Uses git plumbing with a temporary index, so HEAD, the index and the working
+ * tree do not change. The commit is local: the caller tags and pushes it.
+ * Returns the SHA of the new commit. Each error of the version file names its
+ * path and the config key to check.
+ */
+function createReleaseCommit({ repoRoot, parentSha, filePath, fileType, version, tag }) {
+  const parent = execOrThrow('git', ['rev-parse', '--verify', `${parentSha}^{commit}`], { cwd: repoRoot });
+
+  // One entry: "<mode> blob <sha>\t<path>". The path is the one git stores.
+  const entry = execOrThrow('git', ['ls-tree', '-z', '--full-tree', parent, '--', filePath], { cwd: repoRoot });
+  const m = entry.match(/^(100\d{3}) blob ([0-9a-f]+)\t([^\0]+)\0?$/);
+  if (!m) {
+    const kind = { '040000': 'a folder', '120000': 'a symlink', '160000': 'a submodule' }[entry.slice(0, 6)];
+    throw new Error(`createReleaseCommit: "${filePath}" ${kind ? `is ${kind}, not a regular file,` : 'does not exist'} in commit ${parent}. ` +
+      'Set version.versionFile.path to a regular file, relative to the repo root');
+  }
+  const [, mode, blob, storedPath] = m;
+
+  let updated;
+  try {
+    // Not execOrThrow: it trims the output, and the file content must stay exact.
+    const content = execFileSync('git', ['cat-file', 'blob', blob], { cwd: repoRoot, encoding: 'utf8', stdio: 'pipe' });
+    updated = replaceVersion(content, fileType, version);
+  } catch (err) {
+    throw new Error(`createReleaseCommit: cannot set the version in "${filePath}" of commit ${parent}: ${err.message.trim()}. ` +
+      'Check version.versionFile.path and version.versionFile.fileType, and the version in that file', { cause: err });
+  }
+  const newBlob = execOrThrow('git', ['hash-object', '-w', '--stdin'], { cwd: repoRoot, input: updated });
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-commit-'));
+  try {
+    const opts = { cwd: repoRoot, env: { ...process.env, GIT_INDEX_FILE: path.join(tmpDir, 'index') } };
+    execOrThrow('git', ['read-tree', parent], opts);
+    execOrThrow('git', ['update-index', '--cacheinfo', `${mode},${newBlob},${storedPath}`], opts);
+    const tree = execOrThrow('git', ['write-tree'], opts);
+    return execOrThrow('git', ['commit-tree', tree, '-p', parent, '-F', '-'],
+      { cwd: repoRoot, input: `release: ${tag}\n\n${RELEASE_SOURCE_TRAILER}: ${parent}\n` });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Follow the release-commit trailers from sha to the first commit with no
+ * trailer. Returns sha when that commit has no trailer. Throws when git fails
+ * (no err.code of this function), when a trailer does not hold exactly one full
+ * SHA (err.code 'BAD_TRAILER'), and when the chain has more than
+ * RELEASE_CHAIN_MAX_HOPS hops (err.code 'TOO_MANY_HOPS').
+ */
+function resolveSourceCommit(sha, repoRoot) {
+  const chainError = (code, text) => Object.assign(new Error(
+    `resolveSourceCommit: ${text}. Check the ${RELEASE_SOURCE_TRAILER} trailer of each commit from the tag down`
+  ), { code });
+  let current = sha;
+  for (let hops = 0; ; hops++) {
+    const source = execOrThrow(
+      'git',
+      ['log', '-1', `--format=%(trailers:key=${RELEASE_SOURCE_TRAILER},valueonly)`, current],
+      { cwd: repoRoot }
+    );
+    if (!source) return current;
+    if (!/^[0-9a-f]{40}$/.test(source)) {
+      throw chainError('BAD_TRAILER', `commit ${current} has a bad ${RELEASE_SOURCE_TRAILER} trailer: "${source}"`);
+    }
+    if (hops === RELEASE_CHAIN_MAX_HOPS) {
+      throw chainError('TOO_MANY_HOPS', `the release chain has more than ${RELEASE_CHAIN_MAX_HOPS} hops (stopped at ${current})`);
+    }
+    current = source;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Changelog
 // ---------------------------------------------------------------------------
 
@@ -636,8 +789,10 @@ function getTagMessage(tag, repoRoot) {
  * Read release notes for the RC tag: prefer the RC's GitHub Release body,
  * fall back to the annotated tag's message, fall back to a generic note.
  * Strips a stale "## [version]" heading if present (we recompute it).
- * release-on-main.cjs creates no GitHub Release for an RC, so "release not
- * found" is the normal case and prints nothing. Any other gh error is printed.
+ * The Release workflow creates a GitHub Release with an empty body for an RC
+ * tag, so the tag message is the normal source. An RC tag can also have no
+ * release (no release.yml, or its build did not finish), so "release not found"
+ * prints nothing. Any other gh error is printed.
  */
 function readRCNotes(rcTag, repoRoot) {
   let notes = null;
@@ -748,7 +903,8 @@ function main() {
     fail('Final tag already exists');
   }
 
-  // Step 6: Resolve the RC tag's commit SHA — the final tag will point here.
+  // Step 6: Resolve the RC tag's commit SHA — the final tag points here, or at
+  // a release commit on top of it (Step 11).
   const rcSha = tagCommit(rcTag, repoRoot);
   if (!rcSha) {
     fail(`Could not resolve commit for RC tag ${rcTag}`);
@@ -827,10 +983,22 @@ function main() {
     }
   }
 
-  // Step 11: Create the final annotated tag AT THE RC'S SHA (not HEAD — see
-  // DECISIONS in the file header) and push it.
+  // Step 11: Create the final annotated tag at the RC's sha, or at a release
+  // commit on top of it when versionFile.releaseCommit is true (not HEAD — see
+  // DECISIONS in the file header), and push it.
+  const tagTarget = usesReleaseCommit(config)
+    ? createReleaseCommit({
+      repoRoot,
+      parentSha: rcSha,
+      filePath: config.versionFile.path,
+      // No fileType means plain text, as in writeVersionToFile.
+      fileType: config.versionFile.fileType || 'version-file',
+      version: targetBase,
+      tag: targetTag,
+    })
+    : rcSha;
   withTmpFile(notes, (tmpPath) => {
-    execOrThrow('git', ['tag', '-a', targetTag, '-F', tmpPath, rcSha], { cwd: repoRoot });
+    execOrThrow('git', ['tag', '-a', targetTag, '-F', tmpPath, tagTarget], { cwd: repoRoot });
   });
   try {
     pushOrExplain(['origin', `refs/tags/${targetTag}`], repoRoot);
@@ -842,7 +1010,7 @@ function main() {
     }
     throw err;
   }
-  console.log(`Tag ${targetTag} created at ${rcSha} and pushed.`);
+  console.log(`Tag ${targetTag} created at ${tagTarget} and pushed.`);
 
   // Step 12: Create the final (non-pre-release) GitHub Release.
   withTmpFile(notes, (tmpPath) => {
@@ -874,7 +1042,7 @@ function main() {
           console.log(
             `WARNING: Release workflow dispatch failed after ${attempt} attempts: ${err.message}\n` +
             `The tag ${targetTag} and GitHub Release were created successfully.\n` +
-            `To build binaries, manually run the Release workflow from Actions > SDLC Release for ref ${targetTag}.`
+            `To build binaries, run: gh workflow run release.yml --ref ${targetTag}`
           );
         }
       }
@@ -899,7 +1067,12 @@ if (require.main === module) {
 
 module.exports = {
   PROMOTE_RELEASE_SCRIPT_VERSION,
+  RELEASE_SOURCE_TRAILER,
+  RELEASE_CHAIN_MAX_HOPS,
   releasesOff,
+  replaceVersion,
+  createReleaseCommit,
+  resolveSourceCommit,
   readAllRCNotes,
   stripRCEntries,
   prependChangelogIfMissing,

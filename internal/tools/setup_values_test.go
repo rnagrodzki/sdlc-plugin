@@ -195,6 +195,55 @@ func TestCheckSetupValues_ReadsOnlyWhenNeeded(t *testing.T) {
 
 // TestCheckSetupValues_DoesNotChangeSections verifies that the check expands
 // a copy of each section and leaves the input as it was.
+// TestCheckSetupValues_ReleaseCommitPairReads covers how the pair rule builds
+// the version table: a failed read of the held table is returned, and the keys
+// of one call are put together before the check.
+func TestCheckSetupValues_ReleaseCommitPairReads(t *testing.T) {
+	t.Run("a failed read of the version table is returned", func(t *testing.T) {
+		boom := errors.New("boom")
+		errs, err := checkSetupValues(
+			map[string]map[string]any{"version.versionFile": {"releaseCommit": true}},
+			func(key string) (map[string]any, error) {
+				if key == "version" {
+					return nil, boom
+				}
+				return map[string]any{}, nil
+			})
+		if !errors.Is(err, boom) || errs != nil {
+			t.Errorf("checkSetupValues = %v, %v; want no field errors and the read error", errs, err)
+		}
+	})
+
+	pair := []SetupFieldError{{Section: "version", Field: "versionFile.releaseCommit", Path: "version.versionFile.releaseCommit",
+		Message: "needs version.versionFile.enabled = true and version.tag.enabled = true. Set both to true, or set releaseCommit to false"}}
+	for _, tc := range []struct {
+		name string
+		json string
+		held map[string]map[string]any
+		want []SetupFieldError
+	}{
+		{name: "version gives the tag switch, version.versionFile the rest",
+			json: `{"version":{"tag.enabled":true},"version.versionFile":{"enabled":true,"releaseCommit":true}}`},
+		{name: "version turns the tag switch off",
+			json: `{"version":{"tag.enabled":false},"version.versionFile":{"enabled":true,"releaseCommit":true}}`, want: pair},
+		{name: "version replaces the held table, so the held tag switch does not count",
+			json: `{"version":{"method":"pr"},"version.versionFile":{"enabled":true,"releaseCommit":true}}`,
+			held: map[string]map[string]any{"version": {"tag": map[string]any{"enabled": true}}}, want: pair},
+		{name: "version.versionFile replaces the switch that version sets",
+			json: `{"version":{"tag.enabled":true,"versionFile.enabled":true},"version.versionFile":{"releaseCommit":true}}`, want: pair},
+		{name: "two version.* keys with no version key",
+			json: `{"version.tag":{"enabled":true},"version.versionFile":{"enabled":true,"releaseCommit":true}}`,
+			held: map[string]map[string]any{"version": {"tag": map[string]any{"enabled": false}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, _ := runSetupCheck(t, tc.json, tc.held)
+			if fmt.Sprint(got) != fmt.Sprint(tc.want) {
+				t.Errorf("checkSetupValues(%s) =\n%v\nwant\n%v", tc.json, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestCheckSetupValues_DoesNotChangeSections(t *testing.T) {
 	sections := map[string]map[string]any{"version": {"tag.enabled": true}}
 	if _, err := checkSetupValues(sections, func(string) (map[string]any, error) { return nil, nil }); err != nil {

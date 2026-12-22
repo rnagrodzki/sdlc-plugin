@@ -7,10 +7,10 @@ TBD - created by archiving change releases-off-and-instructions-setup. Update Pu
 ## Requirements
 
 ### Requirement: Releases off rule
-The system SHALL treat `[version]` as "releases off" when `tag.enabled` and `versionFile.enabled` are both written as `false` and `changelog.enabled` is not `true`. A config with releases off SHALL be valid.
+The system SHALL treat `[version]` as "releases off" when `tag.enabled` and `versionFile.enabled` are both written as `false` and `changelog.enabled` is not `true`. A config with releases off SHALL be valid, unless `versionFile.releaseCommit` is `true`.
 
 #### Scenario: Cases of the rule
-- **WHEN** `[version]` holds the values of one row of this table
+- **WHEN** `[version]` holds the values of one row of this table, and `versionFile.releaseCommit` is absent or `false`
 - **THEN** the result is the one of the row
 
 | `tag.enabled` | `versionFile.enabled` | `changelog.enabled` | Releases off | Config check |
@@ -40,6 +40,10 @@ The system SHALL treat `[version]` as "releases off" when `tag.enabled` and `ver
 #### Scenario: Other TOML forms
 - **WHEN** the two switches are `false` as dotted keys, an inline table or nested tables
 - **THEN** the config check gives the same result for each form
+
+#### Scenario: releaseCommit with releases off
+- **WHEN** both switches are `false` and `versionFile.releaseCommit` is `true`
+- **THEN** the config check gives `config: version.versionFile.releaseCommit = true needs version.versionFile.enabled = true and version.tag.enabled = true. Set both to true, or set releaseCommit to false`
 
 ### Requirement: One set of cases for each copy of the rule
 The tests of the config check, `release-on-main.cjs`, `promote-release.cjs`, `verify-release-intent.cjs` and the Setup page SHALL read one shared case file. A copy of the rule that gives another result SHALL fail its test.
@@ -71,3 +75,14 @@ The release intent SHALL be the value of `[pr] releaseIntent` when that key is s
 #### Scenario: The key wins
 - **WHEN** releases are off and `[pr]` holds `releaseIntent = "ask"`
 - **THEN** `pr_prepare` and `ship_prepare` return `releaseIntentMode: "ask"`
+
+### Requirement: Turn-off button clears releaseCommit
+The button `Turn releases off` of the dashboard Setup tab SHALL set `versionFile.releaseCommit` to `false` in the form when its form value is `true`.
+
+#### Scenario: Stored releaseCommit is true
+- **WHEN** the form holds `releaseCommit = true` and the user clicks `Turn releases off` and saves
+- **THEN** the save is accepted and the stored `releaseCommit` is `false`
+
+#### Scenario: releaseCommit is not on
+- **WHEN** `releaseCommit` is absent or `false` and the user clicks `Turn releases off`
+- **THEN** the form has no change of `releaseCommit`

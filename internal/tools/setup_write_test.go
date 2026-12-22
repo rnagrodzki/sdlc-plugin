@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -3231,4 +3232,116 @@ func TestFindStrayStateEntries_AcceptsItemDirectory(t *testing.T) {
 	if len(findings) != 0 {
 		t.Fatalf("expected no findings for the item directory, got %+v", findings)
 	}
+}
+
+const releaseCommitPairMsg = "setup_write_sections: 1 field value is refused. version.versionFile.releaseCommit: needs version.versionFile.enabled = true and version.tag.enabled = true. Set both to true, or set releaseCommit to false"
+
+// TestSetupWriteSections_ReleaseCommitPair verifies the pair rule of
+// versionFile.releaseCommit: refused with a switch false or absent (nothing
+// written), written with both switches true, and dropped when omitted.
+func TestSetupWriteSections_ReleaseCommitPair(t *testing.T) {
+	cfgPath := func(root string) string { return filepath.Join(root, ".sdlc-v2", "config.toml") }
+
+	for name, sections := range map[string]string{
+		"tag switch false":    `{"version":{"tag.enabled":false,"versionFile.enabled":true,"versionFile.releaseCommit":true}}`,
+		"file switch false":   `{"version":{"tag.enabled":true,"versionFile.enabled":false,"versionFile.releaseCommit":true}}`,
+		"switches absent":     `{"version":{"versionFile.releaseCommit":true}}`,
+		"nested form refused": `{"version":{"tag":{"enabled":false},"versionFile":{"enabled":true,"releaseCommit":true}}}`,
+	} {
+		t.Run("refused: "+name, func(t *testing.T) {
+			root := t.TempDir()
+			_, err := setupWriteSections(root, root, SetupWriteSectionsIn{SectionsJSON: sections})
+			var de *mcpserver.DomainError
+			if !errors.As(err, &de) {
+				t.Fatalf("err = %v, want *mcpserver.DomainError", err)
+			}
+			if de.Msg != releaseCommitPairMsg {
+				t.Errorf("Msg =\n%s\nwant\n%s", de.Msg, releaseCommitPairMsg)
+			}
+			if de.Suggestion != "Correct each named field, then call setup_write_sections again. Nothing was written." {
+				t.Errorf("Suggestion = %q", de.Suggestion)
+			}
+			if _, statErr := os.Stat(cfgPath(root)); !errors.Is(statErr, os.ErrNotExist) {
+				t.Errorf("config.toml exists after a refused write: %v", statErr)
+			}
+		})
+	}
+
+	t.Run("a string is refused by the boolean check", func(t *testing.T) {
+		root := t.TempDir()
+		_, err := setupWriteSections(root, root, SetupWriteSectionsIn{
+			SectionsJSON: `{"version":{"tag.enabled":true,"versionFile.enabled":true,"versionFile.releaseCommit":"true"}}`,
+		})
+		var de *mcpserver.DomainError
+		if !errors.As(err, &de) || !strings.Contains(de.Msg, "version.versionFile.releaseCommit: true or false is required") {
+			t.Fatalf("err = %v, want the boolean refusal", err)
+		}
+		if strings.Contains(de.Msg, "needs version.versionFile.enabled") {
+			t.Errorf("Msg names the pair rule for a string value: %s", de.Msg)
+		}
+	})
+
+	t.Run("a version.versionFile key reads the tag switch from config.toml", func(t *testing.T) {
+		root := t.TempDir()
+		if _, err := setupWriteSections(root, root, SetupWriteSectionsIn{
+			SectionsJSON: `{"version":{"tag.enabled":true,"versionFile.enabled":true}}`,
+		}); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+		out, err := setupWriteSections(root, root, SetupWriteSectionsIn{
+			SectionsJSON: `{"version.versionFile":{"enabled":true,"releaseCommit":true}}`,
+		})
+		if err != nil || !out.OK {
+			t.Fatalf("write = %+v, %v; want it written", out, err)
+		}
+	})
+
+	t.Run("written with both switches true, and written again", func(t *testing.T) {
+		root := t.TempDir()
+		sections := `{"version":{"tag.enabled":true,"versionFile.enabled":true,"versionFile.releaseCommit":true}}`
+		for i := 0; i < 2; i++ {
+			out, err := setupWriteSections(root, root, SetupWriteSectionsIn{SectionsJSON: sections})
+			if err != nil || !out.OK {
+				t.Fatalf("write %d = %+v, %v", i, out, err)
+			}
+			cfg, err := config.Read(root)
+			if err != nil {
+				t.Fatalf("write %d: config.Read: %v", i, err)
+			}
+			if cfg.Version == nil || !cfg.Version.VersionFile.ReleaseCommit {
+				t.Errorf("write %d: releaseCommit = false, want true", i)
+			}
+		}
+	})
+
+	t.Run("omitting releaseCommit leaves the key out and the config loads false", func(t *testing.T) {
+		root := t.TempDir()
+		// Seed releaseCommit = true so the omitting write has a key to drop.
+		seed, err := setupWriteSections(root, root, SetupWriteSectionsIn{
+			SectionsJSON: `{"version":{"tag.enabled":true,"versionFile.enabled":true,"versionFile.releaseCommit":true}}`,
+		})
+		if err != nil || !seed.OK {
+			t.Fatalf("seed = %+v, %v", seed, err)
+		}
+		out, err := setupWriteSections(root, root, SetupWriteSectionsIn{
+			SectionsJSON: `{"version":{"tag.enabled":true,"versionFile.enabled":true}}`,
+		})
+		if err != nil || !out.OK {
+			t.Fatalf("write = %+v, %v", out, err)
+		}
+		raw, err := os.ReadFile(cfgPath(root))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if regexp.MustCompile(`(?m)^\s*releaseCommit\s*=`).Match(raw) {
+			t.Errorf("config.toml holds a releaseCommit key:\n%s", raw)
+		}
+		cfg, err := config.Read(root)
+		if err != nil {
+			t.Fatalf("config.Read: %v", err)
+		}
+		if cfg.Version != nil && cfg.Version.VersionFile.ReleaseCommit {
+			t.Error("releaseCommit = true, want false")
+		}
+	})
 }

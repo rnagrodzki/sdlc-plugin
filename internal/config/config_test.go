@@ -868,6 +868,78 @@ func TestParseVersionSection_RequiresTagOrVersionFile(t *testing.T) {
 	}
 }
 
+// TestParseVersionSection_ReleaseCommit covers the releaseCommit key: it loads
+// with both switches on, defaults to false when absent or non-bool, and is
+// refused with any other pair of switches (releases off included).
+func TestParseVersionSection_ReleaseCommit(t *testing.T) {
+	build := func(tag, file bool, rc any) map[string]any {
+		vf := map[string]any{"enabled": file, "path": "package.json", "fileType": "package.json"}
+		if rc != nil {
+			vf["releaseCommit"] = rc
+		}
+		return map[string]any{
+			"tag":         map[string]any{"enabled": tag},
+			"versionFile": vf,
+		}
+	}
+
+	t.Run("true with both switches loads", func(t *testing.T) {
+		v, err := parseVersionSection(build(true, true, true))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !v.VersionFile.ReleaseCommit {
+			t.Error("ReleaseCommit = false, want true")
+		}
+	})
+
+	t.Run("absent loads as false", func(t *testing.T) {
+		v, err := parseVersionSection(build(true, true, nil))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if v.VersionFile.ReleaseCommit {
+			t.Error("ReleaseCommit = true, want false")
+		}
+	})
+
+	t.Run("non-bool loads as false", func(t *testing.T) {
+		v, err := parseVersionSection(build(true, true, "true"))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if v.VersionFile.ReleaseCommit {
+			t.Error("ReleaseCommit = true for string value, want false")
+		}
+	})
+
+	refused := []struct {
+		name      string
+		tag, file bool
+	}{
+		{"versionFile off", true, false},
+		{"tag off", false, true},
+		{"releases off", false, false},
+	}
+	for _, tc := range refused {
+		t.Run("true refused with "+tc.name, func(t *testing.T) {
+			_, err := parseVersionSection(build(tc.tag, tc.file, true))
+			if err == nil {
+				t.Fatal("expected error, got nil")
+			}
+			if !strings.Contains(err.Error(), "version.versionFile.releaseCommit = true needs") {
+				t.Errorf("error = %q, want releaseCommit message", err)
+			}
+		})
+	}
+
+	t.Run("false keeps any pair", func(t *testing.T) {
+		if _, err := parseVersionSection(build(true, false, false)); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+}
+
 // TestParseVersionSection_OldShapeRejection covers every documented
 // old-shape marker: top-level "mode", string "versionFile", top-level
 // "changelogMethod", boolean "changelog", and top-level "rcAutoContinue".
@@ -1621,6 +1693,51 @@ func TestSchema_PRReleaseIntent(t *testing.T) {
 			}
 			if !tc.wantErr && err != nil {
 				t.Errorf("schema rejected a valid document: %v", err)
+			}
+		})
+	}
+}
+
+// TestSchema_ReleaseCommitPair validates the pair rule of
+// version.versionFile.releaseCommit in the config schema. Each row also goes
+// through the config loader, so the schema and the loader cannot disagree.
+func TestSchema_ReleaseCommitPair(t *testing.T) {
+	schemaPath, err := filepath.Abs(filepath.Join("..", "..", "plugins", "sdlc", "schemas", "sdlc-config.schema.json"))
+	if err != nil {
+		t.Fatalf("abs schema path: %v", err)
+	}
+	sch, err := jsonschema.NewCompiler().Compile(schemaPath)
+	if err != nil {
+		t.Fatalf("compile schema: %v", err)
+	}
+
+	on, off := map[string]any{"enabled": true}, map[string]any{"enabled": false}
+	file := func(enabled, releaseCommit any) map[string]any {
+		return map[string]any{"enabled": enabled, "path": "package.json", "fileType": "package.json", "releaseCommit": releaseCommit}
+	}
+	cases := []struct {
+		name    string
+		version map[string]any
+		wantErr bool
+	}{
+		{"on with both switches on", map[string]any{"tag": on, "versionFile": file(true, true)}, false},
+		{"on with the tag switch off", map[string]any{"tag": off, "versionFile": file(true, true)}, true},
+		{"on with the file switch off", map[string]any{"tag": on, "versionFile": file(false, true)}, true},
+		{"on with both switches off", map[string]any{"tag": off, "versionFile": file(false, true)}, true},
+		{"on with no tag table", map[string]any{"versionFile": file(true, true)}, true},
+		{"on with no enabled key", map[string]any{"tag": on, "versionFile": map[string]any{"releaseCommit": true}}, true},
+		{"off with the tag switch off", map[string]any{"tag": off, "versionFile": file(true, false)}, false},
+		{"off with both switches off", map[string]any{"tag": off, "versionFile": file(false, false)}, false},
+		{"no releaseCommit key", map[string]any{"tag": on, "versionFile": off}, false},
+		{"no versionFile table", map[string]any{"tag": on}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := sch.Validate(map[string]any{"version": tc.version}); (err != nil) != tc.wantErr {
+				t.Errorf("schema error = %v, want an error: %v", err, tc.wantErr)
+			}
+			if _, err := parseVersionSection(tc.version); (err != nil) != tc.wantErr {
+				t.Errorf("loader error = %v, want an error: %v", err, tc.wantErr)
 			}
 		})
 	}

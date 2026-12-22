@@ -20,6 +20,7 @@ import (
 	"github.com/rnagrodzki/sdlc-plugin/internal/fsx"
 	"github.com/rnagrodzki/sdlc-plugin/internal/ghx"
 	"github.com/rnagrodzki/sdlc-plugin/internal/mcpserver"
+	"github.com/rnagrodzki/sdlc-plugin/internal/telemetry"
 	"github.com/rnagrodzki/sdlc-plugin/internal/worktree"
 )
 
@@ -722,13 +723,69 @@ func checkBranchProtection(dir string, execRun scaffoldExecFunc) RulesetCheckRes
 
 // VerifyTagAncestryIn is the input for the verify_tag_ancestry tool.
 type VerifyTagAncestryIn struct {
-	Tag string `json:"tag" jsonschema_description:"Git tag to verify is an ancestor of HEAD."`
+	Tag string `json:"tag" jsonschema_description:"Plain text. The git tag name to check, without refs/tags/. Example: v1.2.3. When the tag sits on a release commit, its Sdlc-Release-Source trailers are followed to the source commit, and that commit is checked. The name is masked and cut in the output."`
 }
 
-// VerifyTagAncestryOut is the output for the verify_tag_ancestry tool.
+// VerifyTagAncestryOut is the output for the verify_tag_ancestry tool. It has no
+// Next field: the check ends the call, and Details names the fix on a failure.
 type VerifyTagAncestryOut struct {
-	OK      bool   `json:"ok"`
-	Details string `json:"details"`
+	OK      bool   `json:"ok" jsonschema_description:"true when the tag commit is an ancestor of HEAD, or, for a tag on a release commit, when its source commit is. false for each other result, a git error included."`
+	Details string `json:"details" jsonschema_description:"Plain text. One line that names the tag and the result, and the source commit when the tag sits on a release commit. On a failure it also gives the next step. The tag name and git error text are masked and cut to 200 characters with a trailing …."`
+}
+
+// releaseSourceTrailer is the commit trailer that names the source commit of a
+// release commit. Same value as RELEASE_SOURCE_TRAILER in release-on-main.cjs.
+const releaseSourceTrailer = "Sdlc-Release-Source"
+
+// releaseChainMaxHops is the most trailer hops verify_tag_ancestry follows.
+// Same value as RELEASE_CHAIN_MAX_HOPS in release-on-main.cjs.
+const releaseChainMaxHops = 5
+
+// tagDetailMaxRunes caps the caller tag, and git error text, inside a Details
+// text. The Details description names the number.
+const tagDetailMaxRunes = 200
+
+// tagDetailText masks secrets in untrusted text and cuts it for a Details text.
+func tagDetailText(s string) string {
+	return telemetry.TruncateRunes(telemetry.Redact(s), tagDetailMaxRunes)
+}
+
+// fullSHARe matches one full, lower-case commit SHA. A trailer value goes to
+// git as an argument, so any other text (a short SHA, a ref, an option) is
+// refused.
+var fullSHARe = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// releaseChainTooLongError reports a trailer chain with more than
+// releaseChainMaxHops hops. Sha is the commit where the walk stopped.
+type releaseChainTooLongError struct{ Sha string }
+
+func (e *releaseChainTooLongError) Error() string {
+	return fmt.Sprintf("the release chain has more than %d hops (stopped at %s)", releaseChainMaxHops, e.Sha)
+}
+
+// resolveReleaseSource follows Sdlc-Release-Source trailers from sha with
+// git log -1 --format=%(trailers:key=Sdlc-Release-Source,valueonly). It returns
+// the first commit that has no trailer, which is sha itself when sha has none.
+// It fails when git fails, when a trailer is not one full SHA, and with a
+// *releaseChainTooLongError when the chain has more than releaseChainMaxHops hops.
+func resolveReleaseSource(root, sha string) (string, error) {
+	current := sha
+	for hops := 0; ; hops++ {
+		source, err := execx.Run("git", []string{"log", "-1", "--format=%(trailers:key=" + releaseSourceTrailer + ",valueonly)", current}, execx.Options{Dir: root})
+		if err != nil {
+			return "", err
+		}
+		if source == "" {
+			return current, nil
+		}
+		if !fullSHARe.MatchString(source) {
+			return "", fmt.Errorf("commit %s has a bad %s trailer", current, releaseSourceTrailer)
+		}
+		if hops == releaseChainMaxHops {
+			return "", &releaseChainTooLongError{Sha: current}
+		}
+		current = source
+	}
 }
 
 // verifyTagAncestry is the core logic, separated for testability.
@@ -740,21 +797,47 @@ func verifyTagAncestry(root, tag string) (VerifyTagAncestryOut, error) {
 		}, nil
 	}
 
-	// Verify the tag exists.
-	_, err := execx.Run("git", []string{"rev-parse", "--verify", "refs/tags/" + tag}, execx.Options{Dir: root})
+	// The caller tag is untrusted text: mask it and cap its length once.
+	shown := tagDetailText(tag)
+
+	// Verify the tag exists and find the commit it points at.
+	tagCommit, err := execx.Run("git", []string{"rev-parse", "--verify", "refs/tags/" + tag + "^{commit}"}, execx.Options{Dir: root})
 	if err != nil {
 		return VerifyTagAncestryOut{
 			OK:      false,
-			Details: fmt.Sprintf("unknown tag: '%s' does not exist in this repository (refs/tags/%s not found)", tag, tag),
+			Details: fmt.Sprintf("unknown tag: '%s' does not exist in this repository (refs/tags/%s not found). Run `git fetch --tags`, then run this check again.", shown, shown),
 		}, nil
 	}
 
-	// Check ancestry: is tag an ancestor of HEAD?
-	_, err = execx.Run("git", []string{"merge-base", "--is-ancestor", tag, "HEAD"}, execx.Options{Dir: root})
+	// Follow the release-commit trailers to the source commit.
+	src, err := resolveReleaseSource(root, tagCommit)
+	if err != nil {
+		var tooLong *releaseChainTooLongError
+		if errors.As(err, &tooLong) {
+			return VerifyTagAncestryOut{
+				OK:      false,
+				Details: fmt.Sprintf("Tag '%s': the release chain has more than %d hops (stopped at %s). Check the %s trailer of each commit from the tag down.", shown, releaseChainMaxHops, tooLong.Sha, releaseSourceTrailer),
+			}, nil
+		}
+		return VerifyTagAncestryOut{
+			OK: false,
+			Details: fmt.Sprintf("Cannot follow the %s trailers of tag '%s': %s. Run `git fetch --all --tags`, then run this check again. If it fails again, check the %s trailer of each commit from the tag down.",
+				releaseSourceTrailer, shown, tagDetailText(err.Error()), releaseSourceTrailer),
+		}, nil
+	}
+
+	// Check ancestry: is the source commit an ancestor of HEAD?
+	_, err = execx.Run("git", []string{"merge-base", "--is-ancestor", src, "HEAD"}, execx.Options{Dir: root})
 	if err == nil {
+		if src == tagCommit {
+			return VerifyTagAncestryOut{
+				OK:      true,
+				Details: fmt.Sprintf("Tag '%s' is an ancestor of HEAD.", shown),
+			}, nil
+		}
 		return VerifyTagAncestryOut{
 			OK:      true,
-			Details: fmt.Sprintf("Tag '%s' is an ancestor of HEAD.", tag),
+			Details: fmt.Sprintf("Tag '%s' sits on a release commit. Its source commit %s is an ancestor of HEAD.", shown, src),
 		}, nil
 	}
 
@@ -763,14 +846,14 @@ func verifyTagAncestry(root, tag string) (VerifyTagAncestryOut, error) {
 	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
 		return VerifyTagAncestryOut{
 			OK:      false,
-			Details: fmt.Sprintf("Tag '%s' is not an ancestor of HEAD. The release commit landed on a different branch. Delete the tag (git push origin :refs/tags/%s; git tag -d %s) and re-run the release workflow on the correct branch.", tag, tag, tag),
+			Details: fmt.Sprintf("Tag '%s' (source commit %s) is not an ancestor of HEAD. The release was made from another branch. Switch to the branch that holds commit %s, then run this check again.", shown, src, src),
 		}, nil
 	}
 
 	// Git error (exit > 1 or other failure).
 	return VerifyTagAncestryOut{
 		OK:      false,
-		Details: fmt.Sprintf("git merge-base error for tag '%s': %s", tag, err.Error()),
+		Details: fmt.Sprintf("git merge-base error for tag '%s': %s. Run `git log -1` to check that HEAD names a commit, then run this check again.", shown, tagDetailText(err.Error())),
 	}, nil
 }
 
@@ -805,7 +888,8 @@ func RegisterScaffoldTools(s *mcpserver.Server) {
 	)
 
 	mcpserver.Register(s, "verify_tag_ancestry",
-		"INTERNAL — called by sdlc skills only. Verify a git tag is an ancestor of HEAD.",
+		"INTERNAL — called by sdlc skills only. Verify a git tag is an ancestor of HEAD. A tag on a release commit (trailer "+releaseSourceTrailer+") is checked through its source commit, at most "+strconv.Itoa(releaseChainMaxHops)+" hops. "+
+			"A failed check is a normal result with ok false, not a tool error. The output has no next step of its own: with ok true the check is done, with ok false details names the fix.",
 		mcpserver.Annotations{
 			Title:      "Check release tag ancestry",
 			ReadOnly:   true,

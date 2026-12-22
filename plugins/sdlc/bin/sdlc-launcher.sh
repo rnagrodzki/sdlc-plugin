@@ -53,6 +53,7 @@ LOCK_TIMEOUT_S="${SDLC_LAUNCHER_LOCK_TIMEOUT_S:-$DEFAULT_LOCK_TIMEOUT_S}"
 CURL_CONNECT_TIMEOUT_S="${SDLC_LAUNCHER_CURL_CONNECT_TIMEOUT_S:-$DEFAULT_CURL_CONNECT_TIMEOUT_S}"
 CURL_MAX_TIME_S="${SDLC_LAUNCHER_CURL_MAX_TIME_S:-$DEFAULT_CURL_MAX_TIME_S}"
 LOCK_POLL_S=0.2
+VERSION_TEXT_MAX=64
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 PLUGIN_ROOT="$(cd "$SCRIPT_DIR/.." >/dev/null 2>&1 && pwd)"
@@ -80,6 +81,25 @@ sha256_of() {
     sha256sum "$1" | awk '{print $1}'
   else
     shasum -a 256 "$1" | awk '{print $1}'
+  fi
+}
+
+# binary_version prints the version of a binary, or <unreadable>.
+# Shape check only: a value that is not a semver of 64 bytes or fewer
+# never reaches stderr. A binary that exits nonzero is unreadable too, even
+# when it printed a version (pipefail carries its status through the pipe).
+# tr turns NUL into a character that the shape check rejects, because bash
+# would drop the NUL from the captured text.
+binary_version() {
+  local out line v
+  out="$("$1" version </dev/null 2>/dev/null | LC_ALL=C tr '\000' '?')" || out=""
+  line="${out%%$'\n'*}"
+  v="${line#sdlc v}"; v="${v%% *}"
+  if [ "$v" != "$line" ] && [ "${#v}" -le "$VERSION_TEXT_MAX" ] \
+    && printf '%s' "$v" | LC_ALL=C grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+    printf '%s' "$v"
+  else
+    printf '<unreadable>'
   fi
 }
 
@@ -183,6 +203,22 @@ if [ ! -x "$BIN_PATH" ]; then
     fi
 
     chmod +x "$TMP_BIN" # must happen before the rename — see step 4
+
+    # A release asset can carry the wrong build. Ask the binary itself before
+    # it is cached: a cached binary is never checked again. Re-sign first, or
+    # Gatekeeper kills the fresh file on this run (see step 4). Step 4 signs
+    # the cached path again and writes the sentinel.
+    if [ "$OS" = "darwin" ] && command -v codesign >/dev/null 2>&1; then
+      xattr -d com.apple.quarantine "$TMP_BIN" >/dev/null 2>&1 || true
+      xattr -d com.apple.provenance "$TMP_BIN" >/dev/null 2>&1 || true
+      codesign --force --deep --sign - "$TMP_BIN" >/dev/null 2>&1 || true
+    fi
+    BIN_VERSION="$(binary_version "$TMP_BIN")"
+    if [ "$BIN_VERSION" != "$VERSION" ]; then
+      rm -rf "$TMP_DIR"
+      fail_open "downloaded binary reports version $BIN_VERSION, plugin.json says $VERSION; refusing to cache it"
+    fi
+
     mv "$TMP_BIN" "$BIN_PATH" # same filesystem as TMP_DIR -> atomic rename
     rm -rf "$TMP_DIR"
   fi

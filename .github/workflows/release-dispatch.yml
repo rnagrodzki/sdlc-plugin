@@ -10,11 +10,13 @@
 # workflow. A push trigger on release.yml would therefore double-run it for
 # PAT/App-pushed tags and never run it at all for GITHUB_TOKEN-pushed tags.
 # This workflow avoids both failure modes: once "Release on Main" finishes,
-# it checks whether main's current tip actually got tagged (release-on-main.cjs
-# no-ops — exit 0, no tag — on merges without a release label, so conclusion
-# alone can't tell success from no-op), and if so, explicitly dispatches
+# it checks whether the run's head commit (workflow_run.head_sha) got tagged,
+# either directly or on its first-parent child (an RC tag, or a push-method
+# final tag on the bump commit). release-on-main.cjs no-ops — exit 0, no tag —
+# on merges without a release label, so conclusion alone can't tell success
+# from no-op. If a tag is found (find-run-tag.cjs), it explicitly dispatches
 # release.yml at that tag via workflow_dispatch — exactly once, regardless of
-# which credential pushed it.
+# which credential pushed it. RC tags and final tags are both dispatched.
 #
 # Repo-local workaround, not part of the sdlc scaffold template (see
 # internal/tools/payloads/release-on-main.yml — this file is intentionally
@@ -36,32 +38,29 @@ jobs:
     if: github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout main
+      - name: Checkout run commit
         uses: actions/checkout@v4
         with:
-          ref: main
+          ref: ${{ github.event.workflow_run.head_sha }}
           fetch-depth: 0
           fetch-tags: true
 
-      - name: Resolve final (non-RC) tag on HEAD
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '20'
+
+      - name: Resolve the tag this run made
         id: tag
+        env:
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        # Two lines: a failure inside echo "$(...)" would not fail the step.
         run: |
-          tag=$(git tag --points-at HEAD --sort=-version:refname | grep -v -- '-rc' | head -n1)
+          tag="$(node .github/scripts/find-run-tag.cjs "$HEAD_SHA")"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
-      - name: Check if tag is a pre-release
-        id: prerelease
-        if: steps.tag.outputs.tag != ''
-        run: |
-          tag="${{ steps.tag.outputs.tag }}"
-          is_pre=$(node .github/scripts/is-prerelease-tag.cjs "$tag")
-          echo "is_prerelease=$is_pre" >> "$GITHUB_OUTPUT"
-          if [ "$is_pre" = "true" ]; then
-            echo "Tag $tag is a pre-release — skipping binary build dispatch."
-          fi
-
       - name: Dispatch release build
-        if: steps.tag.outputs.tag != '' && steps.prerelease.outputs.is_prerelease != 'true'
+        if: steps.tag.outputs.tag != ''
         run: gh workflow run release.yml --ref "${{ steps.tag.outputs.tag }}"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

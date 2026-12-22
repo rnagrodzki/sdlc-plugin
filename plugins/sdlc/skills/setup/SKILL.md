@@ -617,10 +617,10 @@ when the file or the table is absent. Each answer builds the `version` value fro
 | Answer in 3.G | `version` value that the skill stores | Next step |
 |---|---|---|
 | `yes, detected settings`, with a detected version file | `{...stored, tag:{...stored.tag, enabled:true, prefix:<tagPrefix>}, versionFile:{...stored.versionFile, enabled:true, path:<versionFile>, fileType:<fileType>}}` | next section |
-| `yes, detected settings`, no detected version file | `{...stored, tag:{...stored.tag, enabled:true, prefix:<tagPrefix>}, versionFile:{...stored.versionFile, enabled:false}}` | next section |
+| `yes, detected settings`, no detected version file | `{...stored, tag:{...stored.tag, enabled:true, prefix:<tagPrefix>}, versionFile:{...stored.versionFile, enabled:false, releaseCommit:false}}` | next section |
 | `yes, customize`, then `yes` for one switch or for both | the field answers | field loop, then the compatibility check |
 | `yes, customize`, then `no` for both switches | the same value as `no releases` | stop the field loop, next section |
-| `no releases` | `{...stored, tag:{...stored.tag, enabled:false}, versionFile:{...stored.versionFile, enabled:false}, changelog:{...stored.changelog, enabled:false}}` | next section |
+| `no releases` | `{...stored, tag:{...stored.tag, enabled:false}, versionFile:{...stored.versionFile, enabled:false, releaseCommit:false}, changelog:{...stored.changelog, enabled:false}}` | next section |
 | `skip` | nothing | next section |
 
 The two switches are `tag.enabled` and `versionFile.enabled`. In the field loop, ask `tag.enabled`
@@ -687,8 +687,14 @@ Skip a field when an upstream answer makes it irrelevant. For `version`:
 | `versionFile.enabled` is `false` (the answer `no`) | `versionFile.path`, `versionFile.fileType` |
 | `changelog.enabled` is `false` (the answer `no`) | `changelog.file` |
 
-A skipped field keeps its stored value. Omit `preRelease` from the written config when the user
-enters an empty string.
+A skipped field keeps its stored value.
+
+**Forced value (`versionFile.releaseCommit`):** when `tag.enabled` or `versionFile.enabled` is
+`false`, do not ask this field and write `false` for it, not the stored value. This field loop
+then never sends a refused pair. The server checks the pair too: `setup_write_sections` refuses
+`versionFile.releaseCommit = true` unless both switches are `true`.
+
+Omit `preRelease` from the written config when the user enters an empty string.
 
 <!-- Implements R-version-prerelease-compat, G4. Fixes #338 (Gap B). -->
 **Version pre-release compatibility check:**

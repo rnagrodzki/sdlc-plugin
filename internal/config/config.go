@@ -311,6 +311,11 @@ type VersionFileConfig struct {
 	Enabled  bool   `json:"enabled" toml:"enabled"`
 	Path     string `json:"path" toml:"path"`
 	FileType string `json:"fileType" toml:"fileType"`
+	// ReleaseCommit makes the version file at each release tag name the tag
+	// version: a tag goes on a release commit off main, except a final tag of
+	// the "push" method, which stays on the bump commit. Needs Enabled and
+	// Tag.Enabled (see ReleaseCommitPairRule).
+	ReleaseCommit bool `json:"releaseCommit" toml:"releaseCommit"`
 }
 
 // VersionChangelogConfig is the changelog release path: prepending a
@@ -403,12 +408,19 @@ func explicitFalse(raw map[string]any, table string) bool {
 	return ok && !b
 }
 
+// ReleaseCommitPairRule is the text of the rule that ties releaseCommit to the
+// two switches. The setup write check shows it too. release-on-main.cjs and
+// promote-release.cjs hold a copy.
+const ReleaseCommitPairRule = "needs version.versionFile.enabled = true and version.tag.enabled = true. " +
+	"Set both to true, or set releaseCommit to false"
+
 // parseVersionSection converts a raw JSON map into a VersionSection,
 // applying documented defaults. Returns (nil, nil) when raw is nil
 // (section absent from config.json), mirroring extractSection's
 // absent-section semantics so callers can distinguish "no version section
 // configured" from "version section configured with defaults". Returns an
-// error when raw still uses the old flat shape, or when neither the tag
+// error when raw still uses the old flat shape, when releaseCommit is true and
+// the tag or versionFile path is off, or when neither the tag
 // nor versionFile path is enabled and releases are not explicitly off (see
 // VersionReleasesOff).
 func parseVersionSection(raw map[string]any) (*VersionSection, error) {
@@ -447,6 +459,9 @@ func parseVersionSection(raw map[string]any) (*VersionSection, error) {
 		if s, ok := vfRaw["fileType"].(string); ok {
 			v.VersionFile.FileType = s
 		}
+		if b, ok := vfRaw["releaseCommit"].(bool); ok {
+			v.VersionFile.ReleaseCommit = b
+		}
 	}
 	if clRaw, ok := raw["changelog"].(map[string]any); ok {
 		if b, ok := clRaw["enabled"].(bool); ok {
@@ -465,6 +480,9 @@ func parseVersionSection(raw map[string]any) (*VersionSection, error) {
 	applyVersionDefaults(v)
 	v.ReleasesOff = VersionReleasesOff(raw)
 
+	if v.VersionFile.ReleaseCommit && (!v.VersionFile.Enabled || !v.Tag.Enabled) {
+		return nil, errors.New("config: version.versionFile.releaseCommit = true " + ReleaseCommitPairRule)
+	}
 	if !v.Tag.Enabled && !v.VersionFile.Enabled && !v.ReleasesOff {
 		return nil, fmt.Errorf(
 			"config: version section requires at least one of tag.enabled or versionFile.enabled to be true. " +

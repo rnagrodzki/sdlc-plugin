@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -10,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/rnagrodzki/sdlc-plugin/internal/execx"
 	"github.com/rnagrodzki/sdlc-plugin/internal/mcpserver"
@@ -928,6 +931,9 @@ func TestVerifyTagAncestry_UnknownTag(t *testing.T) {
 	if !strings.Contains(out.Details, "does not exist") {
 		t.Errorf("expected 'does not exist' in details, got: %s", out.Details)
 	}
+	if !strings.Contains(out.Details, "Run `git fetch --tags`, then run this check again.") {
+		t.Errorf("details must name the next step, got: %s", out.Details)
+	}
 }
 
 // TestVerifyTagAncestry_EmptyTag verifies that an empty tag returns OK=false.
@@ -942,6 +948,368 @@ func TestVerifyTagAncestry_EmptyTag(t *testing.T) {
 	}
 	if out.OK {
 		t.Errorf("expected OK=false for empty tag, got true")
+	}
+	if want := "tag is required"; out.Details != want {
+		t.Errorf("details = %q, want %q", out.Details, want)
+	}
+}
+
+// gitReleaseCommit adds an empty commit that carries the release-source
+// trailer and returns its SHA.
+func gitReleaseCommit(t *testing.T, dir, source string) string {
+	t.Helper()
+	msg := "release: test\n\n" + releaseSourceTrailer + ": " + source
+	gitOut(t, dir, "commit", "--allow-empty", "-m", msg)
+	return gitOut(t, dir, "rev-parse", "HEAD")
+}
+
+// TestVerifyTagAncestry_ReleaseCommitSourceOnHead verifies that a tag on a
+// release commit passes when its source commit is on HEAD history.
+func TestVerifyTagAncestry_ReleaseCommitSourceOnHead(t *testing.T) {
+	dir := t.TempDir()
+	initGitFixture(t, dir)
+	gitCommit(t, dir, "c1")
+	src := gitOut(t, dir, "rev-parse", "HEAD")
+	gitReleaseCommit(t, dir, src)
+	gitTag(t, dir, "v1.0.0")
+	gitCommit(t, dir, "c2")
+
+	out, err := verifyTagAncestry(dir, "v1.0.0")
+	if err != nil {
+		t.Fatalf("verifyTagAncestry: %v", err)
+	}
+	if !out.OK {
+		t.Fatalf("expected OK=true, got false: %s", out.Details)
+	}
+	want := "Tag 'v1.0.0' sits on a release commit. Its source commit " + src + " is an ancestor of HEAD."
+	if out.Details != want {
+		t.Errorf("details = %q, want %q", out.Details, want)
+	}
+}
+
+// TestVerifyTagAncestry_ReleaseCommitSourceOffHead verifies that a tag on a
+// release commit fails when its source is on another branch, and that the
+// text no longer tells the user to delete the tag.
+func TestVerifyTagAncestry_ReleaseCommitSourceOffHead(t *testing.T) {
+	dir := t.TempDir()
+	initGitFixture(t, dir)
+	gitCommit(t, dir, "c1")
+	gitOut(t, dir, "checkout", "-b", "side")
+	gitCommit(t, dir, "side-commit")
+	src := gitOut(t, dir, "rev-parse", "HEAD")
+	gitReleaseCommit(t, dir, src)
+	gitTag(t, dir, "v2.0.0")
+	gitOut(t, dir, "checkout", "main")
+	gitCommit(t, dir, "c2-on-main")
+
+	out, err := verifyTagAncestry(dir, "v2.0.0")
+	if err != nil {
+		t.Fatalf("verifyTagAncestry: %v", err)
+	}
+	if out.OK {
+		t.Fatalf("expected OK=false, got true: %s", out.Details)
+	}
+	want := "Tag 'v2.0.0' (source commit " + src + ") is not an ancestor of HEAD. The release was made from another branch. Switch to the branch that holds commit " + src + ", then run this check again."
+	if out.Details != want {
+		t.Errorf("details = %q, want %q", out.Details, want)
+	}
+	for _, bad := range []string{"Delete", "git tag -d", ":refs/tags"} {
+		if strings.Contains(out.Details, bad) {
+			t.Errorf("details must not hold %q: %s", bad, out.Details)
+		}
+	}
+}
+
+// TestVerifyTagAncestry_NonAncestorNoTrailerKeepsNoDeleteAdvice verifies the
+// plain non-ancestor text for a tag with no trailer.
+func TestVerifyTagAncestry_NonAncestorNoTrailerKeepsNoDeleteAdvice(t *testing.T) {
+	dir := t.TempDir()
+	initGitFixture(t, dir)
+	gitCommit(t, dir, "c1")
+	gitOut(t, dir, "checkout", "-b", "side")
+	gitCommit(t, dir, "side-commit")
+	gitTag(t, dir, "v3.0.0")
+	gitOut(t, dir, "checkout", "main")
+	gitCommit(t, dir, "c2-on-main")
+
+	out, err := verifyTagAncestry(dir, "v3.0.0")
+	if err != nil {
+		t.Fatalf("verifyTagAncestry: %v", err)
+	}
+	if out.OK || !strings.Contains(out.Details, "is not an ancestor of HEAD") {
+		t.Errorf("expected non-ancestor failure, got OK=%v: %s", out.OK, out.Details)
+	}
+	if strings.Contains(out.Details, "Delete") {
+		t.Errorf("details must not tell the user to delete the tag: %s", out.Details)
+	}
+}
+
+// releaseChain builds a plain commit and n release commits, each pointing at
+// the one before. It returns the plain commit and the last release commit.
+func releaseChain(t *testing.T, dir string, n int) (base, last string) {
+	t.Helper()
+	initGitFixture(t, dir)
+	gitCommit(t, dir, "base")
+	base = gitOut(t, dir, "rev-parse", "HEAD")
+	last = base
+	for i := 0; i < n; i++ {
+		last = gitReleaseCommit(t, dir, last)
+	}
+	return base, last
+}
+
+// TestVerifyTagAncestry_ChainAtHopLimit verifies that a chain of
+// releaseChainMaxHops hops resolves to the plain commit.
+func TestVerifyTagAncestry_ChainAtHopLimit(t *testing.T) {
+	dir := t.TempDir()
+	base, _ := releaseChain(t, dir, releaseChainMaxHops)
+	gitTag(t, dir, "v1.0.0")
+
+	out, err := verifyTagAncestry(dir, "v1.0.0")
+	if err != nil {
+		t.Fatalf("verifyTagAncestry: %v", err)
+	}
+	if !out.OK {
+		t.Fatalf("expected OK=true at the hop limit, got false: %s", out.Details)
+	}
+	if !strings.Contains(out.Details, base) {
+		t.Errorf("details should name source commit %s: %s", base, out.Details)
+	}
+}
+
+// TestVerifyTagAncestry_ChainOverHopLimit verifies that one more hop fails
+// with the hop-limit text.
+func TestVerifyTagAncestry_ChainOverHopLimit(t *testing.T) {
+	dir := t.TempDir()
+	releaseChain(t, dir, releaseChainMaxHops+1)
+	gitTag(t, dir, "v1.0.0")
+
+	out, err := verifyTagAncestry(dir, "v1.0.0")
+	if err != nil {
+		t.Fatalf("verifyTagAncestry: %v", err)
+	}
+	if out.OK {
+		t.Fatalf("expected OK=false over the hop limit, got true: %s", out.Details)
+	}
+	for _, want := range []string{"Tag 'v1.0.0': the release chain has more than 5 hops (stopped at ", "Check the Sdlc-Release-Source trailer of each commit from the tag down."} {
+		if !strings.Contains(out.Details, want) {
+			t.Errorf("details missing %q: %s", want, out.Details)
+		}
+	}
+}
+
+// TestVerifyTagAncestry_BadTrailerIsRefused verifies that a trailer that is not
+// a full SHA fails with OK=false and is never passed to git.
+func TestVerifyTagAncestry_BadTrailerIsRefused(t *testing.T) {
+	dir := t.TempDir()
+	initGitFixture(t, dir)
+	gitCommit(t, dir, "c1")
+	bad := gitReleaseCommit(t, dir, "--not-a-sha")
+	gitTag(t, dir, "v1.0.0")
+
+	out, err := verifyTagAncestry(dir, "v1.0.0")
+	if err != nil {
+		t.Fatalf("verifyTagAncestry: %v", err)
+	}
+	if out.OK || !strings.Contains(out.Details, "bad "+releaseSourceTrailer+" trailer") {
+		t.Errorf("expected bad-trailer failure, got OK=%v: %s", out.OK, out.Details)
+	}
+	if !strings.Contains(out.Details, bad) {
+		t.Errorf("details must keep the commit %s unmasked: %s", bad, out.Details)
+	}
+	if want := "check the " + releaseSourceTrailer + " trailer of each commit from the tag down."; !strings.Contains(out.Details, want) {
+		t.Errorf("details missing %q: %s", want, out.Details)
+	}
+}
+
+// TestVerifyTagAncestry_MissingSourceCommitIsGitError verifies the git failure
+// branch: the trailer is a full SHA of a commit that this repository does not
+// hold.
+func TestVerifyTagAncestry_MissingSourceCommitIsGitError(t *testing.T) {
+	dir := t.TempDir()
+	initGitFixture(t, dir)
+	gitCommit(t, dir, "c1")
+	missing := strings.Repeat("ab", 20)
+	gitReleaseCommit(t, dir, missing)
+	gitTag(t, dir, "v1.0.0")
+
+	if _, err := resolveReleaseSource(dir, gitOut(t, dir, "rev-parse", "HEAD")); err == nil {
+		t.Fatal("resolveReleaseSource: want the git error, got nil")
+	}
+	out, err := verifyTagAncestry(dir, "v1.0.0")
+	if err != nil {
+		t.Fatalf("verifyTagAncestry: %v", err)
+	}
+	if out.OK {
+		t.Fatalf("expected OK=false, got true: %s", out.Details)
+	}
+	for _, want := range []string{
+		"Cannot follow the " + releaseSourceTrailer + " trailers of tag 'v1.0.0': ",
+		missing,
+		"Run `git fetch --all --tags`, then run this check again.",
+	} {
+		if !strings.Contains(out.Details, want) {
+			t.Errorf("details missing %q: %s", want, out.Details)
+		}
+	}
+}
+
+// TestTagDetailText verifies the mask and the exact cut of the text that comes
+// from the caller or from git.
+func TestTagDetailText(t *testing.T) {
+	atCap := strings.Repeat("é", tagDetailMaxRunes)
+	if got := tagDetailText(atCap); got != atCap {
+		t.Errorf("a text of exactly %d runes was changed: %q", tagDetailMaxRunes, got)
+	}
+	if got := tagDetailText(atCap + "é"); got != atCap+"…" {
+		t.Errorf("a text one rune over the cap = %q, want the first %d runes and …", got, tagDetailMaxRunes)
+	}
+	if got := tagDetailText("fatal: https://user:hunter2secret@example.com/x.git a@b.com"); strings.Contains(got, "hunter2secret") || strings.Contains(got, "a@b.com") {
+		t.Errorf("secret not masked: %q", got)
+	}
+}
+
+// longTag is a valid git tag name one byte over the cap of the shown tag, and
+// shownLongTag is its cut form. git limits a ref file name to 255 bytes.
+var (
+	longTag      = "v" + strings.Repeat("1", tagDetailMaxRunes)
+	shownLongTag = "v" + strings.Repeat("1", tagDetailMaxRunes-1) + "…"
+)
+
+// TestVerifyTagAncestry_LongTagIsCutInEachDetails verifies the cut tag name in
+// each Details text that is not the unknown-tag text.
+func TestVerifyTagAncestry_LongTagIsCutInEachDetails(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, dir string)
+		want  string
+	}{
+		{"plain ancestor", func(t *testing.T, dir string) {
+			initGitFixture(t, dir)
+			gitCommit(t, dir, "c1")
+			gitTag(t, dir, longTag)
+		}, "Tag '" + shownLongTag + "' is an ancestor of HEAD."},
+		{"release commit", func(t *testing.T, dir string) {
+			releaseChain(t, dir, 1)
+			gitTag(t, dir, longTag)
+		}, "Tag '" + shownLongTag + "' sits on a release commit."},
+		{"chain too long", func(t *testing.T, dir string) {
+			releaseChain(t, dir, releaseChainMaxHops+1)
+			gitTag(t, dir, longTag)
+		}, "Tag '" + shownLongTag + "': the release chain has more than 5 hops"},
+		{"bad trailer", func(t *testing.T, dir string) {
+			initGitFixture(t, dir)
+			gitCommit(t, dir, "c1")
+			gitReleaseCommit(t, dir, "--not-a-sha")
+			gitTag(t, dir, longTag)
+		}, "trailers of tag '" + shownLongTag + "': "},
+		{"not an ancestor", func(t *testing.T, dir string) {
+			initGitFixture(t, dir)
+			gitCommit(t, dir, "c1")
+			gitOut(t, dir, "checkout", "-b", "side")
+			gitCommit(t, dir, "side-commit")
+			gitTag(t, dir, longTag)
+			gitOut(t, dir, "checkout", "main")
+		}, "Tag '" + shownLongTag + "' (source commit "},
+		{"no HEAD commit", func(t *testing.T, dir string) {
+			initGitFixture(t, dir)
+			gitCommit(t, dir, "c1")
+			gitTag(t, dir, longTag)
+			gitOut(t, dir, "checkout", "--orphan", "empty")
+		}, "git merge-base error for tag '" + shownLongTag + "': "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			tc.setup(t, dir)
+			out, err := verifyTagAncestry(dir, longTag)
+			if err != nil {
+				t.Fatalf("verifyTagAncestry: %v", err)
+			}
+			if !strings.Contains(out.Details, tc.want) || strings.Contains(out.Details, longTag) {
+				t.Errorf("details = %q, want the cut tag in %q", out.Details, tc.want)
+			}
+			if tc.name == "no HEAD commit" && !strings.Contains(out.Details, "Run `git log -1` to check that HEAD names a commit") {
+				t.Errorf("details must name the next step: %s", out.Details)
+			}
+		})
+	}
+}
+
+// TestVerifyTagAncestry_RegisteredTool calls the tool over an in-memory MCP
+// session, so the root lookup, the input decode and the Markdown output run too.
+func TestVerifyTagAncestry_RegisteredTool(t *testing.T) {
+	dir := t.TempDir()
+	base, _ := releaseChain(t, dir, 1)
+	gitTag(t, dir, "v1.0.0")
+	t.Chdir(dir)
+
+	s := mcpserver.New("test", "0.0.0-test")
+	RegisterScaffoldTools(s)
+	ctx := context.Background()
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	if _, err := s.MCPServer().Connect(ctx, serverTransport, nil); err != nil {
+		t.Fatalf("server Connect: %v", err)
+	}
+	c, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0.0.0"}, nil).Connect(ctx, clientTransport, nil)
+	if err != nil {
+		t.Fatalf("client Connect: %v", err)
+	}
+	t.Cleanup(func() { c.Close() })
+
+	tools, err := c.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	for _, tool := range tools.Tools {
+		if tool.Name == "verify_tag_ancestry" && !strings.Contains(tool.Description, fmt.Sprintf("at most %d hops", releaseChainMaxHops)) {
+			t.Errorf("description does not name the hop limit: %s", tool.Description)
+		}
+	}
+
+	for _, tc := range []struct{ tag, ok, details string }{
+		{"v1.0.0", "true", "Its source commit " + base + " is an ancestor of HEAD."},
+		{"v9.9.9", "false", "unknown tag: 'v9.9.9' does not exist in this repository"},
+	} {
+		res, err := c.CallTool(ctx, &mcp.CallToolParams{Name: "verify_tag_ancestry", Arguments: map[string]any{"tag": tc.tag}})
+		if err != nil {
+			t.Fatalf("CallTool(%s): %v", tc.tag, err)
+		}
+		if res.IsError || len(res.Content) == 0 {
+			t.Fatalf("CallTool(%s) = %+v, want a normal result", tc.tag, res)
+		}
+		text := res.Content[0].(*mcp.TextContent).Text
+		if !strings.Contains(text, "ok: "+tc.ok) || !strings.Contains(text, tc.details) {
+			t.Errorf("CallTool(%s) text =\n%s\nwant ok %s and %q", tc.tag, text, tc.ok, tc.details)
+		}
+	}
+}
+
+// TestVerifyTagAncestry_LongTagIsMaskedAndCut verifies that a 300-rune tag is
+// masked and cut to 200 runes inside Details.
+func TestVerifyTagAncestry_LongTagIsMaskedAndCut(t *testing.T) {
+	dir := t.TempDir()
+	initGitFixture(t, dir)
+	gitCommit(t, dir, "c1")
+
+	tag := "a@b.com" + strings.Repeat("é", 293) // 300 runes
+	if n := len([]rune(tag)); n != 300 {
+		t.Fatalf("test setup: tag has %d runes, want 300", n)
+	}
+	out, err := verifyTagAncestry(dir, tag)
+	if err != nil {
+		t.Fatalf("verifyTagAncestry: %v", err)
+	}
+	if out.OK {
+		t.Fatalf("expected OK=false for an unknown tag, got true")
+	}
+	if strings.Contains(out.Details, "a@b.com") {
+		t.Errorf("details must not hold the unmasked email: %s", out.Details)
+	}
+	if strings.Contains(out.Details, strings.Repeat("é", 201)) {
+		t.Errorf("details must hold at most 200 runes of the tag: %s", out.Details)
+	}
+	if !strings.Contains(out.Details, "…") {
+		t.Errorf("details must show the cut marker: %s", out.Details)
 	}
 }
 
