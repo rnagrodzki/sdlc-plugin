@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.7.1] - 2026-12-22
+
+### RC 1
+
+- Skill files, plugin.json and the MCP binary always name one version.
+- Stable users never receive RC files or RC binaries; RC testers opt in through the sdlc-plugin-rc marketplace.
+- The launcher refuses to cache a downloaded binary whose version differs from plugin.json.
+- Release tags sit on release commits; the stable and rc branches move only after binaries publish.
+
 ## [0.7.0] - 2026-12-20
 
 ### RC 1
