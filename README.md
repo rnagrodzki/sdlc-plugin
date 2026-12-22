@@ -158,7 +158,7 @@ binary and let the next invocation re-fetch it:
 
 ```
 rm ~/.sdlc-cache/bin/sdlc-<version>-<os>-<arch>
-# or, to reset the whole cache (including any stale lock directories):
+# or, to reset the whole cache (including any stale lock files):
 rm -rf ~/.sdlc-cache
 ```
 
@@ -298,10 +298,10 @@ appearing.** The launcher failed open. Check the preceding
   case; just retry (transient network corruption) or re-check the release
   assets if it persists.
 - `timed out waiting for fetch lock ...` — a previous launcher invocation
-  was killed mid-download and left its lock directory behind (the
-  `mkdir`-based lock has no liveness check, by design — see the comment in
+  was killed mid-download and left its lock file behind (the lock has no
+  liveness check, by design — see the comment in
   `plugins/sdlc/bin/sdlc-launcher.sh`). Remove it manually:
-  `rmdir ~/.sdlc-cache/bin/.fetch-<version>.lock`.
+  `rm ~/.sdlc-cache/bin/.fetch-<version>.lock`.
 - `downloaded binary reports version <X>, plugin.json says <Y>; refusing to
   cache it` — the launcher ran the downloaded binary before caching it, and
   the binary names another version than `plugin.json`. Nothing is cached and

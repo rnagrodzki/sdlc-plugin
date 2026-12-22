@@ -136,21 +136,27 @@ BIN_PATH="$BIN_DIR/$ASSET"
 if [ ! -x "$BIN_PATH" ]; then
   mkdir -p "$BIN_DIR" 2>/dev/null || fail_open "could not create cache dir $BIN_DIR"
 
-  # Known limitation: mkdir-based locks have no owner/liveness check. If a
-  # launcher holding this lock is SIGKILLed, the trap below never fires and
-  # LOCK_DIR is left behind permanently. Every later invocation then waits
+  # The lock is a file that bash creates with noclobber: the shell opens it
+  # with O_CREAT|O_EXCL, so only one process can create it. Do not use
+  # mkdir for this lock: uutils coreutils mkdir (the default on Ubuntu
+  # 26.04) can report success to two processes that create the same
+  # directory at the same time.
+  #
+  # Known limitation: the lock has no owner/liveness check. If a launcher
+  # holding this lock is SIGKILLed, the trap below never fires and
+  # LOCK_FILE is left behind permanently. Every later invocation then waits
   # out LOCK_TIMEOUT_S and fails open (safe — never hangs a session) until
-  # someone manually removes LOCK_DIR. No automatic staleness recovery is
+  # someone manually removes LOCK_FILE. No automatic staleness recovery is
   # implemented; a PID-liveness check would add real complexity for a rare
   # failure mode (a launcher killed mid-download), so this is accepted as-is.
-  LOCK_DIR="$BIN_DIR/.fetch-${VERSION}.lock"
+  LOCK_FILE="$BIN_DIR/.fetch-${VERSION}.lock"
   LOCK_ACQUIRED=0
   LOCK_WAITED_MS=0
   LOCK_TIMEOUT_MS=$((LOCK_TIMEOUT_S * 1000))
   LOCK_POLL_MS=200
 
   while [ "$LOCK_WAITED_MS" -lt "$LOCK_TIMEOUT_MS" ]; do
-    if mkdir "$LOCK_DIR" 2>/dev/null; then
+    if (set -o noclobber; : >"$LOCK_FILE") 2>/dev/null; then
       LOCK_ACQUIRED=1
       break
     fi
@@ -159,12 +165,12 @@ if [ ! -x "$BIN_PATH" ]; then
   done
 
   if [ "$LOCK_ACQUIRED" -ne 1 ]; then
-    fail_open "timed out waiting for fetch lock $LOCK_DIR"
+    fail_open "timed out waiting for fetch lock $LOCK_FILE"
   fi
 
   # From here on, release the lock on every exit path (success, error, or an
   # interrupt) so a killed launcher never leaves a permanently stuck lock.
-  trap 'rmdir "$LOCK_DIR" 2>/dev/null || true' EXIT INT TERM
+  trap 'rm -f "$LOCK_FILE"' EXIT INT TERM
 
   # A concurrent fetcher may have finished the download while we were
   # waiting for the lock — recheck before fetching again.
@@ -223,7 +229,7 @@ if [ ! -x "$BIN_PATH" ]; then
     rm -rf "$TMP_DIR"
   fi
 
-  rmdir "$LOCK_DIR" 2>/dev/null || true
+  rm -f "$LOCK_FILE"
   trap - EXIT INT TERM
 fi
 
